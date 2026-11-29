@@ -34,6 +34,7 @@ import {
   MessagePermalinkSchema,
 } from '@commy/core/ports'
 import { memoryAdapter } from '@commy/memory/adapter'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import {
   Cause,
   Duration,
@@ -514,6 +515,76 @@ test('lazy mode does NOT mint at boot when COMMY_SUBSCRIBE is unset', async () =
   })
   expect(fake.calls.acquired).toEqual([])
   expect(fake.calls.subscribed).toEqual([])
+})
+
+// An ephemeral seat signs in at boot the way a pinned one does: after the
+// handshake, so a slow realm cannot outlast the host's startup timeout, and
+// retrying a realm that cannot answer yet, so the seat is not left deaf.
+const rateLimited = () =>
+  new IdentityError({
+    operation: 'acquire',
+    cause: new Error('rate-limited: the realm still refused this call after commy waited 60s'),
+    transient: true,
+  })
+
+test('an ephemeral seat whose boot-time sign-in is rate-limited gets its subscriptions once the limit clears', async () => {
+  const fake = buildFakeAdapter({ acquireFailures: [rateLimited(), rateLimited()] })
+  const logs: string[] = []
+  const exit = await runProgramOnTestClock(
+    { ...lazyEnv, COMMY_SUBSCRIBE: 'home' },
+    fake.adapter,
+    { loggerLayer: captureLogger(logs), readGitContext: () => Effect.succeed(NotInRepo()) },
+    '1 minute',
+  )
+  expect(Exit.isSuccess(exit)).toBe(true)
+  expect(fake.calls.acquired).toEqual(['cc-abcdef12', 'cc-abcdef12', 'cc-abcdef12'])
+  expect(fake.calls.subscribed).toEqual([decodeChannelNameSync('home')])
+  expect(logs).toEqual([
+    'commy plugin: boot-time sign-in could not reach the realm: rate-limited: the realm still refused this call after commy waited 60s',
+    'commy plugin: boot-time sign-in could not reach the realm: rate-limited: the realm still refused this call after commy waited 60s',
+    'commy plugin: applied 1 boot-time subscribe target(s): home',
+  ])
+})
+
+test('an ephemeral seat does not retry a boot-time sign-in the realm refuses', async () => {
+  const fake = buildFakeAdapter({
+    acquireFailures: [
+      new IdentityError({
+        operation: 'acquire',
+        cause: new Error('Invalid API key'),
+        transient: false,
+      }),
+    ],
+  })
+  const logs: string[] = []
+  const exit = await runProgramOnTestClock(
+    { ...lazyEnv, COMMY_SUBSCRIBE: 'home' },
+    fake.adapter,
+    { loggerLayer: captureLogger(logs), readGitContext: () => Effect.succeed(NotInRepo()) },
+    '1 minute',
+  )
+  expect(Exit.isSuccess(exit)).toBe(true)
+  expect(fake.calls.acquired).toEqual(['cc-abcdef12'])
+  expect(fake.calls.subscribed).toEqual([])
+  expect(logs).toEqual([
+    'commy plugin: boot-time subscribe could not bind an identity, so no subscriptions were ' +
+      'applied yet — this seat will not receive channel traffic until it acts. Invalid API key',
+  ])
+})
+
+test('an ephemeral seat signs in at boot only after the host handshake', async () => {
+  const fake = buildFakeAdapter()
+  const [serverTransport] = InMemoryTransport.createLinkedPair()
+  const start = serverTransport.start.bind(serverTransport)
+  serverTransport.start = () => {
+    fake.calls.events.push('handshake')
+    return start()
+  }
+  await runProgram({ ...lazyEnv, COMMY_SUBSCRIBE: 'home' }, fake.adapter, {
+    transport: serverTransport,
+    readGitContext: () => Effect.succeed(NotInRepo()),
+  })
+  expect(fake.calls.events.slice(0, 2)).toEqual(['handshake', 'acquire(cc-abcdef12)'])
 })
 
 // ─── COMMY_SUBSCRIBE is a once-per-bot bootstrap (comms-g5zh.4 / comms-g5zh.8) ──
