@@ -277,6 +277,12 @@ const sanitiseShortName = (name: string): string => {
 }
 
 /**
+ * The most realm calls one mint round-trip makes, on its slowest path: look
+ * the bot up, reactivate it, then regenerate its key.
+ */
+const MAX_MINT_ROUND_TRIP_CALLS = 3
+
+/**
  * Wall-clock ceiling on the acquire mint round-trip. None of the minter HTTP
  * calls (`GET /users`, `POST /bots`, reactivate, regenerate) is otherwise
  * bounded, so a stalled socket parks `acquire` on `Effect.never` forever —
@@ -285,11 +291,15 @@ const sanitiseShortName = (name: string): string => {
  * turns a silent indefinite hang into a prompt `IdentityError` the plugin
  * layer can escalate.
  *
- * The ceiling lets one call ride its whole 429 retry budget and leaves 30s
- * for the rest of the round-trip, so a rate-limited mint waits the limit out
- * instead of timing out ahead of it.
+ * The ceiling lets every call of the round-trip ride its whole 429 retry
+ * budget and leaves 30s over. A mint still refused then fails with the last
+ * call's rate-limit error, which tells the agent how long to wait, instead of
+ * a timeout that tells it nothing.
  */
-const ACQUIRE_MINT_TIMEOUT = Duration.sum(RATE_LIMIT_RETRY_BUDGET, Duration.seconds(30))
+const ACQUIRE_MINT_TIMEOUT = Duration.sum(
+  Duration.times(RATE_LIMIT_RETRY_BUDGET, MAX_MINT_ROUND_TRIP_CALLS),
+  Duration.seconds(30),
+)
 
 const userSchema = Schema.Struct({
   user_id: Schema.Int,
@@ -1154,6 +1164,8 @@ export const zulipAdapter = (
         ),
       )
 
+    // Each realm call added on any mint path must be counted in
+    // MAX_MINT_ROUND_TRIP_CALLS, or the mint ceiling cuts its rate-limit wait short.
     const acquireBot = (
       name: BotName,
     ): Effect.Effect<BoundBot, ZulipApiError | ParseResult.ParseError> =>
