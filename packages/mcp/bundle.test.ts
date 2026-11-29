@@ -2,39 +2,30 @@ import { expect, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { buildServerBundle, PLUGIN_SERVER_BUNDLE } from '../../scripts/server-bundle.ts'
 
-// The npx-migration ships the commy MCP server as a
-// self-contained node-runnable bundle so `npx -y @commy/mcp` works with
-// only node on PATH — no bun runtime, no workspace:* resolution at consume
-// time. These tests lock that contract: the build wiring exists, and the
-// emitted artifact loads and executes under node with its workspace deps
+// The commy MCP server ships as a self-contained node-runnable bundle, so it
+// runs with only node on PATH — no bun runtime, no workspace:* resolution at
+// consume time. These tests lock that contract: the build wiring exists, and
+// the emitted artifact loads and executes under node with its workspace deps
 // inlined and no bun-runtime surface.
 
 const REPO_ROOT = join(import.meta.dir, '..', '..')
-const SERVER_ENTRY = join('packages', 'mcp', 'server.ts')
 
 interface BuildResult {
   readonly dir: string
   readonly outfile: string
-  readonly exitCode: number
-  readonly stderr: string
 }
 
-// Build an entrypoint to a node-target bundle in a throwaway dir. The dir
-// carries a `type: module` package.json so node treats the `.js` as ESM
-// without the MODULE_TYPELESS reparse warning — exactly as the published
-// `type: module` package will. Mirrors the `bun build … --target=node`
-// command wired into the root `build` script (asserted below).
-const buildToTmp = (entry: string): BuildResult => {
+// Build the server bundle in a throwaway dir. The dir carries a `type: module`
+// package.json so node treats the `.js` as ESM without the MODULE_TYPELESS
+// reparse warning, as the plugin's own package.json does for its bundle.
+const buildToTmp = (): BuildResult => {
   const dir = mkdtempSync(join(tmpdir(), 'commy-bundle-'))
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'module' }))
   const outfile = join(dir, 'bundle.js')
-  const proc = Bun.spawnSync(['bun', 'build', entry, '--target=node', '--outfile', outfile], {
-    cwd: REPO_ROOT,
-    stdout: 'pipe',
-    stderr: 'pipe',
-  })
-  return { dir, outfile, exitCode: proc.exitCode, stderr: proc.stderr.toString() }
+  buildServerBundle(REPO_ROOT, outfile)
+  return { dir, outfile }
 }
 
 interface NodeRun {
@@ -59,31 +50,27 @@ const runUnderNode = (file: string, stdin: string): NodeRun => {
   }
 }
 
-test('build script bundles the server for node via bun build --target=node', () => {
+test("the build script writes the plugin's server bundle", () => {
   const pkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')) as {
     scripts?: Record<string, string>
   }
-  const build = pkg.scripts?.['build']
-  expect(typeof build).toBe('string')
-  expect(build).toContain('bun build')
-  expect(build).toContain('--target=node')
-  expect(build).toContain('packages/mcp/server.ts')
+  expect(pkg.scripts?.['build']).toContain('bun scripts/server-bundle.ts')
 })
 
-test('turbo declares a //#build task that emits the dist bundles', () => {
+// The committed bundle is built from every package's source and from the lock,
+// so a cached test run that saw neither change could pass a stale bundle.
+test('turbo reruns the tests when the bundle or the lock changes', () => {
   const turbo = JSON.parse(readFileSync(join(REPO_ROOT, 'turbo.json'), 'utf8')) as {
-    tasks?: Record<string, { outputs?: ReadonlyArray<string> }>
+    tasks?: Record<string, { inputs?: ReadonlyArray<string> }>
   }
-  const build = turbo.tasks?.['//#build']
-  expect(build).toBeDefined()
-  expect(build?.outputs).toContain('packages/mcp/dist/**')
+  const inputs = turbo.tasks?.['//#test']?.inputs
+  expect(inputs).toContain(PLUGIN_SERVER_BUNDLE)
+  expect(inputs).toContain('bun.lock')
 })
 
 test('a single bun build produces a node-runnable server bundle with no workspace:* or bun runtime', () => {
-  const { dir, outfile, exitCode, stderr } = buildToTmp(SERVER_ENTRY)
+  const { dir, outfile } = buildToTmp()
   try {
-    expect(stderr).not.toContain('error')
-    expect(exitCode).toBe(0)
     // A real bundle inlines effect + the MCP SDK + the workspace packages.
     expect(statSync(outfile).size).toBeGreaterThan(500_000)
 
@@ -103,7 +90,7 @@ test('a single bun build produces a node-runnable server bundle with no workspac
 })
 
 test('the server bundle loads and executes under node, reaching env validation', () => {
-  const { dir, outfile } = buildToTmp(SERVER_ENTRY)
+  const { dir, outfile } = buildToTmp()
   try {
     // Boot with no ZULIP_* env: the program loads its entire module graph
     // under node, then fails at env validation — proving node ran the

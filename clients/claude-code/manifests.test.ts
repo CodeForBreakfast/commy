@@ -2,8 +2,8 @@ import { expect, test } from 'bun:test'
 
 import { PLUGIN_VERSION } from '@commy/mcp/mcp-server'
 import { RELEASE_VERSION_SHAPE } from '../../scripts/release-detection.ts'
+import { PLUGIN_SERVER_BUNDLE } from '../../scripts/server-bundle.ts'
 import pluginManifest from './.claude-plugin/plugin.json'
-import mcpConfig from './.mcp.json'
 import packageManifest from './package.json'
 
 // pyproject.toml and uv.lock both record the PEP 440 normal form, which
@@ -24,8 +24,8 @@ const PEP440_RELEASE_VERSION_SHAPE = /^\d+\.\d+\.\d+(rc\d+)?$/
  * `CodeForBreakfast/hermes-agent` rebuilds against); the Hermes
  * `pyproject.toml` version and its `uv.lock` self-entry are both set by
  * `uv version <version>` (the hermes gate fails on a stale lock); the
- * `.mcp.json` launcher pins the published server at the same version,
- * so the plugin and the server it starts move as one artefact. When
+ * server bundle the plugin carries reports `PLUGIN_VERSION` as it was
+ * built, so the plugin and the server it starts move as one artefact. When
  * any drifts, `claude plugin update`, MCP clients, or the pod image
  * see a stale version.
  *
@@ -36,16 +36,16 @@ const PEP440_RELEASE_VERSION_SHAPE = /^\d+\.\d+\.\d+(rc\d+)?$/
  * hooks-manifest.test.ts). The Hermes manifests live in the sibling
  * `clients/hermes` Python project — read as text and parsed via Bun's
  * native `TOML` / `YAML` (no new deps, no module-resolution coupling
- * to a non-TS package). `commy/plugin.yaml` and `.mcp.json` are
- * hand-edited; `pyproject.toml` and `uv.lock` are set together by
- * `uv version`, never hand-edited — see `docs/releasing.md` for the
- * worker release flow that drives all eight.
+ * to a non-TS package). `commy/plugin.yaml` is hand-edited;
+ * `pyproject.toml` and `uv.lock` are set together by `uv version`, and
+ * the bundle is rebuilt by `bun run build`, never hand-edited — see
+ * `docs/releasing.md` for the worker release flow that drives all eight.
  */
 
-const LAUNCHER_PIN = /^@codeforbreakfast\/commy-mcp@(.+)$/
-const launcherPinnedVersion = mcpConfig.mcpServers['commy'].args
-  .map((arg) => LAUNCHER_PIN.exec(arg)?.[1])
-  .find((version) => version !== undefined)
+const BUNDLED_VERSION = /\bPLUGIN_VERSION = "([^"]+)"/
+const bundledVersion = BUNDLED_VERSION.exec(
+  await Bun.file(new URL(`../../${PLUGIN_SERVER_BUNDLE}`, import.meta.url)).text(),
+)?.[1]
 
 const mcpPackageManifest = (await Bun.file(
   Bun.resolveSync('@commy/mcp/package.json', import.meta.dir),
@@ -89,8 +89,8 @@ test('the hermes uv.lock self-entry version matches plugin.json (uv version was 
   expect(hermesLockSelfEntry?.version).toBe(toPep440(pluginManifest.version))
 })
 
-test('the .mcp.json launcher pins the published server at the plugin.json version', () => {
-  expect(launcherPinnedVersion).toBe(pluginManifest.version)
+test('the server bundle the plugin carries reports the plugin.json version', () => {
+  expect(bundledVersion).toBe(pluginManifest.version)
 })
 
 test('plugin.json version matches the release version shape', () => {
