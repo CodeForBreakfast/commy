@@ -87,6 +87,13 @@ Leave a few minutes between batches.
 
 ## Gotchas
 
+- **The plugin starts its server from a committed bundle.** A change to any
+  package's source, to `bun.lock` where it moves a bundled dependency, or to
+  `flake.lock` where it moves bun, changes `clients/claude-code/bundle/server.js`. Run `bun run build` inside the
+  dev shell and commit the bundle it writes, because CI compares it against
+  what the flake's bun builds. The gate refuses a bundle that differs from what
+  the source builds, and two branches that both change it conflict there, so
+  rebuild after a rebase rather than resolving the conflict by hand.
 - **A new git worktree typechecks and tests against the main checkout.** It
   has no `node_modules` of its own, so `@commy/*` resolves up to the main
   checkout's packages. Your new exports then read as "has no exported member",

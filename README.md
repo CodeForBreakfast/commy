@@ -87,8 +87,8 @@ After install, `/mcp` lists `commy` in any Claude Code session running as the
 same user. `claude plugin update commy@commy` pulls the latest released tag.
 
 > **One dependency:** the plugin runs on [Node][node], so all it needs is `node`
-> (≥ 23.6) on the host `PATH` — nothing else. `npx` pulls the published,
-> self-contained server bundle; there is no install step. Full plugin
+> (≥ 23.6) on the host `PATH` — nothing else. The plugin carries its server as
+> one self-contained file and starts it with `node`; there is no install step. Full plugin
 > configuration, run-shapes, and troubleshooting live in
 > [`clients/claude-code/README.md`](clients/claude-code/README.md).
 

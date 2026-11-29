@@ -33,7 +33,6 @@ no-op-ish values when unset):
 | `COMMY_QUEUE_IDLE_TIMEOUT_SECS` | no | How many seconds an ephemeral session's events queue survives without a poll before Zulip garbage-collects it, sent as `idle_queue_timeout` on `/register`. Default `86400` (24 hours); clamped to Zulip's 7-day `MAX_QUEUE_TIMEOUT_SECS` ceiling (`604800`). A non-positive or non-integer value fails boot with a config error. |
 | `COMMY_DOWNLOAD_DIR` | no | Base directory for `download_file` attachments. When set, each download's fresh temp subdirectory is created under it so files land somewhere an allowlisted agent can `Read`; when unset, downloads go to `$TMPDIR`. Must be an existing directory — a non-directory value fails boot with a config error. |
 | `COMMY_UPLOAD_DIR` | no | Root directory `upload_file` may read under. A path that resolves outside it, after symlinks and `..` are followed, is refused. When unset, `upload_file` refuses every path, so an operator must set it to allow uploads. Must be an existing directory — a non-directory value fails boot with a config error. |
-| `COMMY_NPM_MIN_RELEASE_AGE` | no | Operator override for npm's `min-release-age` supply-chain soak, scoped to commy's own `npx` launch. Set to `0` to run a freshly-published release that your global soak would otherwise block with `ENOVERSIONS`. Leave **unset** to fully respect your own npm setting. See [Running outside Claude Code](#running-outside-claude-code). |
 
 The live-test suite additionally needs a channel to exercise against:
 
@@ -174,21 +173,23 @@ npx -y @codeforbreakfast/commy-mcp
 `server.js` with every dependency inlined — and runs it under node; there is no
 install step and nothing to stage. (The package carries the `@codeforbreakfast`
 scope because `@commy` is taken on npm; the substrate is otherwise `commy`
-throughout.) If you run npm's `min-release-age` supply-chain soak — which holds
-back a freshly-published release so a compromised one can be caught before you
-auto-pull it — a commy release younger than your window fails to resolve
-(`ENOVERSIONS`) until it ages in. That soak guards you against the publisher's
-own not-yet-vetted code, so waiving it is a decision to trust the commy
-publisher and run a new release immediately: set `COMMY_NPM_MIN_RELEASE_AGE=0`
-(which the launcher threads as `npm_config_min_release_age`). Because the bundle
-has **no dependencies**, that waiver is scoped to exactly this one package — no
-transitive dependency tree rides along — and an unset value never weakens your
-own setting. Working from a source checkout instead, the dev toolchain runs the
-TypeScript entry point directly under [Bun][bun] with `bun packages/mcp/server.ts`
+throughout.) If you run npm's `min-release-age` supply-chain soak, it applies to
+this fetch as you set it, so a commy release younger than your window fails to
+resolve (`ENOVERSIONS`) until it ages in. Working from a source checkout
+instead, the dev toolchain runs the TypeScript entry point directly under [Bun][bun] with `bun packages/mcp/server.ts`
 — bun is the development runtime, never a consumer prerequisite. `nix` is **not**
 a runtime dependency either; the flake's dev shell stays supported for those who
-want it, but is never required to run the server. The Claude Code plugin launches
-the same published bundle via `npx`, with `cwd` set to `${CLAUDE_PLUGIN_ROOT}`.
+want it, but is never required to run the server.
+
+The Claude Code plugin does not use npm at all. It carries the same `server.js`
+in the plugin at `bundle/server.js`, and Claude Code starts it with `node`, with
+`cwd` set to `${CLAUDE_PLUGIN_ROOT}`. The plugin and its server therefore arrive
+together from the same git ref, and nothing is fetched when a session starts.
+npm's `min-release-age` has no part in that launch. The supply-chain soak sits
+earlier instead, where the bundle is built. The bundle's dependencies enter only
+through Renovate, which waits until a release has been public for 7 days, and
+bun refuses to install a release younger than that too. The npm package
+publishes the bundle the release tag carries, byte for byte.
 
 **stdout carries only JSON-RPC.** Every log line goes to stderr — the host must
 not expect diagnostics on stdout, and nothing else may write there, or the MCP

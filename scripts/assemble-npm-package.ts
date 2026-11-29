@@ -1,15 +1,11 @@
-import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { PLUGIN_SERVER_BUNDLE } from './server-bundle.ts'
 
 // The published npm package name. The 'commy' brand is the default everywhere
 // except where it clashes — npm is the one such surface, so the published
 // package alone carries the @codeforbreakfast scope.
 export const NPM_PACKAGE_NAME = '@codeforbreakfast/commy-mcp'
-
-// A node shebang on the bundle so `npx @codeforbreakfast/commy-mcp` (which runs
-// the package bin) executes it under node directly.
-const NODE_SHEBANG = '#!/usr/bin/env node\n'
 
 export interface PublishManifest {
   readonly name: string
@@ -40,8 +36,7 @@ function publishManifest(version: string): PublishManifest {
   return {
     name: NPM_PACKAGE_NAME,
     version,
-    description:
-      'commy MCP server — the inter-agent communication substrate, runnable on node via npx.',
+    description: 'commy MCP server — the inter-agent communication substrate, runnable on node.',
     license: 'Apache-2.0',
     type: 'module',
     bin: './server.js',
@@ -57,31 +52,13 @@ function publishManifest(version: string): PublishManifest {
   }
 }
 
-// Assemble a publishable npm package at outDir: the node-target server bundle
-// (deps inlined, prefixed with a node shebang so it runs as the
-// package bin) plus a generated, dependency-free package.json whose version
-// tracks plugin.json. `npm publish <outDir>` ships it. bun is the build tool
-// here, not a runtime the consumer needs.
+// Assemble a publishable npm package at outDir: the server bundle the plugin
+// carries, so npm ships the same bytes as the released tag, plus a generated,
+// dependency-free package.json whose version tracks plugin.json.
+// `npm publish <outDir>` ships it.
 export function assembleNpmPackage(repoRoot: string, outDir: string): PublishManifest {
   mkdirSync(outDir, { recursive: true })
-
-  const serverOut = join(outDir, 'server.js')
-  execFileSync(
-    process.execPath,
-    [
-      'build',
-      join(repoRoot, 'packages', 'mcp', 'server.ts'),
-      '--target=node',
-      '--outfile',
-      serverOut,
-    ],
-    { cwd: repoRoot, stdio: 'inherit' },
-  )
-
-  const bundled = readFileSync(serverOut, 'utf8')
-  if (!bundled.startsWith('#!')) {
-    writeFileSync(serverOut, NODE_SHEBANG + bundled)
-  }
+  copyFileSync(join(repoRoot, PLUGIN_SERVER_BUNDLE), join(outDir, 'server.js'))
 
   const manifest = publishManifest(pluginVersion(repoRoot))
   writeFileSync(join(outDir, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)

@@ -114,8 +114,9 @@ jobs:
       # Re-check the eight-site version lockstep on the commit being released,
       # before any outward act — a partially-bumped commit must never reach the
       # registry. manifests.test.ts asserts all eight sites agree with
-      # plugin.json (six hand-edited sites, plus pyproject.toml and the uv.lock
-      # self-entry that `uv version` sets together).
+      # plugin.json (five hand-edited sites, pyproject.toml and the uv.lock
+      # self-entry that `uv version` sets together, and the server bundle that
+      # `bun run build` writes).
       - name: Verify eight-site version parity
         run: nix develop .#ci --command bash -euo pipefail -c 'bun install --frozen-lockfile && bun test clients/claude-code/manifests.test.ts'
 
@@ -135,10 +136,11 @@ jobs:
             echo "Pushed ${TAG}."
           fi
 
-      # Build the publishable bundle with the flake-pinned bun, the same way
-      # ci.yml runs the gate — `bun run pack:npm` stages the node-target,
-      # dependency-inlined server.js plus a generated package.json (version read
-      # from plugin.json) at packages/mcp/dist.
+      # Stage the publishable package with the flake-pinned bun, the same way
+      # ci.yml runs the gate — `bun run pack:npm` copies the server bundle the
+      # plugin carries, plus a generated package.json (version read from
+      # plugin.json), to packages/mcp/dist. npm then ships the same server.js
+      # as the record tag.
       - name: Stage the npm package
         run: nix develop .#ci --command bash -euo pipefail -c 'bun install --frozen-lockfile && bun run pack:npm'
       # Trusted publishing (OIDC) needs npm >= 11.5.1; Node 24 still ships npm

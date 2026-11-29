@@ -11,17 +11,16 @@ exists.
 
 [Node][node] **≥ 23.6** on the host PATH — that's the whole prerequisite. (The
 floor is set by the PreToolUse hook, which relies on node's native TypeScript
-type-stripping to run its `.ts` entrypoint directly; node ships `npx`, which
-launches the server.) Bun and Nix are how this repo is *developed*, not how the
-plugin *runs* — neither is needed to consume it.
+type-stripping to run its `.ts` entrypoint directly.) Bun and Nix are how this
+repo is *developed*, not how the plugin *runs* — neither is needed to consume it.
 
-The plugin's `.mcp.json` launches the server with `npx -y
-@codeforbreakfast/commy-mcp@<version>`, pinned at the plugin's own version, and
-`cwd` set to `${CLAUDE_PLUGIN_ROOT}`. `npx` resolves the published,
-self-contained node bundle from the registry (a single `server.js` with every
-dependency inlined) and runs it under node — there is no install step and no
-`node_modules` to stage. Because the pin moves with the plugin, updating the
-plugin updates the server; neither half can run ahead of the other. The PreToolUse hook
+The plugin carries its server as `bundle/server.js`, a single file with every
+dependency inlined, and its `.mcp.json` starts it with `node`, with `cwd` set to
+`${CLAUDE_PLUGIN_ROOT}`. Nothing is fetched from npm when a session starts, and
+no launcher process stays alive beside the server. Because the bundle comes in
+the plugin, updating the plugin updates the server; neither half can run ahead
+of the other. The bundle is committed, so a change to the server's source or to
+`bun.lock` commits the bundle that `bun run build` writes. The PreToolUse hook
 (`inject-session-id.ts`) runs the same way Claude Code runs every plugin hook:
 under `node`, which type-strips the `.ts` directly. It imports no packages, so it
 needs nothing staged either.

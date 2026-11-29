@@ -9,9 +9,11 @@
         "!packages/**/*.test.ts",
         "clients/claude-code/hooks/inject-session-id.ts",
         "package.json",
+        "bun.lock",
+        "flake.lock",
         "!**/node_modules/**"
       ],
-      "outputs": ["packages/mcp/dist/**", "clients/claude-code/dist/**"]
+      "outputs": ["clients/claude-code/bundle/server.js", "clients/claude-code/dist/**"]
     },
     "//#typecheck": {
       "inputs": ["**/*.ts", "tsconfig*.json", "!**/node_modules/**", "!.worktrees/**"]
@@ -34,6 +36,9 @@
         "**/*.json",
         "!.beads/**",
         "bunfig.toml",
+        "bun.lock",
+        "flake.lock",
+        "clients/claude-code/bundle/server.js",
         "**/*.workflow.js",
         "!**/node_modules/**",
         "!.worktrees/**"
