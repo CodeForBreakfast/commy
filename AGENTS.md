@@ -105,6 +105,33 @@ Leave a few minutes between batches.
   `unsubscribe` descriptions recite it too. Grep for where tokens are built, not
   only where they are documented.
 
+## Lock-only security bumps
+
+**When a security fix needs only a lock pin to move, the update command's exit
+code does not prove that the pin moved.** Both package managers enforce a 7-day release-age gate, set by
+`minimumReleaseAge` in `bunfig.toml` and by `exclude-newer` in
+`clients/hermes/pyproject.toml`. When the gate holds the fixed release back,
+the command picks the newest release old enough, exits 0, and reports success.
+bun says `(no changes)` and uv says only `Resolved N packages`.
+
+Move the pin, then read the resolved version back:
+
+```bash
+bun update <pkg>                                     # root bun.lock
+bun why <pkg>                                        # first line is the pinned version
+
+(cd clients/hermes && uv lock --upgrade-package <pkg>)
+(cd clients/hermes && uv tree --frozen --invert --package <pkg>)
+```
+
+- **The read-back must show the advisory's fixed version or later.** If it
+  shows an older one, the gate is holding the fix. Wait until the release is
+  seven days old. Never lower or bypass the gate.
+- **The diff must touch only that package's lock entries.** A transitive bump
+  changes no `package.json` or `pyproject.toml`. If the fixed version is
+  outside the range the tree allows, raise the package's floor in the root
+  `overrides` instead, and run `bun install`.
+
 ## Contributing
 
 Work on a branch and open a pull request against `main`. CI runs the same
