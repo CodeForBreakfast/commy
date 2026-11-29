@@ -1,7 +1,6 @@
 import { messageOf } from '@commy/core/messageOf'
 import { HttpBody, HttpClient, HttpClientRequest } from '@effect/platform'
 import {
-  Clock,
   Data,
   Duration,
   Effect,
@@ -230,7 +229,8 @@ interface RateLimitState {
  * comes back from the send attempt, decides whether to retry (429 with
  * budget remaining) and what delay to wait (clamped to remaining budget),
  * and emits the chosen delay as the next interval through
- * `ScheduleDecision.continueWith`.
+ * `ScheduleDecision.continueWith`. Its output is the total wait so far,
+ * which is what a caller reports once the budget is spent.
  *
  * The wait is left to `Effect.retry`'s Schedule driver, which sleeps until
  * the emitted interval via the `Clock` default service — production waits
@@ -244,7 +244,11 @@ export const rateLimitSchedule = (): Schedule.Schedule<Duration.Duration, ZulipA
     (now, err, state) => {
       const remaining = RATE_LIMIT_RETRY_BUDGET_MS - state.waitedMs
       if (!isRateLimited(err) || remaining <= 0) {
-        return Effect.succeed([state, Duration.zero, ScheduleDecision.done] as const)
+        return Effect.succeed([
+          state,
+          Duration.millis(state.waitedMs),
+          ScheduleDecision.done,
+        ] as const)
       }
       const requested =
         err.retryAfter === undefined
@@ -254,7 +258,7 @@ export const rateLimitSchedule = (): Schedule.Schedule<Duration.Duration, ZulipA
       const nextState: RateLimitState = { waitedMs: state.waitedMs + waitMs }
       return Effect.succeed([
         nextState,
-        Duration.millis(waitMs),
+        Duration.millis(nextState.waitedMs),
         ScheduleDecision.continueWith(ScheduleInterval.after(now + waitMs)),
       ] as const)
     },
@@ -262,11 +266,11 @@ export const rateLimitSchedule = (): Schedule.Schedule<Duration.Duration, ZulipA
 
 const secondsText = (seconds: number): string => `${Math.ceil(seconds * 10) / 10}s`
 
-const rateLimitExhausted = (err: ZulipApiError, waitedMs: number): ZulipApiError =>
+const rateLimitExhausted = (err: ZulipApiError, waited: Duration.Duration): ZulipApiError =>
   new ZulipApiError({
     message:
       `rate-limited: the realm still refused this call after commy waited ` +
-      `${Math.round(waitedMs / 1_000)}s for it. ` +
+      `${Math.round(Duration.toSeconds(waited))}s for it. ` +
       (err.retryAfter === undefined
         ? 'The realm did not say how long to wait. '
         : `Try again in ${secondsText(err.retryAfter)}. `) +
@@ -284,16 +288,9 @@ const rateLimitExhausted = (err: ZulipApiError, waitedMs: number): ZulipApiError
 const retryRateLimited = <A>(
   send: Effect.Effect<A, ZulipApiError>,
 ): Effect.Effect<A, ZulipApiError> =>
-  Clock.currentTimeMillis.pipe(
-    Effect.flatMap((startedMs) =>
-      send.pipe(
-        Effect.retry({ schedule: rateLimitSchedule() }),
-        Effect.catchIf(isRateLimited, (err) =>
-          Clock.currentTimeMillis.pipe(
-            Effect.flatMap((nowMs) => Effect.fail(rateLimitExhausted(err, nowMs - startedMs))),
-          ),
-        ),
-      ),
+  send.pipe(
+    Effect.retryOrElse(rateLimitSchedule(), (err, waited) =>
+      Effect.fail(isRateLimited(err) ? rateLimitExhausted(err, waited) : err),
     ),
   )
 

@@ -575,7 +575,7 @@ effectTest(
 )
 
 effectTest(
-  'GET waits out a retry-after longer than 15 seconds and returns the success body',
+  'GET waits out retry-afters of 20 seconds each and returns the success body',
   () =>
     Effect.gen(function* () {
       const stub = yield* makeStubHttpClient
@@ -632,6 +632,26 @@ effectTest(
       expect((err as ZulipApiError).message).toBe(
         'rate-limited: the realm still refused this call after commy waited 60s for it. ' +
           'Try again in 0.2s. (API rate limit exceeded)',
+      )
+    }),
+  { layer: TestContext.TestContext },
+)
+
+effectTest(
+  'a call the realm keeps refusing without a retry-after says the realm named no wait',
+  () =>
+    Effect.gen(function* () {
+      const stub = yield* makeStubHttpClient
+      yield* stub.respond('POST', '/api/v1/messages', rateLimited())
+      const http = yield* makeHttp(stub)
+      const err = yield* settleUnderTestClock(
+        Effect.flip(http.post('/messages', sentMessageSchema, { content: 'x' })),
+        Duration.seconds(1),
+        70,
+      )
+      expect((err as ZulipApiError).message).toBe(
+        'rate-limited: the realm still refused this call after commy waited 60s for it. ' +
+          'The realm did not say how long to wait. (API rate limit exceeded)',
       )
     }),
   { layer: TestContext.TestContext },
