@@ -37,6 +37,7 @@ import { memoryAdapter } from '@commy/memory/adapter'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import {
   Cause,
+  Deferred,
   Duration,
   Effect,
   Exit,
@@ -74,6 +75,7 @@ import {
   SessionBinderLive,
   SessionBinder as SessionBinderTag,
 } from './session-binder.ts'
+import { withSessionContext } from './session-context.ts'
 import { SessionIdLive } from './session-id.ts'
 import type { SubscribeIntent } from './subscribe-parser.ts'
 import type { SubscriptionStore } from './subscription-store.ts'
@@ -823,6 +825,75 @@ test('an ephemeral seat that resumes with COMMY_SUBSCRIBE receives on its subscr
   )
   expect(Exit.isSuccess(exit)).toBe(true)
   expect(delivered).toEqual(['after the resume'])
+})
+
+// ─── boot-time work never takes the seat back from a newer session ───────────
+// The boot sign-in runs under the session id the seat was launched with. A tool
+// call that moves the seat to a newer session while boot is still seeding must
+// keep it: the seeding re-enters the bind seam, and binding the launch session
+// again would release the newer session's bot.
+test('boot-time seeding stands down once a tool call has moved the seat to a newer session', async () => {
+  const binderRef = await Effect.runPromise(Ref.make<Option.Option<BindOnDemand>>(Option.none()))
+  const adapter = await Effect.runPromise(memoryAdapter({ bindOnDemand: bindThrough(binderRef) }))
+  const newerSession = Option.getOrThrow(parseSessionId('bbbbbbbb-3456-4789-89ab-cdef01234567'))
+  const acquired: string[] = []
+  const logs: string[] = []
+  const exit = await Effect.runPromiseExit(
+    Effect.gen(function* () {
+      const bootSeeding = yield* Deferred.make<void>()
+      const toolCallDone = yield* Deferred.make<void>()
+      const subscribes = { count: 0 }
+      const substrate = completeAsSubstrate(
+        {
+          ...adapter,
+          identity: {
+            ...adapter.identity,
+            acquire: (name) =>
+              Effect.sync(() => acquired.push(name)).pipe(
+                Effect.zipRight(adapter.identity.acquire(name)),
+              ),
+          },
+          inbox: {
+            ...adapter.inbox,
+            events: () => Stream.empty,
+            // Hold the boot seed's subscribe until the tool call has moved the seat.
+            subscribe: (target) =>
+              Effect.suspend(() =>
+                subscribes.count++ === 0
+                  ? Deferred.succeed(bootSeeding, undefined).pipe(
+                      Effect.zipRight(Deferred.await(toolCallDone)),
+                      Effect.zipRight(adapter.inbox.subscribe(target)),
+                    )
+                  : adapter.inbox.subscribe(target),
+              ),
+          },
+        },
+        { close: async () => {} },
+      )
+      const boot = yield* Effect.fork(
+        provideProgram(
+          { ...lazyEnv, COMMY_SUBSCRIBE: 'home' },
+          substrate,
+          { loggerLayer: captureLogger(logs), readGitContext: () => Effect.succeed(NotInRepo()) },
+          binderRef,
+        ),
+      )
+      yield* Deferred.await(bootSeeding)
+      const bindForToolCall = Option.getOrThrow(yield* Ref.get(binderRef))
+      yield* withSessionContext(bindForToolCall, {
+        sessionId: newerSession,
+        project: undefined,
+        mayTakeSeat: true,
+      })
+      yield* Deferred.succeed(toolCallDone, undefined)
+      return yield* Fiber.join(boot)
+    }).pipe(Effect.timeoutFail({ duration: '5 seconds', onTimeout: () => 'boot hung' as const })),
+  )
+  expect(Exit.isSuccess(exit)).toBe(true)
+  expect(acquired).toEqual(['cc-abcdef12', 'cc-bbbbbbbb'])
+  expect(
+    logs.some((line) => line.startsWith('commy plugin: COMMY_SUBSCRIBE seeding failed at mint:')),
+  ).toBe(true)
 })
 
 // ─── a listen-only seat catches up at boot (comms-9iro) ──────────────────────

@@ -669,7 +669,11 @@ export const makeProgram = (
               narrowSet,
               inbox: adapter.inbox,
             }),
-            { sessionId: Option.getOrUndefined(sessionId), project: launchProject },
+            {
+              sessionId: Option.getOrUndefined(sessionId),
+              project: launchProject,
+              mayTakeSeat: false,
+            },
           ),
         ),
         Effect.catchAll((err) =>
@@ -931,6 +935,7 @@ export const makeProgram = (
         withSessionContext(seed, {
           sessionId: Option.getOrUndefined(bootSessionId),
           project: launchProject,
+          mayTakeSeat: false,
         }).pipe(
           // A seat with no way to bind cannot hold subscriptions at all: it has
           // no session id to name its bot after, or the realm refused the bind.

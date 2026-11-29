@@ -14,9 +14,16 @@ import type { ProjectSlug, SessionId } from './bootstrap.ts'
 export interface SessionContext {
   readonly sessionId: SessionId | undefined
   readonly project: ProjectSlug | undefined
+  /**
+   * Whether a bind may move the seat to this session from another one. A tool
+   * call may, because its id names the session calling now. Work that boot
+   * starts may not, because it runs under the id the seat was launched with,
+   * which goes stale once a tool call moves the seat on.
+   */
+  readonly mayTakeSeat: boolean
 }
 
-const empty: SessionContext = { sessionId: undefined, project: undefined }
+const empty: SessionContext = { sessionId: undefined, project: undefined, mayTakeSeat: false }
 
 /**
  * The calling session's context, for the duration of one tool call.

@@ -75,6 +75,21 @@ export const installBinder = (
  */
 export const binderFor = (identityCache: IdentityCache): BindOnDemand =>
   currentSessionContext.pipe(
-    Effect.flatMap((ctx) => identityCache.ensureBoundFor(ctx.sessionId, ctx.project)),
+    Effect.flatMap((ctx) =>
+      ctx.mayTakeSeat
+        ? identityCache.ensureBoundFor(ctx.sessionId, ctx.project)
+        : identityCache
+            .ensureBoundIfUnclaimed(ctx.sessionId, ctx.project)
+            .pipe(Effect.map(Option.getOrElse(() => seatTaken))),
+    ),
     Effect.flatMap((ensureBound) => ensureBound()),
+  )
+
+const seatTaken = (): Effect.Effect<AcquiredIdentity, BindError> =>
+  Effect.fail(
+    new UnboundEphemeralSession({
+      message:
+        'commy: this seat has moved to a newer session, so work started for the ' +
+        'session it was launched with no longer binds.',
+    }),
   )

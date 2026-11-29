@@ -201,6 +201,36 @@ describe('createEphemeralIdentityCache (ephemeral mode)', () => {
       }),
     ))
 
+  test('a switch while the prior session is still minting waits for that mint, then releases it', () =>
+    runTest(
+      Effect.gen(function* () {
+        const spy = buildAdapterSpy()
+        const gate = yield* Deferred.make<void>()
+        const cache = yield* createEphemeralIdentityCache({
+          acquire: (name) =>
+            name === 'cc-aaaaaaaa'
+              ? Deferred.await(gate).pipe(Effect.zipRight(spy.acquire(name)))
+              : spy.acquire(name),
+          release: spy.release,
+        })
+        const mintingA = yield* Effect.fork(
+          Effect.flatMap(cache.ensureBoundFor(sid('aaaaaaaa')), (eb) => eb()),
+        )
+        yield* Effect.yieldNow()
+        const switchingToB = yield* Effect.fork(
+          Effect.flatMap(cache.ensureBoundFor(sid('bbbbbbbb')), (eb) => eb()),
+        )
+        yield* Effect.yieldNow()
+        expect(spy.acquireCalls).toEqual([])
+        yield* Deferred.succeed(gate, undefined)
+        yield* Fiber.join(mintingA)
+        yield* Fiber.join(switchingToB)
+        expect(spy.acquireCalls).toEqual(['cc-aaaaaaaa', 'cc-bbbbbbbb'])
+        expect(spy.releaseCalls).toHaveLength(1)
+        expect(spy.bound()).toBe('cc-bbbbbbbb')
+      }),
+    ))
+
   test('transition before prior is acquired skips release (nothing bound yet)', () =>
     runTest(
       Effect.gen(function* () {
@@ -742,13 +772,20 @@ describe('ensureBoundIfUnclaimed', () => {
     runTest(
       Effect.gen(function* () {
         const spy = buildAdapterSpy()
+        const gate = yield* Deferred.make<void>()
         const cache = yield* createEphemeralIdentityCache({
-          acquire: spy.acquire,
+          acquire: (name) => Deferred.await(gate).pipe(Effect.zipRight(spy.acquire(name))),
           release: spy.release,
         })
-        yield* cache.ensureBoundFor(sid('bbbbbbbb'))
+        const minting = yield* Effect.fork(
+          Effect.flatMap(cache.ensureBoundFor(sid('bbbbbbbb')), (eb) => eb()),
+        )
+        yield* Effect.yieldNow()
         expect(yield* cache.ensureBoundIfUnclaimed(sid('aaaaaaaa'))).toEqual(Option.none())
-        expect(spy.acquireCalls).toEqual([])
+        yield* Deferred.succeed(gate, undefined)
+        yield* Fiber.join(minting)
+        expect(spy.acquireCalls).toEqual(['cc-bbbbbbbb'])
+        expect(spy.releaseCalls).toEqual([])
       }),
     ))
 

@@ -184,7 +184,10 @@ const unboundStub: EnsureBound<UnboundEphemeralSession> = Object.assign(
           'session_id explicitly in the tool call arguments.',
       }),
     ),
-  { current: (): AcquiredIdentity | undefined => undefined },
+  {
+    current: (): AcquiredIdentity | undefined => undefined,
+    settled: (): Effect.Effect<Option.Option<AcquiredIdentity>> => Effect.succeedNone,
+  },
 )
 
 export const createEphemeralIdentityCache = (
@@ -209,14 +212,21 @@ export const createEphemeralIdentityCache = (
 
     // Capture the prior slot's release into the new slot's first acquire:
     // the release-then-acquire only fires if the prior identity actually
-    // bound. `priorEnsure.current()` is read when the new acquire runs, so a
-    // prior still mid-acquire (current() === undefined) skips release.
+    // bound. A prior still mid-acquire is waited out first, because the adapter
+    // holds one identity at a time and would refuse the new acquire once the
+    // prior one lands.
     const acquireForTransition =
       (priorEnsure: EnsureBound<UnknownIdentity | IdentityError>) =>
       (n: BotName): Effect.Effect<AcquiredIdentity, UnknownIdentity | IdentityError> =>
-        priorEnsure.current() !== undefined
-          ? deps.release().pipe(Effect.zipRight(deps.acquire(n)))
-          : deps.acquire(n)
+        priorEnsure
+          .settled()
+          .pipe(
+            Effect.flatMap((prior) =>
+              Option.isSome(prior)
+                ? deps.release().pipe(Effect.zipRight(deps.acquire(n)))
+                : deps.acquire(n),
+            ),
+          )
 
     const mintSlot = (
       sessionId: SessionId,
