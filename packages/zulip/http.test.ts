@@ -448,7 +448,7 @@ test('a transport failure surfaces as a ZulipApiError that preserves the underly
 //
 // A 429 carries `retry-after` — backpressure with instructions, not a fatal
 // error. The send path absorbs it: wait the realm's retry-after and retry
-// within a bounded total wait budget, so callers never see a transient rate
+// for up to a minute from the first refusal, so callers never see a transient rate
 // limit. retry-after stays adapter-internal; it never reaches the port.
 //
 // Two seams cover this without sleeping real time:
@@ -670,6 +670,8 @@ effectTest(
       const fiber = yield* Effect.fork(Effect.flip(http.get('/users/me', userMeSchema)))
       // The first refusal lands at 4s. A one-minute budget from there, plus
       // the attempt in flight when it runs out, ends the call well before 75s.
+      // Poll rather than settle: under a budget that ignored attempt time the
+      // call would still be running here, and a join would hang.
       for (let second = 0; second < 75; second++) {
         yield* TestClock.adjust('1 second')
         yield* Effect.yieldNow()
@@ -679,6 +681,9 @@ effectTest(
       expect(Option.isSome(settled)).toBe(true)
       const err = yield* Fiber.join(fiber)
       expect((err as ZulipApiError).status).toBe(429)
+      // One attempt every 5s, from refusals at 4s to 64s. A realm that
+      // answered at once would have taken 61 attempts in the same minute.
+      expect((yield* stub.captured).length).toBe(13)
     }),
   { layer: TestContext.TestContext },
 )

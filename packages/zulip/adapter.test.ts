@@ -1620,7 +1620,7 @@ effectTest('publisher.editingAvailable still answers when the queue teardown fai
 )
 
 // server.ts fails open on this error rather than hiding a working tool. (A 429
-// is not this case — the shared send path spends its cumulative retry budget on
+// is not this case — the shared send path spends its rate-limit retry budget on
 // a rate-limited realm before the probe ever sees a failure.)
 effectTest('publisher.editingAvailable surfaces a typed PublisherError when the read fails', () =>
   Effect.gen(function* () {
