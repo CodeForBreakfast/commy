@@ -15134,6 +15134,7 @@ var option3 = (self) => matchEffect(self, {
   onFailure: () => succeed(none2()),
   onSuccess: (a) => succeed(some2(a))
 });
+var orElseFail = /* @__PURE__ */ dual(2, (self, evaluate) => orElse2(self, () => failSync(evaluate)));
 var orElseSucceed = /* @__PURE__ */ dual(2, (self, evaluate) => orElse2(self, () => sync(evaluate)));
 var patchFiberRefs = (patch) => updateFiberRefs((fiberId, fiberRefs) => pipe(patch, patch6(fiberId, fiberRefs)));
 var promise = (evaluate) => evaluate.length >= 1 ? async_((resolve, signal) => {
@@ -19707,6 +19708,7 @@ var logError2 = logError;
 var annotateLogs2 = annotateLogs;
 var orDie2 = orDie;
 var orElse6 = orElse2;
+var orElseFail2 = orElseFail;
 var orElseSucceed2 = orElseSucceed;
 var runtime4 = runtime3;
 var unsafeMakeSemaphore2 = unsafeMakeSemaphore;
@@ -37525,7 +37527,8 @@ var wrapBotHttp = (inner, resolveDirectory, selfUserId) => ({
   },
   patch: (path, schema, body) => inner.patch(path, schema, body),
   delete: (path, schema, body) => inner.delete(path, schema, body),
-  uploadRaw: (filename, data) => inner.uploadRaw(filename, data)
+  uploadRaw: (filename, data) => inner.uploadRaw(filename, data),
+  downloadRaw: (realmPath) => inner.downloadRaw(realmPath)
 });
 
 // packages/zulip/channel-description.ts
@@ -38208,6 +38211,7 @@ var classifyEnvelope = (text, status, url) => {
   });
 };
 var isCredentialRejected = (err) => err.status === 401;
+var isAccessRefused = (err) => err.status === 403;
 var TRANSPORT_FAILURE_STATUS = 0;
 var isTransientZulipError = (err) => err.status === TRANSPORT_FAILURE_STATUS || err.status === 429 || err.status === 502 || err.status === 503 || err.status === 504;
 var transportError = (url, cause) => new ZulipApiError({
@@ -38477,7 +38481,8 @@ var zulipAdapter = (config) => gen2(function* () {
     post: (path, schema, body) => recordRejection(inner.post(path, schema, body)),
     patch: (path, schema, body) => recordRejection(inner.patch(path, schema, body)),
     delete: (path, schema, body) => recordRejection(inner.delete(path, schema, body)),
-    uploadRaw: (filename, data) => recordRejection(inner.uploadRaw(filename, data))
+    uploadRaw: (filename, data) => recordRejection(inner.uploadRaw(filename, data)),
+    downloadRaw: (realmPath) => recordRejection(inner.downloadRaw(realmPath))
   });
   const requireBound = () => get16(boundRef).pipe(map18(getOrThrowWith2(() => new Error("zulipAdapter: not acquired — call identity.acquire(name) first"))));
   const bindOnDemand = config.bindOnDemand ?? get16(boundRef).pipe(flatMap10(match2({
@@ -39098,7 +39103,7 @@ var zulipAdapter = (config) => gen2(function* () {
     inbox,
     history,
     directory,
-    downloadFile: (ref) => decodeUserUploadPath(ref).pipe(flatMap10((urlPath) => minterHttp.downloadRaw(urlPath).pipe(map18((raw) => ({ ...raw, filename: basename(urlPath) })))), mapError2((cause) => new AttachmentError({ operation: "download", cause }))),
+    downloadFile: (ref) => decodeUserUploadPath(ref).pipe(flatMap10((urlPath) => minterHttp.downloadRaw(urlPath).pipe(catchIf2(isAccessRefused, (refused) => ownerHttp().pipe(orElseFail2(() => refused), flatMap10((http) => http.downloadRaw(urlPath)))), map18((raw) => ({ ...raw, filename: basename(urlPath) })))), mapError2((cause) => new AttachmentError({ operation: "download", cause }))),
     uploadFile: (filename, data) => boundHttp().pipe(flatMap10((http) => http.uploadRaw(filename, data)), flatMap10((upload) => decodeAttachmentRef(upload.url).pipe(map18((ref) => ({
       ref,
       filename: upload.filename,

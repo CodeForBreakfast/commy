@@ -21,7 +21,7 @@ export function buildServerBundle(repoRoot: string, outfile: string): void {
       '--outfile',
       outfile,
     ],
-    { cwd: repoRoot, stdio: 'pipe' },
+    { cwd: repoRoot, stdio: ['ignore', 'ignore', 'inherit'] },
   )
   const bundled = readFileSync(outfile, 'utf8')
   if (!bundled.startsWith('#!')) {

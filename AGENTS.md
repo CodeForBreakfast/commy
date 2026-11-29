@@ -88,8 +88,8 @@ Leave a few minutes between batches.
 ## Gotchas
 
 - **The plugin starts its server from a committed bundle.** A change to any
-  package's source, or to `bun.lock` where it moves a bundled dependency,
-  changes `clients/claude-code/bundle/server.js`. Run `bun run build` inside the
+  package's source, to `bun.lock` where it moves a bundled dependency, or to
+  `flake.lock` where it moves bun, changes `clients/claude-code/bundle/server.js`. Run `bun run build` inside the
   dev shell and commit the bundle it writes, because CI compares it against
   what the flake's bun builds. The gate refuses a bundle that differs from what
   the source builds, and two branches that both change it conflict there, so
