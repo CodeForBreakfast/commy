@@ -125,12 +125,13 @@ const topicsSchema = Schema.Struct({
   result: Schema.Literal('success'),
   topics: Schema.Array(Schema.Struct({ max_id: Schema.Int })),
 })
-const messageSentSchema = Schema.Struct({
+const messagesSentSchema = Schema.Struct({
   result: Schema.Literal('success'),
-  message: Schema.Struct({ timestamp: Schema.Int }),
+  messages: Schema.Array(Schema.Struct({ timestamp: Schema.Int })),
 })
 const moveLimitSchema = Schema.Struct({
   result: Schema.Literal('success'),
+  queue_id: Schema.String,
   realm_move_messages_between_streams_limit_seconds: Schema.NullOr(Schema.Int),
 })
 const usersListSchema = Schema.Struct({
@@ -227,38 +228,40 @@ if (env === undefined) {
   // The realm's setting is read once per run, through a one-off events queue.
   const moveLimit = Effect.runSync(
     Effect.cached(
-      buildMinterHttp().pipe(
-        Effect.flatMap((minter) =>
-          minter.post('/register', moveLimitSchema, {
-            fetch_event_types: JSON.stringify(['realm']),
-          }),
-        ),
-        Effect.map((r) => Option.fromNullable(r.realm_move_messages_between_streams_limit_seconds)),
-      ),
+      Effect.gen(function* () {
+        const minter = yield* buildMinterHttp()
+        const realm = yield* minter.post('/register', moveLimitSchema, {
+          fetch_event_types: JSON.stringify(['realm']),
+        })
+        yield* minter.delete('/events', successSchema, { queue_id: realm.queue_id })
+        return Option.fromNullable(realm.realm_move_messages_between_streams_limit_seconds)
+      }),
     ),
   )
 
+  // Moving a whole topic is refused if any of its messages is past the limit,
+  // so the stream's oldest message decides.
   const isTooOldToEmpty = (minter: ZulipHttp, streamId: number) =>
     Effect.gen(function* () {
       const limit = yield* moveLimit
       const nowSeconds = Math.floor((yield* Clock.currentTimeMillis) / 1000)
-      const { topics } = yield* minter.get(`/users/me/${streamId}/topics`, topicsSchema)
-      const tooOld = yield* Effect.findFirst(topics, (topic) =>
-        minter
-          .get(`/messages/${topic.max_id}`, messageSentSchema)
-          .pipe(Effect.map(({ message }) => isPastMoveLimit(limit, nowSeconds, message.timestamp))),
-      )
-      return Option.isSome(tooOld)
+      const { messages } = yield* minter.get('/messages', messagesSentSchema, {
+        anchor: 'oldest',
+        num_before: 0,
+        num_after: 1,
+        narrow: JSON.stringify([{ operator: 'channel', operand: streamId }]),
+      })
+      return messages.some((message) => isPastMoveLimit(limit, nowSeconds, message.timestamp))
     })
 
   // An archived stream keeps its name, so it is renamed first to free the name.
   const retireStream = (minter: ZulipHttp, name: string, streamId: number) =>
     Effect.gen(function* () {
+      poolIds.delete(`${POOL_PREFIX}-${name}`)
       yield* minter.patch(`/streams/${streamId}`, successSchema, {
         new_name: `${POOL_PREFIX}-wedged-${name}-${streamId}`,
       })
       yield* minter.delete(`/streams/${streamId}`, successSchema)
-      poolIds.delete(`${POOL_PREFIX}-${name}`)
     })
 
   const usableStream = (minter: ZulipHttp, name: string) =>
@@ -405,8 +408,11 @@ if (env === undefined) {
           discard: true,
         }).pipe(
           Effect.orDie,
-          Effect.zipRight(Effect.sleep(MINTER_PACE)),
-          Effect.zipRight(adapter.identity.release({ persistent: true })),
+          Effect.ensuring(
+            Effect.sleep(MINTER_PACE).pipe(
+              Effect.zipRight(adapter.identity.release({ persistent: true })),
+            ),
+          ),
         ),
     }
   }
