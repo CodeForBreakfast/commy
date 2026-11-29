@@ -658,6 +658,32 @@ effectTest(
 )
 
 effectTest(
+  'the retry budget counts the time each refused attempt takes, not only the waits between them',
+  () =>
+    Effect.gen(function* () {
+      const stub = yield* makeStubHttpClient
+      yield* stub.respond('GET', '/api/v1/users/me', rateLimited(1))
+      const slowRealm = HttpClient.mapRequestEffect(stub.client, (request) =>
+        Effect.as(Effect.sleep('4 seconds'), request),
+      )
+      const http = yield* makeHttp({ ...stub, client: slowRealm })
+      const fiber = yield* Effect.fork(Effect.flip(http.get('/users/me', userMeSchema)))
+      // The first refusal lands at 4s. A one-minute budget from there, plus
+      // the attempt in flight when it runs out, ends the call well before 75s.
+      for (let second = 0; second < 75; second++) {
+        yield* TestClock.adjust('1 second')
+        yield* Effect.yieldNow()
+      }
+      const settled = yield* Fiber.poll(fiber)
+      yield* Fiber.interrupt(fiber)
+      expect(Option.isSome(settled)).toBe(true)
+      const err = yield* Fiber.join(fiber)
+      expect((err as ZulipApiError).status).toBe(429)
+    }),
+  { layer: TestContext.TestContext },
+)
+
+effectTest(
   'POST retries on 429 too — the retry lives in the shared send path',
   () =>
     Effect.gen(function* () {

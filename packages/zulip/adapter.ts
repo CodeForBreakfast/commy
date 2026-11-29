@@ -1164,6 +1164,8 @@ export const zulipAdapter = (
         ),
       )
 
+    // Each realm call added on any path here must be counted in
+    // MAX_MINT_ROUND_TRIP_CALLS, or the mint ceiling cuts its rate-limit wait short.
     const acquireBot = (
       name: BotName,
     ): Effect.Effect<BoundBot, ZulipApiError | ParseResult.ParseError> =>

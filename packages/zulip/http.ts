@@ -199,12 +199,13 @@ const decodeUploadResponse = Schema.decodeUnknown(Schema.parseJson(uploadRespons
  * waits it out and retries so transient limits never surface to callers;
  * only a realm that stays rate-limited past the budget throws.
  *
- * The bound is a total wait budget, not an attempt count: under shared-
- * minter contention `retry-after` is sub-second, so a fixed count gives
- * up in a fraction of a second while the contention window lasts seconds.
- * Budgeting the cumulative wait instead means a small `retry-after` earns
- * many cheap attempts, a large one clamps to what's left, and the worst-
- * case caller-visible hang stays bounded either way.
+ * The bound is the time since the realm first refused the call, not an
+ * attempt count: under shared-minter contention `retry-after` is sub-second,
+ * so a fixed count gives up in a fraction of a second while the contention
+ * window lasts seconds. A time budget means a small `retry-after` earns many
+ * cheap attempts and a large one clamps to what's left. It counts each
+ * attempt's own round-trip as well as the waits, so a slow realm cannot
+ * stretch the caller-visible hang past the budget and one final attempt.
  *
  * The budget is Zulip's default rate-limit window, one minute per user. A
  * caller still refused after a whole window has passed is up against
@@ -219,18 +220,17 @@ const MIN_RATE_LIMIT_WAIT_MS = 100
 
 const isRateLimited = (err: ZulipApiError): boolean => err.status === 429
 
-interface RateLimitState {
-  readonly waitedMs: number
-}
+/** When the realm first refused this call, so the budget counts every attempt's own time too. */
+type RateLimitState = Option.Option<number>
 
 /**
- * Custom Schedule consumed by `Effect.retry` to implement the cumulative-
- * wait-budget 429 recovery. The schedule reads each `ZulipApiError` that
+ * Custom Schedule consumed by `Effect.retry` to implement the time-budgeted
+ * 429 recovery. The schedule reads each `ZulipApiError` that
  * comes back from the send attempt, decides whether to retry (429 with
  * budget remaining) and what delay to wait (clamped to remaining budget),
  * and emits the chosen delay as the next interval through
- * `ScheduleDecision.continueWith`. Its output is the total wait so far,
- * which is what a caller reports once the budget is spent.
+ * `ScheduleDecision.continueWith`. Its output is the time since the first
+ * refusal, which is what a caller reports once the budget is spent.
  *
  * The wait is left to `Effect.retry`'s Schedule driver, which sleeps until
  * the emitted interval via the `Clock` default service — production waits
@@ -240,25 +240,22 @@ interface RateLimitState {
  */
 export const rateLimitSchedule = (): Schedule.Schedule<Duration.Duration, ZulipApiError> =>
   Schedule.makeWithState<RateLimitState, ZulipApiError, Duration.Duration>(
-    { waitedMs: 0 },
+    Option.none(),
     (now, err, state) => {
-      const remaining = RATE_LIMIT_RETRY_BUDGET_MS - state.waitedMs
+      const firstRefusedAt = Option.getOrElse(state, () => now)
+      const waitedMs = now - firstRefusedAt
+      const remaining = RATE_LIMIT_RETRY_BUDGET_MS - waitedMs
       if (!isRateLimited(err) || remaining <= 0) {
-        return Effect.succeed([
-          state,
-          Duration.millis(state.waitedMs),
-          ScheduleDecision.done,
-        ] as const)
+        return Effect.succeed([state, Duration.millis(waitedMs), ScheduleDecision.done] as const)
       }
       const requested =
         err.retryAfter === undefined
           ? DEFAULT_RATE_LIMIT_WAIT_MS
           : Math.max(err.retryAfter * 1_000, MIN_RATE_LIMIT_WAIT_MS)
       const waitMs = Math.min(requested, remaining)
-      const nextState: RateLimitState = { waitedMs: state.waitedMs + waitMs }
       return Effect.succeed([
-        nextState,
-        Duration.millis(nextState.waitedMs),
+        Option.some(firstRefusedAt),
+        Duration.millis(waitedMs + waitMs),
         ScheduleDecision.continueWith(ScheduleInterval.after(now + waitMs)),
       ] as const)
     },
