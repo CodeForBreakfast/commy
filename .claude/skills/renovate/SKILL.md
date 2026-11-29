@@ -1,6 +1,6 @@
 ---
 name: renovate
-description: Use when explicitly asked to triage, review, evaluate, drain, or process Renovate dependency PRs — the held minor/major bumps Renovate opens but does not auto-merge. Triggers on phrases like "review the renovate PRs", "triage renovate", "drain the dependency queue", "evaluate the held bumps". Not for cutting a release or for the patch updates Renovate already auto-merges.
+description: Use when explicitly asked to triage, review, evaluate, drain, or process Renovate dependency PRs — the held minor/major bumps Renovate opens but does not auto-merge, and any Renovate PR left red by a stale plugin server bundle. Triggers on phrases like "review the renovate PRs", "triage renovate", "drain the dependency queue", "evaluate the held bumps". Not for cutting a release or for the patch updates Renovate already auto-merges.
 ---
 
 # Evaluate held Renovate PRs
@@ -33,8 +33,9 @@ gh pr list --repo CodeForBreakfast/commy --state open \
   --json number,title,labels,mergeable,statusCheckRollup
 ```
 
-Renovate runs as the `app/renovate` GitHub App. If the queue is empty, say so
-and stop — there is nothing to evaluate.
+Renovate runs as the `app/renovate` GitHub App. Run the same list without the
+label too, and add any PR whose `check` failed on a stale bundle. If the queue
+is empty, say so and stop — there is nothing to evaluate.
 
 ## 2. Pick one, by risk
 
@@ -64,6 +65,11 @@ notes directly. Then size the scope:
   - **If the breaking changes are extensive** — a real migration — **stop. Do
     not merge.** Raise it as a decision (see *Decisions*). A held major is a
     fine outcome; a half-done forced major is not.
+- **A bump that moves a bundled dependency:** rebuild the plugin's server
+  bundle on the PR branch. Renovate does not, so the gate fails with
+  `clients/claude-code/bundle/server.js is not what the source and bun.lock
+  build`. Run `bun run build`, commit the bundle it writes, and push. Your push
+  runs `check` again.
 - **Any bump in `clients/hermes`:** check that it moved. Its `pyproject.toml`
   sets uv's `exclude-newer` age gate, and when the gate blocks an upgrade uv
   resolves clean, exits 0 and keeps the old version. Diff `uv.lock` to confirm
@@ -144,4 +150,7 @@ maintainer can answer in one read, and post it as a comment on the PR.
 - **Ecosystem-blocked majors stay open.** A peer-dep constraint is upstream's to
   resolve; leave the PR for Renovate to keep rebasing (step 4).
 - **Patch / digest / pin / lock-file maintenance are not this skill's job** —
-  Renovate auto-merges those. This skill only touches `renovate/needs-review`.
+  Renovate auto-merges those. This skill touches them only when one sits red
+  because its bundle is stale. Rebuild the bundle as step 3 says, and Renovate
+  merges it once `check` is green. Otherwise it touches only
+  `renovate/needs-review`.
