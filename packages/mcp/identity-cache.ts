@@ -6,7 +6,7 @@ import type {
   UnknownIdentity,
 } from '@commy/core/ports'
 import { UnboundEphemeralSession } from '@commy/core/ports'
-import { Effect, Option, SynchronizedRef } from 'effect'
+import { Effect, Option, Ref, SynchronizedRef } from 'effect'
 import type { ProjectSlug, SessionId } from './bootstrap.ts'
 import { composeBotName } from './bootstrap.ts'
 import type { EnsureBound } from './ensure-bound.ts'
@@ -54,7 +54,8 @@ export interface IdentityCache {
    *     ignored; the slot is named once).
    *   - `state.sessionId !== sid` → release the prior identity (if
    *     acquired), then mint a fresh entry for the new sid using
-   *     the new call's `project`.
+   *     the new call's `project`. The prior entry refuses to bind from
+   *     then on, so a caller still holding it cannot take the seat back.
    *   - `sid === undefined` → return the unbound stub regardless of
    *     slot state. We can't tell "same conversation, hook
    *     didn't fire" apart from "different conversation, hook didn't
@@ -171,8 +172,17 @@ export interface EphemeralIdentityCacheDeps {
 
 interface Slot {
   readonly sessionId: SessionId
-  readonly ensureBound: EnsureBound<UnknownIdentity | IdentityError>
+  readonly ensureBound: EnsureBound<EnsureBoundError>
+  readonly superseded: Ref.Ref<boolean>
 }
+
+/** The refusal for work whose session no longer holds the seat. */
+export const seatMoved = (): UnboundEphemeralSession =>
+  new UnboundEphemeralSession({
+    message:
+      'commy: this seat has moved to a newer session, so work started for an ' +
+      'earlier session no longer binds.',
+  })
 
 const unboundStub: EnsureBound<UnboundEphemeralSession> = Object.assign(
   (): Effect.Effect<AcquiredIdentity, UnboundEphemeralSession> =>
@@ -216,7 +226,7 @@ export const createEphemeralIdentityCache = (
     // holds one identity at a time and would refuse the new acquire once the
     // prior one lands.
     const acquireForTransition =
-      (priorEnsure: EnsureBound<UnknownIdentity | IdentityError>) =>
+      (priorEnsure: EnsureBound<EnsureBoundError>) =>
       (n: BotName): Effect.Effect<AcquiredIdentity, UnknownIdentity | IdentityError> =>
         priorEnsure
           .settled()
@@ -228,19 +238,30 @@ export const createEphemeralIdentityCache = (
             ),
           )
 
+    // Called inside the slot's serialised region. Marking the prior slot
+    // superseded there, rather than at its next acquire, is what stops a caller
+    // that claimed it before the move from starting a bind after it.
     const mintSlot = (
       sessionId: SessionId,
       project: ProjectSlug | undefined,
       prior: Slot | undefined,
-    ): Effect.Effect<readonly [EnsureBound<UnknownIdentity | IdentityError>, Slot]> => {
-      const name = deriveBotName(sessionId, project)
-      const acquire = prior !== undefined ? acquireForTransition(prior.ensureBound) : deps.acquire
-      return createEnsureBound({
-        acquire,
-        name,
-        afterAcquire: afterAcquireFor(project, sessionId),
-      }).pipe(Effect.map((ensureBound) => [ensureBound, { sessionId, ensureBound }] as const))
-    }
+    ): Effect.Effect<readonly [EnsureBound<EnsureBoundError>, Slot]> =>
+      Effect.gen(function* () {
+        const superseded = yield* Ref.make(false)
+        const adapterAcquire =
+          prior !== undefined ? acquireForTransition(prior.ensureBound) : deps.acquire
+        const ensureBound = yield* createEnsureBound<EnsureBoundError>({
+          acquire: (name) =>
+            Effect.if(Ref.get(superseded), {
+              onTrue: () => Effect.fail(seatMoved()),
+              onFalse: () => adapterAcquire(name),
+            }),
+          name: deriveBotName(sessionId, project),
+          afterAcquire: afterAcquireFor(project, sessionId),
+        })
+        if (prior !== undefined) yield* Ref.set(prior.superseded, true)
+        return [ensureBound, { sessionId, ensureBound, superseded }] as const
+      })
 
     // Atomic read-release-clear: the effectful release runs inside the
     // SynchronizedRef's serialised region, so it never clobbers a slot a

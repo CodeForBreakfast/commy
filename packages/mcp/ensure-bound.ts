@@ -1,5 +1,5 @@
 import type { AcquiredIdentity, BotName } from '@commy/core/ports'
-import { Deferred, Effect, Exit, type Option, Ref } from 'effect'
+import { Deferred, Effect, Exit, Option, Ref } from 'effect'
 
 export interface EnsureBoundDeps<E> {
   /**
@@ -153,7 +153,12 @@ export const createEnsureBound = <E>(deps: EnsureBoundDeps<E>): Effect.Effect<En
     ensureBound.settled = (): Effect.Effect<Option.Option<AcquiredIdentity>> =>
       Effect.flatMap(Ref.get(stateRef), (state) => {
         if (state.kind === 'acquired') return Effect.succeedSome(state.identity)
-        if (state.kind === 'pending') return Effect.option(Deferred.await(state.deferred))
+        if (state.kind === 'pending') {
+          return Effect.map(
+            Effect.exit(Deferred.await(state.deferred)),
+            Exit.match({ onFailure: () => Option.none(), onSuccess: Option.some }),
+          )
+        }
         return Effect.succeedNone
       })
     return ensureBound

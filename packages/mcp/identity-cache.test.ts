@@ -789,6 +789,41 @@ describe('ensureBoundIfUnclaimed', () => {
       }),
     ))
 
+  test('a slot claimed before the seat moved refuses to bind after the newer session has bound', () =>
+    runTest(
+      Effect.gen(function* () {
+        const spy = buildAdapterSpy()
+        const cache = yield* createEphemeralIdentityCache({
+          acquire: spy.acquire,
+          release: spy.release,
+        })
+        const claimed = Option.getOrThrow(yield* cache.ensureBoundIfUnclaimed(sid('aaaaaaaa')))
+        const moved = yield* cache.ensureBoundFor(sid('bbbbbbbb'))
+        yield* moved()
+        expect(yield* captureError(claimed())).toBeInstanceOf(UnboundEphemeralSession)
+        expect(spy.acquireCalls).toEqual(['cc-bbbbbbbb'])
+        expect(spy.bound()).toBe('cc-bbbbbbbb')
+      }),
+    ))
+
+  test('a slot claimed before the seat moved refuses to bind before the newer session has bound', () =>
+    runTest(
+      Effect.gen(function* () {
+        const spy = buildAdapterSpy()
+        const cache = yield* createEphemeralIdentityCache({
+          acquire: spy.acquire,
+          release: spy.release,
+        })
+        const claimed = Option.getOrThrow(yield* cache.ensureBoundIfUnclaimed(sid('aaaaaaaa')))
+        const moved = yield* cache.ensureBoundFor(sid('bbbbbbbb'))
+        expect(yield* captureError(claimed())).toBeInstanceOf(UnboundEphemeralSession)
+        yield* moved()
+        expect(spy.acquireCalls).toEqual(['cc-bbbbbbbb'])
+        expect(spy.releaseCalls).toEqual([])
+        expect(spy.bound()).toBe('cc-bbbbbbbb')
+      }),
+    ))
+
   test('no session id hands back the unbound stub', () =>
     runTest(
       Effect.gen(function* () {

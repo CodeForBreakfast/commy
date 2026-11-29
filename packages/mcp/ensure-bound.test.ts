@@ -226,6 +226,25 @@ test('settled() returns none for an acquire in flight that fails', () =>
     }),
   ))
 
+test('settled() returns none for an acquire in flight that dies', () =>
+  run(
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      const acquire = (_name: BotName): Effect.Effect<AcquiredIdentity> =>
+        Deferred.succeed(started, undefined).pipe(
+          Effect.zipRight(Deferred.await(gate)),
+          Effect.zipRight(Effect.die(new Error('adapter refused'))),
+        )
+      const ensureBound = yield* createEnsureBound({ acquire, name: decodeBotNameSync('died') })
+      yield* Effect.fork(ensureBound())
+      yield* Deferred.await(started)
+      const settling = yield* Effect.fork(ensureBound.settled())
+      yield* Deferred.succeed(gate, undefined)
+      expect(yield* Fiber.join(settling)).toEqual(Option.none())
+    }),
+  ))
+
 test('settled() never starts an acquire', () =>
   run(
     Effect.gen(function* () {
