@@ -25,9 +25,11 @@ import {
   Deferred,
   Duration,
   Effect,
+  Fiber,
   Layer,
   Option,
   Predicate,
+  Ref,
   Schedule,
 } from 'effect'
 import type { BotName, GitContext, ParsedEnv, ProjectSlug, SessionId } from './bootstrap.ts'
@@ -729,23 +731,88 @@ export const makeProgram = (
         loggerLayer,
       }
 
+      // The history catch-up for an ephemeral seat, run once the queue-resume
+      // verdict is in. A surviving queue (true) means the pump is replaying the
+      // whole downtime backlog natively — messages, reactions, mentions — so
+      // running REST catch-up too would double-deliver every missed message.
+      // Only a dead or absent queue (false) falls back to history: mentions
+      // (cursor-bounded) plus channels and threads (window-bounded) over the
+      // seat's runtime intents. Reactions are unrecoverable via history — the
+      // accepted >24h-downtime limit.
+      const catchUpUnlessReplayed = (
+        acquired: AcquiredIdentity,
+        queueReplayed: boolean,
+      ): Effect.Effect<void> =>
+        Effect.suspend(() => {
+          if (queueReplayed) return Effect.void
+          const identityId = acquired.identity.id
+          const windowSeconds = parsed.catchupWindowSeconds ?? DEFAULT_CATCHUP_WINDOW_SECONDS
+          const catchUpIntents = narrowSet.intents()
+          return catchUpMentions({
+            cursorStore,
+            inbox: adapter.inbox,
+            identityId,
+            notifier,
+          }).pipe(
+            Effect.catchAllCause(logCatchUpFailure('ephemeral mentions')),
+            Effect.zipRight(
+              windowSeconds > 0 && catchUpIntents.length > 0
+                ? catchUpChannels({
+                    intents: catchUpIntents,
+                    history: adapter.history,
+                    notifier,
+                    botIdentityId: identityId,
+                    windowSeconds,
+                  }).pipe(Effect.catchAllCause(logCatchUpFailure('ephemeral channels')))
+                : Effect.void,
+            ),
+          )
+        }).pipe(Effect.provide(loggerLayer))
+
+      // A catch-up still waiting on the verdict outlives the acquire that
+      // started it, so it runs in the program's scope. Only the latest mint's
+      // catch-up may run: a re-mint while one waits would otherwise wake both
+      // on the same verdict and deliver the history twice.
+      const programScope = yield* Effect.scope
+      const waitingCatchUp = yield* Ref.make(Option.none<Fiber.RuntimeFiber<void>>())
+      const startCatchUp = (acquired: AcquiredIdentity): Effect.Effect<void> =>
+        Ref.getAndSet(waitingCatchUp, Option.none()).pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () => Effect.void,
+              onSome: (fiber) => Effect.asVoid(Fiber.interrupt(fiber)),
+            }),
+          ),
+          Effect.zipRight(Deferred.poll(resumeOutcome)),
+          Effect.flatMap(
+            Option.match({
+              onSome: (verdict) =>
+                Effect.flatMap(verdict, (queueReplayed) =>
+                  catchUpUnlessReplayed(acquired, queueReplayed),
+                ),
+              onNone: () =>
+                Deferred.await(resumeOutcome).pipe(
+                  Effect.flatMap((queueReplayed) => catchUpUnlessReplayed(acquired, queueReplayed)),
+                  Effect.forkIn(programScope),
+                  Effect.flatMap((fiber) => Ref.set(waitingCatchUp, Option.some(fiber))),
+                ),
+            }),
+          ),
+        )
+
       // Ephemeral-mode post-acquire hook: seed this bot's `COMMY_SUBSCRIBE`
-      // bootstrap if this is its mint, restore (or
-      // seed) the narrow set on the first action of this session_id, then —
-      // ONLY when the queue-resume failed — replay missed history. The cache
-      // runs this via ensure-bound's own runtime edge; the composed Effect
-      // self-provides the logger so diagnostics stay off the MCP STDOUT channel.
-      // Undefined in persistent mode (which uses its own post-acquire catch-up
-      // below).
+      // bootstrap if this is its mint, seed the narrow set on the first action
+      // of this session_id, then start the catch-up. The cache runs this via
+      // ensure-bound's own runtime edge; the composed Effect self-provides the
+      // logger so diagnostics stay off the MCP STDOUT channel. Undefined in
+      // persistent mode (which uses its own post-acquire catch-up below).
       //
-      // The catch-up is CONDITIONAL on the queue-resume verdict. A surviving
-      // queue (true) means the pump is replaying the entire downtime backlog
-      // natively — messages, reactions, mentions — so running REST catch-up too
-      // would double-deliver every missed message. Only a dead/absent queue
-      // (false) falls back to history: mentions (cursor-bounded) plus
-      // channels/threads (window-bounded) over the seat's restored runtime
-      // intents. Reactions are unrecoverable via history — the accepted
-      // >24h-downtime limit.
+      // The catch-up runs inline when the resume verdict is already in, so a
+      // replayed mention reaches the caller ahead of its tool result. While
+      // the verdict is pending it is forked, never awaited. A seat resuming a
+      // stored queue gets that verdict only from the events producer, which
+      // starts after the boot-time sign-in, so a sign-in that waited for it
+      // would never let the producer start.
       const ephemeralOnAcquire =
         parsed.botName === undefined
           ? (
@@ -757,7 +824,7 @@ export const makeProgram = (
               // than raised: this hook rides the caller's acquire, and a
               // substrate hiccup applying a boot-time token must not refuse the
               // tool call that happened to trigger the mint. It has to precede
-              // the catch-up below, which skims the narrow set this seeds.
+              // the catch-up, which skims the narrow set this seeds.
               seedSubscriptionsOnMint(acquired, seedDeps).pipe(
                 Effect.catchAll((err) =>
                   Effect.logError(
@@ -766,34 +833,7 @@ export const makeProgram = (
                 ),
                 Effect.provide(loggerLayer),
                 Effect.zipRight(ensureSessionSubscriptions(sessionId, project)),
-                Effect.zipRight(Deferred.await(resumeOutcome)),
-                Effect.flatMap((queueReplayed) => {
-                  if (queueReplayed) return Effect.void
-                  const identityId = acquired.identity.id
-                  const windowSeconds =
-                    parsed.catchupWindowSeconds ?? DEFAULT_CATCHUP_WINDOW_SECONDS
-                  const catchUpIntents = narrowSet.intents()
-                  return catchUpMentions({
-                    cursorStore,
-                    inbox: adapter.inbox,
-                    identityId,
-                    notifier,
-                  }).pipe(
-                    Effect.catchAllCause(logCatchUpFailure('ephemeral mentions')),
-                    Effect.zipRight(
-                      windowSeconds > 0 && catchUpIntents.length > 0
-                        ? catchUpChannels({
-                            intents: catchUpIntents,
-                            history: adapter.history,
-                            notifier,
-                            botIdentityId: identityId,
-                            windowSeconds,
-                          }).pipe(Effect.catchAllCause(logCatchUpFailure('ephemeral channels')))
-                        : Effect.void,
-                    ),
-                  )
-                }),
-                Effect.provide(loggerLayer),
+                Effect.zipRight(startCatchUp(acquired)),
               )
           : undefined
 

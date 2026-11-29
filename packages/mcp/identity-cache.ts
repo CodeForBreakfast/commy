@@ -134,9 +134,11 @@ export interface EphemeralIdentityCacheDeps {
    *
    * Sequenced inline as part of the acquire Effect — the caller's
    * first attribution-producing tool call does not return until
-   * `onAcquire` has completed. The plugin's catch-up wiring
-   * relies on this so a replayed mention surfaces
-   * alongside the tool result that triggered acquire.
+   * `onAcquire` has completed. The plugin's catch-up wiring relies
+   * on this so a replayed mention surfaces alongside the tool result
+   * that triggered acquire. Work that waits on something the
+   * acquire's own caller has yet to start, such as the event
+   * stream, must be forked rather than awaited here.
    *
    * If the callback fails, the failure is threaded back to the
    * caller of `ensureBound()` and the wrapped acquire state reverts
