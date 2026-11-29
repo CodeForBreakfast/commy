@@ -58,9 +58,10 @@ test compares them that way.
 
 ### 2. Bump the 8 lockstep version sites
 
-All eight must read the new version. Six are hand-edited; the other two
+All eight must read the new version. Five are hand-edited. Two
 (`clients/hermes/pyproject.toml` and `clients/hermes/uv.lock`) are set together
-by `uv version`, never hand-edited.
+by `uv version`, and the server bundle is rebuilt by `bun run build`. None of
+those three is hand-edited.
 
 1. `clients/claude-code/.claude-plugin/plugin.json` — **canonical**; the tag,
    the npm artifact, and the detection logic all derive from this one.
@@ -68,8 +69,8 @@ by `uv version`, never hand-edited.
 3. `packages/mcp/package.json`
 4. `packages/mcp/mcp-server.ts` — the `PLUGIN_VERSION` export
 5. `clients/hermes/commy/plugin.yaml`
-6. `clients/claude-code/.mcp.json` — the `@codeforbreakfast/commy-mcp@<version>`
-   launcher pin, so the plugin and the server it starts move as one artefact
+6. `clients/claude-code/bundle/server.js` — the server the plugin starts and
+   npm publishes, which reports `PLUGIN_VERSION`. Rebuild it last, as below.
 7. `clients/hermes/pyproject.toml`
 8. `clients/hermes/uv.lock` — set together with `pyproject.toml` by running
 
@@ -91,6 +92,10 @@ at the unit-test bar. A partial bump cannot land green.
 Then run `bun install` to carry the two workspace versions into `bun.lock`, and
 commit the lockfile with the bump. Nothing fails if you forget, so nothing will
 remind you.
+
+Last, run `bun run build` to rebuild the server bundle from the bumped source
+and lock, and commit it with the bump. The gate refuses a bundle that differs
+from what the source builds.
 
 ### 3. Write the release notes
 
