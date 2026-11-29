@@ -37,9 +37,13 @@ export interface RecipientDirectory {
  * because an upload writes an `Attachment` row owned by the account that
  * sends the request, and Zulip's `do_claim_attachments` validates a message's
  * attachments against the SENDER — so the upload has to go out under the same
- * credential as the post that references it.
+ * credential as the post that references it. `downloadRaw` is here because
+ * Zulip serves an upload nobody has posted only to that same owner.
  */
-export type BotHttp = Pick<ZulipHttp, 'get' | 'post' | 'patch' | 'delete' | 'uploadRaw'>
+export type BotHttp = Pick<
+  ZulipHttp,
+  'get' | 'post' | 'patch' | 'delete' | 'uploadRaw' | 'downloadRaw'
+>
 
 const decodeUserIds = Schema.decodeUnknownEither(Schema.parseJson(Schema.Array(Schema.Int)))
 
@@ -109,4 +113,5 @@ export const wrapBotHttp = (
   // Nothing to guard: the wall this wrapper enforces is a recipient rule on
   // `POST /messages`, and an upload addresses no recipient.
   uploadRaw: (filename: string, data: Uint8Array) => inner.uploadRaw(filename, data),
+  downloadRaw: (realmPath: string) => inner.downloadRaw(realmPath),
 })

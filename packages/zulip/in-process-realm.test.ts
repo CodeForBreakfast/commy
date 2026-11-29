@@ -2,7 +2,7 @@ import { expect } from 'bun:test'
 import { effectTest } from '@commy/testing/effect-test'
 import { HttpClient } from '@effect/platform'
 import { Chunk, Duration, Effect, Fiber, Schema, TestClock, TestContext } from 'effect'
-import { ApiKey, makeZulipHttp, ZulipApiError } from './http.ts'
+import { ApiKey, BotEmail, makeZulipHttp, ZulipApiError } from './http.ts'
 import { makeInProcessRealm } from './in-process-realm.ts'
 
 const success = Schema.Struct({ result: Schema.Literal('success') })
@@ -119,4 +119,39 @@ effectTest("a bot's owner may reactivate it while no active user holds its name"
     const error = yield* Effect.flip(http.post(`/users/${first}/reactivate`, success, {}))
     expect(error.message).toContain('already an active bot named')
   }),
+)
+
+effectTest(
+  'an upload nobody has posted is served only to its owner, and to anyone once its owner posts it',
+  () =>
+    Effect.gen(function* () {
+      const { realm, http: minter } = yield* minterHttp
+      const minted = Schema.Struct({ user_id: Schema.Int, api_key: Schema.String })
+      const bot = yield* minter.post('/bots', minted, {
+        full_name: 'uploader',
+        short_name: 'uploader',
+        bot_type: 1,
+      })
+      const uploader = yield* makeZulipHttp({
+        realmUrl: realm.url,
+        email: yield* BotEmail('uploader-bot@zulip.example.com'),
+        apiKey: yield* ApiKey(bot.api_key),
+      }).pipe(Effect.provideService(HttpClient.HttpClient, realm.client))
+      const bytes = new Uint8Array([1, 2, 3])
+      const uploaded = yield* uploader.uploadRaw('notes.txt', bytes)
+
+      expect((yield* uploader.downloadRaw(uploaded.url)).data).toEqual(bytes)
+      expect(yield* Effect.flip(minter.downloadRaw(uploaded.url))).toMatchObject({ status: 403 })
+
+      yield* uploader.post('/users/me/subscriptions', success, {
+        subscriptions: JSON.stringify([{ name: 'lobby' }]),
+      })
+      yield* uploader.post('/messages', sent, {
+        type: 'channel',
+        to: 'lobby',
+        topic: 'files',
+        content: `[notes.txt](${uploaded.url})`,
+      })
+      expect((yield* minter.downloadRaw(uploaded.url)).data).toEqual(bytes)
+    }),
 )

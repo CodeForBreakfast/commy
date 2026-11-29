@@ -110,6 +110,7 @@ import {
   ApiKey,
   BotEmail,
   decodeUserUploadPath,
+  isAccessRefused,
   isCredentialRejected,
   isTransientZulipError,
   makeZulipHttp,
@@ -637,6 +638,7 @@ export const zulipAdapter = (
       patch: (path, schema, body) => recordRejection(inner.patch(path, schema, body)),
       delete: (path, schema, body) => recordRejection(inner.delete(path, schema, body)),
       uploadRaw: (filename, data) => recordRejection(inner.uploadRaw(filename, data)),
+      downloadRaw: (realmPath) => recordRejection(inner.downloadRaw(realmPath)),
     })
 
     const requireBound = (): Effect.Effect<BoundState> =>
@@ -2494,26 +2496,23 @@ export const zulipAdapter = (
       // last two. `is_realm_public` is stamped onto the `Attachment` row at claim
       // time from `stream.is_public()`, so it holds while no channel is
       // invite-only. The `UserMessage` test holds while the minter is subscribed
-      // to the channel the attachment was posted in — measured by
-      // `cc-homelab-cbb5b9c3` on 2026-08-19 as 1194 active subscriptions against
-      // 1182 non-deactivated channels, i.e. everything.
+      // to the channel the attachment was posted in.
       //
-      // BOTH GROUNDS ARE ARGUED FROM REALM STATE AND ZULIP'S SOURCE, NOT
-      // ESTABLISHED BY A DISCRIMINATING TEST. They overlap completely on this
-      // realm, so no download run against it can say which one admitted the
-      // reader, or whether either would still admit it alone. What would
-      // discriminate: an invite-only channel the minter is NOT subscribed to,
-      // carrying an attachment posted by another account. Building that mutates
-      // the realm, so it is the operator's call, not this test suite's.
-      //
-      // If either ground goes away, this read fails and the fix is to move it
-      // onto `boundHttp()` — which costs the never-bind property above.
+      // Neither ground covers an upload nobody has posted yet, which Zulip
+      // serves only to its owner. So a refused read is tried once more as the
+      // bot this seat already holds, through `ownerHttp`, which never binds.
       downloadFile: (ref: AttachmentRef) =>
         decodeUserUploadPath(ref).pipe(
           Effect.flatMap((urlPath) =>
-            minterHttp
-              .downloadRaw(urlPath)
-              .pipe(Effect.map((raw) => ({ ...raw, filename: basename(urlPath) }))),
+            minterHttp.downloadRaw(urlPath).pipe(
+              Effect.catchIf(isAccessRefused, (refused) =>
+                ownerHttp().pipe(
+                  Effect.orElseFail(() => refused),
+                  Effect.flatMap((http) => http.downloadRaw(urlPath)),
+                ),
+              ),
+              Effect.map((raw) => ({ ...raw, filename: basename(urlPath) })),
+            ),
           ),
           Effect.mapError((cause) => new AttachmentError({ operation: 'download', cause })),
         ),

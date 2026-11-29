@@ -2967,6 +2967,63 @@ effectTest(
     }),
 )
 
+const refusedUpload = {
+  body: '<p>You are not authorized to view this file.</p>',
+  status: 403,
+  headers: { 'content-type': 'text/html' },
+}
+
+effectTest('downloadFile on a seat holding no bot fails on a refused read without binding', () =>
+  Effect.gen(function* () {
+    const stub = yield* makeStubHttpClient
+    yield* stub.respond('GET', '/user_uploads/2/ab/notes.txt', refusedUpload)
+    const binder = yield* makeCountingBinder()
+    const adapter = yield* zulipAdapter(stub, {
+      ...(yield* makeConfig()),
+      bindOnDemand: binder.bind,
+    })
+    yield* binder.wire(adapter)
+    const error = yield* Effect.flip(
+      adapter.downloadFile(decodeAttachmentRefSync('/user_uploads/2/ab/notes.txt')),
+    )
+    expect(error.operation).toBe('download')
+    expect(error.cause).toBeInstanceOf(ZulipApiError)
+    expect(error.cause).toMatchObject({ status: 403 })
+    expect(yield* binder.calls).toBe(0)
+    expect((yield* stub.captured).map((r) => `${r.method} ${r.url.pathname}`)).toEqual([
+      'GET /user_uploads/2/ab/notes.txt',
+    ])
+    yield* Effect.promise(() => adapter.close())
+  }),
+)
+
+effectTest("downloadFile retries a refused read as the seat's own bot", () =>
+  Effect.gen(function* () {
+    const stub = yield* makeStubHttpClient
+    yield* seedUsers(stub, [HERMES])
+    yield* seedRegenerate(stub, HERMES.user_id)
+    const bytes = new Uint8Array([1, 2, 3])
+    yield* stub.respondSequence('GET', '/user_uploads/2/ab/notes.txt', [
+      refusedUpload,
+      { body: bytes, headers: { 'content-type': 'text/plain' } },
+    ])
+    const adapter = yield* zulipAdapter(stub, yield* makeConfig())
+    yield* adapter.identity.acquire(decodeBotNameSync('hermes-agent'))
+    const downloaded = yield* adapter.downloadFile(
+      decodeAttachmentRefSync('/user_uploads/2/ab/notes.txt'),
+    )
+    expect(new Uint8Array(downloaded.data)).toEqual(bytes)
+    const reads = (yield* stub.captured).filter(
+      (r) => r.url.pathname === '/user_uploads/2/ab/notes.txt',
+    )
+    expect(reads.map((r) => r.headers.get('authorization'))).toEqual([
+      `Basic ${btoa('minter@example.com:minter-key')}`,
+      `Basic ${btoa('hermes-agent-bot@example.com:fresh-key')}`,
+    ])
+    yield* Effect.promise(() => adapter.close())
+  }),
+)
+
 // --- UserUploadPath brand ---
 
 test('attachmentReference refuses an unbranded url at the type level', () => {
