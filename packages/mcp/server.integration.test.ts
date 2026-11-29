@@ -176,6 +176,12 @@ interface AdapterOverrides {
    */
   readonly resumeQueueReplayed?: boolean
   /**
+   * The verdict itself, for a test that completes it later. When given,
+   * `resumeQueueReplayed` is ignored and the verdict stays pending until the
+   * test completes it, as it does for a seat resuming a stored queue.
+   */
+  readonly resumeOutcome?: Deferred.Deferred<boolean>
+  /**
    * Whether the realm answers a sign-in, asked on every acquire. While it
    * returns false the acquire fails as a realm that cannot be reached.
    */
@@ -388,8 +394,14 @@ const buildHarness = async (overrides: AdapterOverrides = {}): Promise<Harness> 
   // adapter's resume wiring does), so pre-resolve the shared deferred the
   // ephemeral onAcquire awaits — default false (catch-up runs) unless a test
   // simulates a surviving queue.
-  const resumeOutcomeDeferred = Deferred.unsafeMake<boolean>(FiberId.none)
-  Deferred.unsafeDone(resumeOutcomeDeferred, Effect.succeed(overrides.resumeQueueReplayed ?? false))
+  const resumeOutcomeDeferred =
+    overrides.resumeOutcome ?? Deferred.unsafeMake<boolean>(FiberId.none)
+  if (overrides.resumeOutcome === undefined) {
+    Deferred.unsafeDone(
+      resumeOutcomeDeferred,
+      Effect.succeed(overrides.resumeQueueReplayed ?? false),
+    )
+  }
   const runExit = Effect.runPromiseExit(
     makeProgram({
       transport: serverTransport,
@@ -1702,6 +1714,54 @@ test('ephemeral lazy acquire with a prior cursor: replay fires, mention dispatch
     }
     expect(params.content).toBe('hey ephemeral session, missed you')
     expect(params.meta['message_id']).toBe('msg-replay-1')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a re-mint while the resume verdict is pending runs the catch-up once, for the new bot', async () => {
+  const cursorReads: string[] = []
+  const cursorStore: CursorStore = {
+    read: (id) =>
+      Effect.sync(() => {
+        cursorReads.push(id as string)
+        return Option.some(decodeTimestampSync(1000))
+      }),
+    write: () => Effect.void,
+  }
+  const replayCalls: number[] = []
+  const resumeOutcome = Deferred.unsafeMake<boolean>(FiberId.none)
+  const h = await buildHarness({
+    ephemeral: true,
+    cursorStore,
+    resumeOutcome,
+    inboxOverrides: {
+      replay: (since) =>
+        Effect.sync(() => {
+          replayCalls.push(since)
+          return []
+        }),
+    },
+    seedChannels: ['home'],
+  })
+  try {
+    await callTool(h.client, 'post', {
+      channel_name: 'home',
+      body: 'before the clear',
+      session_id: 'c1ea0000-0000-4000-8000-00000000000a',
+    })
+    await callTool(h.client, 'post', {
+      channel_name: 'home',
+      body: 'after the clear',
+      session_id: 'c1ea0000-0000-4000-8000-00000000000b',
+    })
+    expect(h.identityCalls.acquires).toHaveLength(2)
+    expect(replayCalls).toEqual([])
+    Deferred.unsafeDone(resumeOutcome, Effect.succeed(false))
+    await waitFor(() => replayCalls.length > 0, 200)
+    await new Promise((r) => setTimeout(r, 50))
+    expect(replayCalls).toEqual([1000])
+    expect(cursorReads).toHaveLength(1)
   } finally {
     await h.cleanup()
   }

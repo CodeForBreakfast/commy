@@ -25,9 +25,11 @@ import {
   Deferred,
   Duration,
   Effect,
+  Fiber,
   Layer,
   Option,
   Predicate,
+  Ref,
   Schedule,
 } from 'effect'
 import type { BotName, GitContext, ParsedEnv, ProjectSlug, SessionId } from './bootstrap.ts'
@@ -737,39 +739,66 @@ export const makeProgram = (
       // (cursor-bounded) plus channels and threads (window-bounded) over the
       // seat's runtime intents. Reactions are unrecoverable via history — the
       // accepted >24h-downtime limit.
-      const catchUpAfterResumeVerdict = (acquired: AcquiredIdentity): Effect.Effect<void> =>
-        Deferred.await(resumeOutcome).pipe(
-          Effect.flatMap((queueReplayed) => {
-            if (queueReplayed) return Effect.void
-            const identityId = acquired.identity.id
-            const windowSeconds = parsed.catchupWindowSeconds ?? DEFAULT_CATCHUP_WINDOW_SECONDS
-            const catchUpIntents = narrowSet.intents()
-            return catchUpMentions({
-              cursorStore,
-              inbox: adapter.inbox,
-              identityId,
-              notifier,
-            }).pipe(
-              Effect.catchAllCause(logCatchUpFailure('ephemeral mentions')),
-              Effect.zipRight(
-                windowSeconds > 0 && catchUpIntents.length > 0
-                  ? catchUpChannels({
-                      intents: catchUpIntents,
-                      history: adapter.history,
-                      notifier,
-                      botIdentityId: identityId,
-                      windowSeconds,
-                    }).pipe(Effect.catchAllCause(logCatchUpFailure('ephemeral channels')))
-                  : Effect.void,
-              ),
-            )
-          }),
-          Effect.provide(loggerLayer),
-        )
+      const catchUpUnlessReplayed = (
+        acquired: AcquiredIdentity,
+        queueReplayed: boolean,
+      ): Effect.Effect<void> =>
+        Effect.suspend(() => {
+          if (queueReplayed) return Effect.void
+          const identityId = acquired.identity.id
+          const windowSeconds = parsed.catchupWindowSeconds ?? DEFAULT_CATCHUP_WINDOW_SECONDS
+          const catchUpIntents = narrowSet.intents()
+          return catchUpMentions({
+            cursorStore,
+            inbox: adapter.inbox,
+            identityId,
+            notifier,
+          }).pipe(
+            Effect.catchAllCause(logCatchUpFailure('ephemeral mentions')),
+            Effect.zipRight(
+              windowSeconds > 0 && catchUpIntents.length > 0
+                ? catchUpChannels({
+                    intents: catchUpIntents,
+                    history: adapter.history,
+                    notifier,
+                    botIdentityId: identityId,
+                    windowSeconds,
+                  }).pipe(Effect.catchAllCause(logCatchUpFailure('ephemeral channels')))
+                : Effect.void,
+            ),
+          )
+        }).pipe(Effect.provide(loggerLayer))
 
-      // The catch-up outlives the acquire that starts it, so it belongs to the
-      // program's scope rather than to the caller's fiber.
+      // A catch-up still waiting on the verdict outlives the acquire that
+      // started it, so it runs in the program's scope. Only the latest mint's
+      // catch-up may run: a re-mint while one waits would otherwise wake both
+      // on the same verdict and deliver the history twice.
       const programScope = yield* Effect.scope
+      const waitingCatchUp = yield* Ref.make(Option.none<Fiber.RuntimeFiber<void>>())
+      const startCatchUp = (acquired: AcquiredIdentity): Effect.Effect<void> =>
+        Ref.getAndSet(waitingCatchUp, Option.none()).pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () => Effect.void,
+              onSome: (fiber) => Effect.asVoid(Fiber.interrupt(fiber)),
+            }),
+          ),
+          Effect.zipRight(Deferred.poll(resumeOutcome)),
+          Effect.flatMap(
+            Option.match({
+              onSome: (verdict) =>
+                Effect.flatMap(verdict, (queueReplayed) =>
+                  catchUpUnlessReplayed(acquired, queueReplayed),
+                ),
+              onNone: () =>
+                Deferred.await(resumeOutcome).pipe(
+                  Effect.flatMap((queueReplayed) => catchUpUnlessReplayed(acquired, queueReplayed)),
+                  Effect.forkIn(programScope),
+                  Effect.flatMap((fiber) => Ref.set(waitingCatchUp, Option.some(fiber))),
+                ),
+            }),
+          ),
+        )
 
       // Ephemeral-mode post-acquire hook: seed this bot's `COMMY_SUBSCRIBE`
       // bootstrap if this is its mint, seed the narrow set on the first action
@@ -778,10 +807,12 @@ export const makeProgram = (
       // logger so diagnostics stay off the MCP STDOUT channel. Undefined in
       // persistent mode (which uses its own post-acquire catch-up below).
       //
-      // The catch-up is forked, never awaited, because it waits on the resume
-      // verdict. A seat resuming a stored queue gets that verdict only from the
-      // events producer, which starts after the boot-time sign-in. A sign-in
-      // that waited for it would never let the producer start.
+      // The catch-up runs inline when the resume verdict is already in, so a
+      // replayed mention reaches the caller ahead of its tool result. While
+      // the verdict is pending it is forked, never awaited. A seat resuming a
+      // stored queue gets that verdict only from the events producer, which
+      // starts after the boot-time sign-in, so a sign-in that waited for it
+      // would never let the producer start.
       const ephemeralOnAcquire =
         parsed.botName === undefined
           ? (
@@ -802,8 +833,7 @@ export const makeProgram = (
                 ),
                 Effect.provide(loggerLayer),
                 Effect.zipRight(ensureSessionSubscriptions(sessionId, project)),
-                Effect.zipRight(Effect.forkIn(catchUpAfterResumeVerdict(acquired), programScope)),
-                Effect.asVoid,
+                Effect.zipRight(startCatchUp(acquired)),
               )
           : undefined
 

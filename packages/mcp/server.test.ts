@@ -733,24 +733,21 @@ test('an ephemeral seat that resumes with COMMY_SUBSCRIBE receives on its subscr
     {
       ...adapter,
       inbox: { ...adapter.inbox, events: () => Stream.make(message) },
-      history: { ...adapter.history, readChannel: () => Effect.succeed([]) },
     },
     { close: async () => {} },
   )
   const exit = await Effect.runPromiseExit(
-    Effect.promise(() =>
-      runProgram(
-        { ...lazyEnv, COMMY_SUBSCRIBE: 'home' },
-        substrate,
-        {
-          notifier: async (payload) => {
-            delivered.push(payload.content)
-          },
-          readGitContext: () => Effect.succeed(NotInRepo()),
+    provideProgram(
+      { ...lazyEnv, COMMY_SUBSCRIBE: 'home' },
+      substrate,
+      {
+        notifier: async (payload) => {
+          delivered.push(payload.content)
         },
-        binderRef,
-        queueStateStore,
-      ),
+        readGitContext: () => Effect.succeed(NotInRepo()),
+      },
+      binderRef,
+      queueStateStore,
     ).pipe(Effect.timeoutFail({ duration: '3 seconds', onTimeout: () => 'boot hung' as const })),
   )
   expect(Exit.isSuccess(exit)).toBe(true)
