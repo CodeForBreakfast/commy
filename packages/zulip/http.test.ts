@@ -509,22 +509,17 @@ test('the retry policy clamps a single oversized retry-after to the remaining bu
   Effect.runPromise(
     Effect.gen(function* () {
       const waits = yield* waitsFor([apiError(429, 600)])
-      expect(waits).toEqual([15_000])
+      expect(waits).toEqual([60_000])
     }),
   ))
 
 test('the retry policy spends the budget in equal waits then stops', () =>
   Effect.runPromise(
     Effect.gen(function* () {
-      // Each 5s 429 is honoured until the 15s budget is exhausted: three 5s
-      // waits, then the schedule is done (no fourth wait).
-      const waits = yield* waitsFor([
-        apiError(429, 5),
-        apiError(429, 5),
-        apiError(429, 5),
-        apiError(429, 5),
-      ])
-      expect(waits).toEqual([5000, 5000, 5000])
+      // Each 5s 429 is honoured until the one-minute budget is exhausted:
+      // twelve 5s waits, then the schedule is done (no thirteenth wait).
+      const waits = yield* waitsFor(Array.from({ length: 13 }, () => apiError(429, 5)))
+      expect(waits).toEqual(Array.from({ length: 12 }, () => 5000))
     }),
   ))
 
@@ -580,6 +575,28 @@ effectTest(
 )
 
 effectTest(
+  'GET waits out retry-afters of 20 seconds each and returns the success body',
+  () =>
+    Effect.gen(function* () {
+      const stub = yield* makeStubHttpClient
+      yield* stub.respondSequence('GET', '/api/v1/users/me', [
+        rateLimited(20),
+        rateLimited(20),
+        { body: { result: 'success', user_id: 5, full_name: 'bot' } },
+      ])
+      const http = yield* makeHttp(stub)
+      const body = yield* settleUnderTestClock(
+        http.get('/users/me', userMeSchema),
+        Duration.seconds(20),
+        4,
+      )
+      expect(body.user_id).toBe(5)
+      expect((yield* stub.captured).length).toBe(3)
+    }),
+  { layer: TestContext.TestContext },
+)
+
+effectTest(
   'GET gives up and throws the 429 once the retry budget is spent',
   () =>
     Effect.gen(function* () {
@@ -589,12 +606,53 @@ effectTest(
       const err = yield* settleUnderTestClock(
         Effect.flip(http.get('/users/me', userMeSchema)),
         Duration.seconds(5),
-        6,
+        14,
       )
       expect(err).toBeInstanceOf(ZulipApiError)
       expect((err as ZulipApiError).status).toBe(429)
-      // Initial attempt + three retries (3 × 5s = 15s budget).
-      expect((yield* stub.captured).length).toBe(4)
+      expect((err as ZulipApiError).retryAfter).toBe(5)
+      // Initial attempt + twelve retries (12 × 5s = the one-minute budget).
+      expect((yield* stub.captured).length).toBe(13)
+    }),
+  { layer: TestContext.TestContext },
+)
+
+effectTest(
+  'a call the realm keeps refusing says it was rate-limited, how long it waited and how long to wait',
+  () =>
+    Effect.gen(function* () {
+      const stub = yield* makeStubHttpClient
+      yield* stub.respond('POST', '/api/v1/messages', rateLimited(0.17))
+      const http = yield* makeHttp(stub)
+      const err = yield* settleUnderTestClock(
+        Effect.flip(http.post('/messages', sentMessageSchema, { content: 'x' })),
+        Duration.seconds(1),
+        70,
+      )
+      expect((err as ZulipApiError).message).toBe(
+        'rate-limited: the realm still refused this call after commy waited 60s for it. ' +
+          'Try again in 0.2s. (API rate limit exceeded)',
+      )
+    }),
+  { layer: TestContext.TestContext },
+)
+
+effectTest(
+  'a call the realm keeps refusing without a retry-after says the realm named no wait',
+  () =>
+    Effect.gen(function* () {
+      const stub = yield* makeStubHttpClient
+      yield* stub.respond('POST', '/api/v1/messages', rateLimited())
+      const http = yield* makeHttp(stub)
+      const err = yield* settleUnderTestClock(
+        Effect.flip(http.post('/messages', sentMessageSchema, { content: 'x' })),
+        Duration.seconds(1),
+        70,
+      )
+      expect((err as ZulipApiError).message).toBe(
+        'rate-limited: the realm still refused this call after commy waited 60s for it. ' +
+          'The realm did not say how long to wait. (API rate limit exceeded)',
+      )
     }),
   { layer: TestContext.TestContext },
 )
@@ -810,7 +868,7 @@ effectTest(
       const err = yield* settleUnderTestClock(
         Effect.flip(http.downloadRaw('/user_uploads/1/abc/photo.png')),
         Duration.seconds(5),
-        8,
+        14,
       )
       expect((err as ZulipApiError).status).toBe(429)
       expect((err as ZulipApiError).retryAfter).toBe(5)

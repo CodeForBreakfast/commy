@@ -447,6 +447,33 @@ effectTest(
   { layer: TestContext.TestContext },
 )
 
+effectTest(
+  'identity.acquire waits out a 45-second rate limit and binds',
+  () =>
+    Effect.gen(function* () {
+      const stub = yield* makeStubHttpClient
+      yield* stub.respondSequence('GET', '/api/v1/users', [
+        {
+          body: {
+            result: 'error',
+            msg: 'API usage exceeded rate limit',
+            code: 'RATE_LIMIT_HIT',
+            'retry-after': 45,
+          },
+          status: 429,
+        },
+        { body: { result: 'success', members: [HERMES] } },
+      ])
+      yield* seedRegenerate(stub, HERMES.user_id)
+      const adapter = yield* zulipAdapter(stub, yield* makeConfig())
+      const fiber = yield* Effect.fork(adapter.identity.acquire(decodeBotNameSync('hermes-agent')))
+      yield* TestClock.adjust('45 seconds')
+      const acquired = yield* Fiber.join(fiber)
+      expect(acquired.identity.id).toEqual(decodeIdentityIdSync(String(HERMES.user_id)))
+    }),
+  { layer: TestContext.TestContext },
+)
+
 effectTest('identity.acquire marks rejected credentials as not transient', () =>
   Effect.gen(function* () {
     const err = yield* acquireFailureAgainst({
@@ -484,7 +511,7 @@ effectTest(
       )
       // Without a timeout the fiber parks on Effect.never forever; advancing the
       // TestClock past the acquire bound must instead resolve it to a failure.
-      yield* TestClock.adjust('30 seconds')
+      yield* TestClock.adjust('90 seconds')
       const exit = yield* Fiber.join(fiber)
 
       expect(Exit.isFailure(exit)).toBe(true)
