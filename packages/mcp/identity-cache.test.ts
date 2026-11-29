@@ -201,6 +201,110 @@ describe('createEphemeralIdentityCache (ephemeral mode)', () => {
       }),
     ))
 
+  test('a switch while the prior session is still minting waits for that mint, then releases it', () =>
+    runTest(
+      Effect.gen(function* () {
+        const spy = buildAdapterSpy()
+        const gate = yield* Deferred.make<void>()
+        const cache = yield* createEphemeralIdentityCache({
+          acquire: (name) =>
+            name === 'cc-aaaaaaaa'
+              ? Deferred.await(gate).pipe(Effect.zipRight(spy.acquire(name)))
+              : spy.acquire(name),
+          release: spy.release,
+        })
+        const mintingA = yield* Effect.fork(
+          Effect.flatMap(cache.ensureBoundFor(sid('aaaaaaaa')), (eb) => eb()),
+        )
+        yield* Effect.yieldNow()
+        const switchingToB = yield* Effect.fork(
+          Effect.flatMap(cache.ensureBoundFor(sid('bbbbbbbb')), (eb) => eb()),
+        )
+        yield* Effect.yieldNow()
+        expect(spy.acquireCalls).toEqual([])
+        yield* Deferred.succeed(gate, undefined)
+        yield* Fiber.join(mintingA)
+        yield* Fiber.join(switchingToB)
+        expect(spy.acquireCalls).toEqual(['cc-aaaaaaaa', 'cc-bbbbbbbb'])
+        expect(spy.releaseCalls).toHaveLength(1)
+        expect(spy.bound()).toBe('cc-bbbbbbbb')
+      }),
+    ))
+
+  test('a session superseded while it waits out an earlier mint never mints', () =>
+    runTest(
+      Effect.gen(function* () {
+        const spy = buildAdapterSpy()
+        const gate = yield* Deferred.make<void>()
+        const cache = yield* createEphemeralIdentityCache({
+          acquire: (name) =>
+            name === 'cc-aaaaaaaa'
+              ? Deferred.await(gate).pipe(Effect.zipRight(spy.acquire(name)))
+              : spy.acquire(name),
+          release: spy.release,
+        })
+        const bindAs = (hex8: string) =>
+          Effect.fork(Effect.exit(Effect.flatMap(cache.ensureBoundFor(sid(hex8)), (eb) => eb())))
+        const mintingA = yield* bindAs('aaaaaaaa')
+        yield* Effect.yieldNow()
+        const switchingToB = yield* bindAs('bbbbbbbb')
+        yield* Effect.yieldNow()
+        const switchingToC = yield* bindAs('cccccccc')
+        yield* Effect.yieldNow()
+        yield* Deferred.succeed(gate, undefined)
+        yield* Fiber.join(mintingA)
+        yield* Fiber.join(switchingToB)
+        yield* Fiber.join(switchingToC)
+        expect(spy.acquireCalls).toEqual(['cc-aaaaaaaa', 'cc-cccccccc'])
+        expect(spy.bound()).toBe('cc-cccccccc')
+      }),
+    ))
+
+  test('a switch releases the bound identity even when the slot it replaces never bound', () =>
+    runTest(
+      Effect.gen(function* () {
+        const spy = buildAdapterSpy()
+        const cache = yield* createEphemeralIdentityCache({
+          acquire: spy.acquire,
+          release: spy.release,
+        })
+        yield* Effect.flatMap(cache.ensureBoundFor(sid('aaaaaaaa')), (eb) => eb())
+        yield* cache.ensureBoundFor(sid('bbbbbbbb'))
+        yield* Effect.flatMap(cache.ensureBoundFor(sid('cccccccc')), (eb) => eb())
+        expect(spy.acquireCalls).toEqual(['cc-aaaaaaaa', 'cc-cccccccc'])
+        expect(spy.releaseCalls).toHaveLength(1)
+        expect(spy.bound()).toBe('cc-cccccccc')
+      }),
+    ))
+
+  test('a switch releases an identity the adapter took before its bind failed', () =>
+    runTest(
+      Effect.gen(function* () {
+        const spy = buildAdapterSpy()
+        const cache = yield* createEphemeralIdentityCache({
+          acquire: (name) =>
+            name === 'cc-aaaaaaaa'
+              ? spy.acquire(name).pipe(
+                  Effect.zipRight(
+                    Effect.fail(
+                      new IdentityError({
+                        operation: 'acquire',
+                        cause: new Error('lost the reply'),
+                        transient: false,
+                      }),
+                    ),
+                  ),
+                )
+              : spy.acquire(name),
+          release: spy.release,
+        })
+        yield* Effect.exit(Effect.flatMap(cache.ensureBoundFor(sid('aaaaaaaa')), (eb) => eb()))
+        yield* Effect.flatMap(cache.ensureBoundFor(sid('bbbbbbbb')), (eb) => eb())
+        expect(spy.acquireCalls).toEqual(['cc-aaaaaaaa', 'cc-bbbbbbbb'])
+        expect(spy.bound()).toBe('cc-bbbbbbbb')
+      }),
+    ))
+
   test('transition before prior is acquired skips release (nothing bound yet)', () =>
     runTest(
       Effect.gen(function* () {
@@ -651,6 +755,7 @@ describe('createEphemeralIdentityCache (ephemeral mode)', () => {
         yield* eb()
         expect(fires).toBe(2)
         expect(eb.current()?.identity.name).toBe(decodeDisplayNameSync('cc-commy-7e747ed1'))
+        expect(spy.releaseCalls).toEqual([])
       }),
     ))
 
@@ -671,6 +776,140 @@ describe('createEphemeralIdentityCache (ephemeral mode)', () => {
         const err = yield* captureError(eb())
         expect(err).toBeInstanceOf(UnboundEphemeralSession)
         expect(fires).toBe(0)
+      }),
+    ))
+})
+
+describe('ensureBoundIfUnclaimed', () => {
+  test('a persistent seat always hands back its singleton', () =>
+    runTest(
+      Effect.gen(function* () {
+        const spy = buildAdapterSpy()
+        const ensureBound = yield* createEnsureBound({
+          acquire: spy.acquire,
+          name: decodeBotNameSync('myproject-concierge'),
+        })
+        const cache = createSingleIdentityCache({ ensureBound })
+        expect(yield* cache.ensureBoundIfUnclaimed(sid('11111111'))).toEqual(
+          Option.some(ensureBound),
+        )
+      }),
+    ))
+
+  test('an empty slot is claimed for the session', () =>
+    runTest(
+      Effect.gen(function* () {
+        const spy = buildAdapterSpy()
+        const cache = yield* createEphemeralIdentityCache({
+          acquire: spy.acquire,
+          release: spy.release,
+        })
+        const claimed = Option.getOrThrow(yield* cache.ensureBoundIfUnclaimed(sid('abcdef12')))
+        yield* claimed()
+        expect(spy.acquireCalls).toEqual(['cc-abcdef12'])
+        expect(yield* cache.ensureBoundFor(sid('abcdef12'))).toBe(claimed)
+      }),
+    ))
+
+  test('a slot the same session holds is shared, not minted again', () =>
+    runTest(
+      Effect.gen(function* () {
+        const spy = buildAdapterSpy()
+        const cache = yield* createEphemeralIdentityCache({
+          acquire: spy.acquire,
+          release: spy.release,
+        })
+        const held = yield* cache.ensureBoundFor(sid('aaaaaaaa'))
+        yield* held()
+        expect(yield* cache.ensureBoundIfUnclaimed(sid('aaaaaaaa'))).toEqual(Option.some(held))
+        expect(spy.acquireCalls).toEqual(['cc-aaaaaaaa'])
+      }),
+    ))
+
+  test('a slot another session holds is left alone', () =>
+    runTest(
+      Effect.gen(function* () {
+        const spy = buildAdapterSpy()
+        const cache = yield* createEphemeralIdentityCache({
+          acquire: spy.acquire,
+          release: spy.release,
+        })
+        const held = yield* cache.ensureBoundFor(sid('bbbbbbbb'))
+        yield* held()
+        expect(yield* cache.ensureBoundIfUnclaimed(sid('aaaaaaaa'))).toEqual(Option.none())
+        expect(spy.acquireCalls).toEqual(['cc-bbbbbbbb'])
+        expect(spy.releaseCalls).toEqual([])
+        expect(yield* cache.ensureBoundFor(sid('bbbbbbbb'))).toBe(held)
+      }),
+    ))
+
+  test('a slot another session is still minting is left alone', () =>
+    runTest(
+      Effect.gen(function* () {
+        const spy = buildAdapterSpy()
+        const gate = yield* Deferred.make<void>()
+        const cache = yield* createEphemeralIdentityCache({
+          acquire: (name) => Deferred.await(gate).pipe(Effect.zipRight(spy.acquire(name))),
+          release: spy.release,
+        })
+        const minting = yield* Effect.fork(
+          Effect.flatMap(cache.ensureBoundFor(sid('bbbbbbbb')), (eb) => eb()),
+        )
+        yield* Effect.yieldNow()
+        expect(yield* cache.ensureBoundIfUnclaimed(sid('aaaaaaaa'))).toEqual(Option.none())
+        yield* Deferred.succeed(gate, undefined)
+        yield* Fiber.join(minting)
+        expect(spy.acquireCalls).toEqual(['cc-bbbbbbbb'])
+        expect(spy.releaseCalls).toEqual([])
+      }),
+    ))
+
+  test('a slot claimed before the seat moved refuses to bind after the newer session has bound', () =>
+    runTest(
+      Effect.gen(function* () {
+        const spy = buildAdapterSpy()
+        const cache = yield* createEphemeralIdentityCache({
+          acquire: spy.acquire,
+          release: spy.release,
+        })
+        const claimed = Option.getOrThrow(yield* cache.ensureBoundIfUnclaimed(sid('aaaaaaaa')))
+        const moved = yield* cache.ensureBoundFor(sid('bbbbbbbb'))
+        yield* moved()
+        expect(yield* captureError(claimed())).toBeInstanceOf(UnboundEphemeralSession)
+        expect(spy.acquireCalls).toEqual(['cc-bbbbbbbb'])
+        expect(spy.bound()).toBe('cc-bbbbbbbb')
+      }),
+    ))
+
+  test('a slot claimed before the seat moved refuses to bind before the newer session has bound', () =>
+    runTest(
+      Effect.gen(function* () {
+        const spy = buildAdapterSpy()
+        const cache = yield* createEphemeralIdentityCache({
+          acquire: spy.acquire,
+          release: spy.release,
+        })
+        const claimed = Option.getOrThrow(yield* cache.ensureBoundIfUnclaimed(sid('aaaaaaaa')))
+        const moved = yield* cache.ensureBoundFor(sid('bbbbbbbb'))
+        expect(yield* captureError(claimed())).toBeInstanceOf(UnboundEphemeralSession)
+        yield* moved()
+        expect(spy.acquireCalls).toEqual(['cc-bbbbbbbb'])
+        expect(spy.releaseCalls).toEqual([])
+        expect(spy.bound()).toBe('cc-bbbbbbbb')
+      }),
+    ))
+
+  test('no session id hands back the unbound stub', () =>
+    runTest(
+      Effect.gen(function* () {
+        const spy = buildAdapterSpy()
+        const cache = yield* createEphemeralIdentityCache({
+          acquire: spy.acquire,
+          release: spy.release,
+        })
+        const stub = Option.getOrThrow(yield* cache.ensureBoundIfUnclaimed(undefined))
+        expect(yield* captureError(stub())).toBeInstanceOf(UnboundEphemeralSession)
+        expect(spy.acquireCalls).toEqual([])
       }),
     ))
 })

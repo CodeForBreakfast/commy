@@ -363,6 +363,20 @@ const signInRetrySchedule = Schedule.exponential(Duration.millis(250)).pipe(
 const isTransientIdentityFailure = (err: EnsureBoundError): boolean =>
   err instanceof IdentityError && err.transient
 
+/** A boot-time sign-in retries a realm it cannot reach for as long as the seat runs. */
+const retryWhileUnreachable = <A, R>(
+  signIn: Effect.Effect<A, EnsureBoundError, R>,
+  attempt: string,
+): Effect.Effect<A, EnsureBoundError, R> =>
+  signIn.pipe(
+    Effect.tapError((err) =>
+      isTransientIdentityFailure(err)
+        ? Effect.logWarning(`commy plugin: ${attempt} could not reach the realm: ${err.message}`)
+        : Effect.void,
+    ),
+    Effect.retry({ schedule: signInRetrySchedule, while: isTransientIdentityFailure }),
+  )
+
 /**
  * The plugin's boot program as ONE composed Effect,
  * from parse → identity → tools → pump, run at a single
@@ -394,22 +408,25 @@ const isTransientIdentityFailure = (err: EnsureBoundError): boolean =>
  *                          (registered later) and BEFORE the substrate
  *                          `close()` finalizer (the outer layer scope),
  *                          giving cancel-pump → release → close.
- *   7. ephemeral COMMY_SUBSCRIBE — trigger the lazy mint when the seat has
- *                          tokens to hold; the mint's onAcquire applies them.
- *   8. registerTools     — wire the cache + projectForCwd into the MCP
+ *   7. registerTools     — wire the cache + projectForCwd into the MCP
  *                          tool surface.
- *   9. mcp.connect       — bind to the supplied transport (stdio in prod).
+ *   8. mcp.connect       — bind to the supplied transport (stdio in prod).
  *                          Nothing before it waits on the realm for longer
  *                          than EDITING_PROBE_TIMEOUT.
- *  10. persistent sign-in (botName set) — acquire, retrying a realm it
+ *   9. persistent sign-in (botName set) — acquire, retrying a realm it
  *                          cannot reach for as long as the seat runs, then
  *                          Type-1 defaults, the COMMY_SUBSCRIBE seed, and
  *                          the mentions + channels catch-up. A rejection
  *                          writes the canonical diagnostic and FAILS with
  *                          BootError — runMain's teardown maps that to
- *                          exit 1. Ephemeral seats skip this: the first
- *                          attribution-producing call mints
- *                          `cc-[<project>-]<sid>` lazily.
+ *                          exit 1.
+ *  10. ephemeral sign-in (COMMY_SUBSCRIBE set) — mint
+ *                          `cc-[<project>-]<sid>` on the same retry
+ *                          schedule; the mint's onAcquire applies the
+ *                          tokens. A rejection logs and leaves the seat
+ *                          deaf until it acts. An ephemeral seat with no
+ *                          tokens skips this: its first attribution-
+ *                          producing call mints lazily.
  *  11. startEventPump    — filter inbound events through the narrowSet,
  *                          dispatch via the notifier. The pump is a
  *                          daemon, so a `pump.cancel` finalizer stops it
@@ -451,8 +468,8 @@ export const makeProgram = (
       const sessionIdDeferred = yield* SessionIdTag
       // The queue-resume verdict the ephemeral catch-up gates on. Completed by
       // the adapter's resume wiring (false for a fresh/dead queue, true when the
-      // surviving queue replayed the backlog); awaited once per session in the
-      // ephemeral onAcquire hook below.
+      // surviving queue replayed the backlog); read by the catch-up that the
+      // ephemeral onAcquire hook below starts.
       const resumeOutcome = yield* ResumeOutcomeTag
       const queueStateStore = yield* QueueStateStoreTag
       yield* Effect.flatMap(
@@ -465,13 +482,10 @@ export const makeProgram = (
       // Report "there is nothing to resume" HERE, at the earliest point the
       // answer is knowable, rather than leaving it to the producer alone.
       //
-      // This closes a boot deadlock, not a diagnostic gap. The ephemeral
-      // `onAcquire` below BLOCKS on this verdict, and since subscriptions moved
-      // to the seat's own principal the boot-time subscribe binds — so
-      // `onAcquire` runs on the BOOT fiber. The producer that would otherwise
-      // complete the verdict is materialised by `startEventPump`, the last step
-      // of boot, which the parked boot fiber never reaches. Every ephemeral seat
-      // with `COMMY_SUBSCRIBE` set hangs before announcing its tools.
+      // The ephemeral `onAcquire` below runs the catch-up inline only when the
+      // verdict is already in, and forks it otherwise. Reporting early lets a
+      // fresh session's catch-up run inline, so its replayed mentions reach the
+      // caller ahead of the tool result that triggered the mint.
       //
       // An absent queue-state is a complete answer on its own: with nothing
       // persisted there is no surviving queue, so no replay can happen and the
@@ -652,7 +666,11 @@ export const makeProgram = (
               narrowSet,
               inbox: adapter.inbox,
             }),
-            { sessionId: Option.getOrUndefined(sessionId), project: launchProject },
+            {
+              sessionId: Option.getOrUndefined(sessionId),
+              project: launchProject,
+              mayTakeSeat: false,
+            },
           ),
         ),
         Effect.catchAll((err) =>
@@ -902,8 +920,9 @@ export const makeProgram = (
       // to do is TRIGGER that mint, and only when COMMY_SUBSCRIBE gives the seat
       // something to hold — receiving needs a queue and a queue needs a
       // principal, so a seat asked to hold subscriptions needs an identity at
-      // boot. A seat asked to hold nothing must NOT mint here; it stays
-      // identity-free until it acts.
+      // boot. `signInEphemeralSeat` triggers it after the handshake, as the
+      // persistent sign-in does. A seat asked to hold nothing must NOT mint at
+      // boot; it stays identity-free until it acts.
       const withBootSubscribeContext = (
         seed: Effect.Effect<
           ReadonlyArray<SubscribeIntent>,
@@ -913,14 +932,15 @@ export const makeProgram = (
         withSessionContext(seed, {
           sessionId: Option.getOrUndefined(bootSessionId),
           project: launchProject,
+          mayTakeSeat: false,
         }).pipe(
-          // A seat with no way to bind cannot hold subscriptions at all — the
-          // ephemeral bot name is derived from the session id, so there is no name
-          // to mint under. Log what was lost and carry on serving: deaf is the
-          // accepted outcome here (the residual gap Graeme's 2026-07-05 ruling
-          // names), a dead MCP child is not. The seeding is not lost with it: an
-          // ephemeral seat that could not bind at boot still seeds when its first
-          // action mints it.
+          // A seat with no way to bind cannot hold subscriptions at all: it has
+          // no session id to name its bot after, or the realm refused the bind.
+          // Log what was lost and carry on serving: deaf is the accepted outcome
+          // here (the residual gap Graeme's 2026-07-05 ruling names), a dead MCP
+          // child is not. The seeding is not lost with it: an ephemeral seat
+          // that could not bind at boot still seeds when its first action mints
+          // it.
           Effect.catchIf(isBindError, (cause) =>
             Effect.logWarning(
               `commy plugin: boot-time subscribe could not bind an identity, so no ` +
@@ -929,17 +949,12 @@ export const makeProgram = (
             ).pipe(Effect.provide(loggerLayer), Effect.as<ReadonlyArray<SubscribeIntent>>([])),
           ),
         )
-      if (parsed.botName === undefined && parsed.subscribe !== undefined) {
-        yield* withBootSubscribeContext(
-          binderFor(identityCache).pipe(Effect.as<ReadonlyArray<SubscribeIntent>>([])),
-        )
-      }
 
       // Start journaling subscribe/unsubscribe deltas now, before a tool call
       // can mutate, so a delta racing the rebuild below is replayed onto its
-      // result rather than clobbered by it. A persistent seat's Type-1
-      // defaults and COMMY_SUBSCRIBE seed land after this and are replayed the
-      // same way. Both modes buffer, because both now rebuild.
+      // result rather than clobbered by it. A boot-time sign-in seeds after
+      // this, and its seed is replayed the same way. Both modes buffer, because
+      // both rebuild.
       narrowSet.beginBuffering()
 
       const toolsCache = registerTools(mcp, {
@@ -1011,19 +1026,14 @@ export const makeProgram = (
       // A realm it cannot reach is retried for as long as the seat runs; a
       // rejection still ends the server, so a misconfigured concierge dies
       // loudly rather than sitting deaf. The single-identity cache ignores the
-      // session_id. Ephemeral mode skips this: the first tool call mints lazily.
+      // session_id.
       const signInPersistentSeat = (botName: BotName) =>
         Effect.gen(function* () {
           const ensureBound = yield* identityCache.ensureBoundFor(undefined)
-          const acquired = yield* ensureBound().pipe(
-            Effect.tapError((err) =>
-              isTransientIdentityFailure(err)
-                ? Effect.logWarning(
-                    `commy plugin: acquire("${botName}") could not reach the realm: ${err.message}`,
-                  )
-                : Effect.void,
-            ),
-            Effect.retry({ schedule: signInRetrySchedule, while: isTransientIdentityFailure }),
+          const acquired = yield* retryWhileUnreachable(
+            ensureBound(),
+            `acquire("${botName}")`,
+          ).pipe(
             // `ensureBound()` is the acquire Effect (ensure-bound.ts). Squash the
             // whole Cause — typed acquire failure or an adapter defect — into the
             // BootError the operator must fix.
@@ -1070,7 +1080,32 @@ export const makeProgram = (
           }
         })
 
-      // Started after a persistent seat signs in: the stream decides at start
+      // An ephemeral seat asked to hold subscriptions signs in at boot on the
+      // persistent seat's schedule, so a realm that cannot answer yet, such as
+      // one rate-limiting the mint, does not leave it deaf until it acts.
+      //
+      // The launch session id goes stale once a tool call moves the seat to a
+      // new session, which can happen while the sign-in waits to retry. Taking
+      // the seat back would release the new session's bot, so the sign-in
+      // stands down instead: whichever session minted has seeded the
+      // subscriptions.
+      const signInEphemeralSeat = withBootSubscribeContext(
+        retryWhileUnreachable(
+          identityCache
+            .ensureBoundIfUnclaimed(Option.getOrUndefined(bootSessionId), launchProject)
+            .pipe(
+              Effect.flatMap(
+                Option.match({
+                  onNone: () => Effect.void,
+                  onSome: (ensureBound) => Effect.asVoid(ensureBound()),
+                }),
+              ),
+            ),
+          'boot-time sign-in',
+        ).pipe(Effect.as<ReadonlyArray<SubscribeIntent>>([])),
+      )
+
+      // Started after a seat signs in: the stream decides at start
       // whether to synthesise mention events, from the identity bound then.
       const serve = Effect.gen(function* () {
         const pump = yield* startEventPump({
@@ -1149,9 +1184,11 @@ export const makeProgram = (
       // the server child. `raceFirst` interrupts the losing wait and the
       // scope then unwinds the finalizers (pump-cancel → release → close).
       yield* Effect.raceFirst(
-        parsed.botName === undefined
-          ? serve
-          : signInPersistentSeat(parsed.botName).pipe(Effect.zipRight(serve)),
+        parsed.botName !== undefined
+          ? signInPersistentSeat(parsed.botName).pipe(Effect.zipRight(serve))
+          : parsed.subscribe !== undefined
+            ? signInEphemeralSeat.pipe(Effect.zipRight(serve))
+            : serve,
         params.shutdownSignal ?? Effect.never,
       )
     }),

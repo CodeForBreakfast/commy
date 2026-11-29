@@ -34,8 +34,10 @@ import {
   MessagePermalinkSchema,
 } from '@commy/core/ports'
 import { memoryAdapter } from '@commy/memory/adapter'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import {
   Cause,
+  Deferred,
   Duration,
   Effect,
   Exit,
@@ -73,6 +75,7 @@ import {
   SessionBinderLive,
   SessionBinder as SessionBinderTag,
 } from './session-binder.ts'
+import { withSessionContext } from './session-context.ts'
 import { SessionIdLive } from './session-id.ts'
 import type { SubscribeIntent } from './subscribe-parser.ts'
 import type { SubscriptionStore } from './subscription-store.ts'
@@ -516,6 +519,76 @@ test('lazy mode does NOT mint at boot when COMMY_SUBSCRIBE is unset', async () =
   expect(fake.calls.subscribed).toEqual([])
 })
 
+// An ephemeral seat signs in at boot the way a pinned one does: after the
+// server connects, so a slow realm cannot outlast the host's startup timeout, and
+// retrying a realm that cannot answer yet, so the seat is not left deaf.
+const rateLimited = () =>
+  new IdentityError({
+    operation: 'acquire',
+    cause: new Error('rate-limited: the realm still refused this call after commy waited 60s'),
+    transient: true,
+  })
+
+test('an ephemeral seat whose boot-time sign-in is rate-limited gets its subscriptions once the limit clears', async () => {
+  const fake = buildFakeAdapter({ acquireFailures: [rateLimited(), rateLimited()] })
+  const logs: string[] = []
+  const exit = await runProgramOnTestClock(
+    { ...lazyEnv, COMMY_SUBSCRIBE: 'home' },
+    fake.adapter,
+    { loggerLayer: captureLogger(logs), readGitContext: () => Effect.succeed(NotInRepo()) },
+    '1 minute',
+  )
+  expect(Exit.isSuccess(exit)).toBe(true)
+  expect(fake.calls.acquired).toEqual(['cc-abcdef12', 'cc-abcdef12', 'cc-abcdef12'])
+  expect(fake.calls.subscribed).toEqual([decodeChannelNameSync('home')])
+  expect(logs).toEqual([
+    'commy plugin: boot-time sign-in could not reach the realm: rate-limited: the realm still refused this call after commy waited 60s',
+    'commy plugin: boot-time sign-in could not reach the realm: rate-limited: the realm still refused this call after commy waited 60s',
+    'commy plugin: applied 1 boot-time subscribe target(s): home',
+  ])
+})
+
+test('an ephemeral seat does not retry a boot-time sign-in the realm refuses', async () => {
+  const fake = buildFakeAdapter({
+    acquireFailures: [
+      new IdentityError({
+        operation: 'acquire',
+        cause: new Error('Invalid API key'),
+        transient: false,
+      }),
+    ],
+  })
+  const logs: string[] = []
+  const exit = await runProgramOnTestClock(
+    { ...lazyEnv, COMMY_SUBSCRIBE: 'home' },
+    fake.adapter,
+    { loggerLayer: captureLogger(logs), readGitContext: () => Effect.succeed(NotInRepo()) },
+    '1 minute',
+  )
+  expect(Exit.isSuccess(exit)).toBe(true)
+  expect(fake.calls.acquired).toEqual(['cc-abcdef12'])
+  expect(fake.calls.subscribed).toEqual([])
+  expect(logs).toEqual([
+    'commy plugin: boot-time subscribe could not bind an identity, so no subscriptions were ' +
+      'applied yet — this seat will not receive channel traffic until it acts. Invalid API key',
+  ])
+})
+
+test('an ephemeral seat signs in at boot only after the server connects', async () => {
+  const fake = buildFakeAdapter()
+  const [serverTransport] = InMemoryTransport.createLinkedPair()
+  const start = serverTransport.start.bind(serverTransport)
+  serverTransport.start = () => {
+    fake.calls.events.push('handshake')
+    return start()
+  }
+  await runProgram({ ...lazyEnv, COMMY_SUBSCRIBE: 'home' }, fake.adapter, {
+    transport: serverTransport,
+    readGitContext: () => Effect.succeed(NotInRepo()),
+  })
+  expect(fake.calls.events.slice(0, 2)).toEqual(['handshake', 'acquire(cc-abcdef12)'])
+})
+
 // ─── COMMY_SUBSCRIBE is a once-per-bot bootstrap (comms-g5zh.4 / comms-g5zh.8) ──
 // Graeme's rulings: nix bootstraps the bot ACCOUNT and the bot owns its
 // subscriptions once it exists (2026-07-20); and a bot that comes out of an
@@ -752,6 +825,75 @@ test('an ephemeral seat that resumes with COMMY_SUBSCRIBE receives on its subscr
   )
   expect(Exit.isSuccess(exit)).toBe(true)
   expect(delivered).toEqual(['after the resume'])
+})
+
+// ─── boot-time work never takes the seat back from a newer session ───────────
+// The boot sign-in runs under the session id the seat was launched with. A tool
+// call that moves the seat to a newer session while boot is still seeding must
+// keep it: the seeding re-enters the bind seam, and binding the launch session
+// again would release the newer session's bot.
+test('boot-time seeding stands down once a tool call has moved the seat to a newer session', async () => {
+  const binderRef = await Effect.runPromise(Ref.make<Option.Option<BindOnDemand>>(Option.none()))
+  const adapter = await Effect.runPromise(memoryAdapter({ bindOnDemand: bindThrough(binderRef) }))
+  const newerSession = Option.getOrThrow(parseSessionId('bbbbbbbb-3456-4789-89ab-cdef01234567'))
+  const acquired: string[] = []
+  const logs: string[] = []
+  const exit = await Effect.runPromiseExit(
+    Effect.gen(function* () {
+      const bootSeeding = yield* Deferred.make<void>()
+      const toolCallDone = yield* Deferred.make<void>()
+      const subscribes = { count: 0 }
+      const substrate = completeAsSubstrate(
+        {
+          ...adapter,
+          identity: {
+            ...adapter.identity,
+            acquire: (name) =>
+              Effect.sync(() => acquired.push(name)).pipe(
+                Effect.zipRight(adapter.identity.acquire(name)),
+              ),
+          },
+          inbox: {
+            ...adapter.inbox,
+            events: () => Stream.empty,
+            // Hold the boot seed's subscribe until the tool call has moved the seat.
+            subscribe: (target) =>
+              Effect.suspend(() =>
+                subscribes.count++ === 0
+                  ? Deferred.succeed(bootSeeding, undefined).pipe(
+                      Effect.zipRight(Deferred.await(toolCallDone)),
+                      Effect.zipRight(adapter.inbox.subscribe(target)),
+                    )
+                  : adapter.inbox.subscribe(target),
+              ),
+          },
+        },
+        { close: async () => {} },
+      )
+      const boot = yield* Effect.fork(
+        provideProgram(
+          { ...lazyEnv, COMMY_SUBSCRIBE: 'home' },
+          substrate,
+          { loggerLayer: captureLogger(logs), readGitContext: () => Effect.succeed(NotInRepo()) },
+          binderRef,
+        ),
+      )
+      yield* Deferred.await(bootSeeding)
+      const bindForToolCall = Option.getOrThrow(yield* Ref.get(binderRef))
+      yield* withSessionContext(bindForToolCall, {
+        sessionId: newerSession,
+        project: undefined,
+        mayTakeSeat: true,
+      })
+      yield* Deferred.succeed(toolCallDone, undefined)
+      return yield* Fiber.join(boot)
+    }).pipe(Effect.timeoutFail({ duration: '5 seconds', onTimeout: () => 'boot hung' as const })),
+  )
+  expect(Exit.isSuccess(exit)).toBe(true)
+  expect(acquired).toEqual(['cc-abcdef12', 'cc-bbbbbbbb'])
+  expect(
+    logs.some((line) => line.startsWith('commy plugin: COMMY_SUBSCRIBE seeding failed at mint:')),
+  ).toBe(true)
 })
 
 // ─── a listen-only seat catches up at boot (comms-9iro) ──────────────────────

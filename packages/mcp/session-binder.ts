@@ -1,7 +1,7 @@
 import type { AcquiredIdentity, BindError } from '@commy/core/ports'
 import { UnboundEphemeralSession } from '@commy/core/ports'
 import { Context, Effect, Layer, Option, Ref } from 'effect'
-import type { IdentityCache } from './identity-cache.ts'
+import { type IdentityCache, seatMoved } from './identity-cache.ts'
 import { currentSessionContext } from './session-context.ts'
 
 /**
@@ -75,6 +75,14 @@ export const installBinder = (
  */
 export const binderFor = (identityCache: IdentityCache): BindOnDemand =>
   currentSessionContext.pipe(
-    Effect.flatMap((ctx) => identityCache.ensureBoundFor(ctx.sessionId, ctx.project)),
+    Effect.flatMap((ctx) =>
+      ctx.mayTakeSeat
+        ? identityCache.ensureBoundFor(ctx.sessionId, ctx.project)
+        : identityCache
+            .ensureBoundIfUnclaimed(ctx.sessionId, ctx.project)
+            .pipe(Effect.map(Option.getOrElse(() => seatTaken))),
+    ),
     Effect.flatMap((ensureBound) => ensureBound()),
   )
+
+const seatTaken = (): Effect.Effect<AcquiredIdentity, BindError> => Effect.fail(seatMoved())

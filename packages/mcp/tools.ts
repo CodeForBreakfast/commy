@@ -583,6 +583,7 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
                 withSessionContext(effect, {
                   sessionId,
                   project: Option.getOrUndefined(project),
+                  mayTakeSeat: true,
                 }),
               ),
             ),
