@@ -468,8 +468,8 @@ export const makeProgram = (
       const sessionIdDeferred = yield* SessionIdTag
       // The queue-resume verdict the ephemeral catch-up gates on. Completed by
       // the adapter's resume wiring (false for a fresh/dead queue, true when the
-      // surviving queue replayed the backlog); awaited once per session in the
-      // ephemeral onAcquire hook below.
+      // surviving queue replayed the backlog); read by the catch-up that the
+      // ephemeral onAcquire hook below starts.
       const resumeOutcome = yield* ResumeOutcomeTag
       const queueStateStore = yield* QueueStateStoreTag
       yield* Effect.flatMap(
@@ -482,13 +482,10 @@ export const makeProgram = (
       // Report "there is nothing to resume" HERE, at the earliest point the
       // answer is knowable, rather than leaving it to the producer alone.
       //
-      // This closes a boot deadlock, not a diagnostic gap. The ephemeral
-      // `onAcquire` below BLOCKS on this verdict, and since subscriptions moved
-      // to the seat's own principal the boot-time sign-in binds — so
-      // `onAcquire` runs on the fiber that goes on to start the event pump. The
-      // producer that would otherwise complete the verdict is materialised by
-      // `startEventPump`, which that parked fiber never reaches. Every ephemeral
-      // seat with `COMMY_SUBSCRIBE` set would be left deaf.
+      // The ephemeral `onAcquire` below runs the catch-up inline only when the
+      // verdict is already in, and forks it otherwise. Reporting early lets a
+      // fresh session's catch-up run inline, so its replayed mentions reach the
+      // caller ahead of the tool result that triggered the mint.
       //
       // An absent queue-state is a complete answer on its own: with nothing
       // persisted there is no surviving queue, so no replay can happen and the

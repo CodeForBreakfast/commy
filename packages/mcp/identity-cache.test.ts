@@ -277,6 +277,34 @@ describe('createEphemeralIdentityCache (ephemeral mode)', () => {
       }),
     ))
 
+  test('a switch releases an identity the adapter took before its bind failed', () =>
+    runTest(
+      Effect.gen(function* () {
+        const spy = buildAdapterSpy()
+        const cache = yield* createEphemeralIdentityCache({
+          acquire: (name) =>
+            name === 'cc-aaaaaaaa'
+              ? spy.acquire(name).pipe(
+                  Effect.zipRight(
+                    Effect.fail(
+                      new IdentityError({
+                        operation: 'acquire',
+                        cause: new Error('lost the reply'),
+                        transient: false,
+                      }),
+                    ),
+                  ),
+                )
+              : spy.acquire(name),
+          release: spy.release,
+        })
+        yield* Effect.exit(Effect.flatMap(cache.ensureBoundFor(sid('aaaaaaaa')), (eb) => eb()))
+        yield* Effect.flatMap(cache.ensureBoundFor(sid('bbbbbbbb')), (eb) => eb())
+        expect(spy.acquireCalls).toEqual(['cc-aaaaaaaa', 'cc-bbbbbbbb'])
+        expect(spy.bound()).toBe('cc-bbbbbbbb')
+      }),
+    ))
+
   test('transition before prior is acquired skips release (nothing bound yet)', () =>
     runTest(
       Effect.gen(function* () {

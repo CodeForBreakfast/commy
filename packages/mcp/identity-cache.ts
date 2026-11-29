@@ -226,10 +226,13 @@ export const createEphemeralIdentityCache = (
           deps.onAcquire !== undefined ? deps.onAcquire(acquired, project, sessionId) : Effect.void
 
       // The adapter holds one identity at a time, so every bind takes its turn
-      // and releases any other identity the adapter holds first. Deciding the release from
-      // the adapter rather than from the slot being replaced covers a replaced
-      // slot that never bound, or one still minting. The superseded check runs
-      // inside the turn, so a slot replaced while it waited never mints.
+      // and releases any other identity the adapter holds first. Deciding the
+      // release from the adapter rather than from the slot being replaced covers
+      // a replaced slot that never bound, or one still minting. The superseded
+      // check runs inside the turn, so a slot replaced while it waited never
+      // mints. The name is recorded before the acquire, so an acquire that fails
+      // or is interrupted after the adapter took the name still gets released;
+      // releasing an adapter that holds nothing is a no-op.
       const bindAdapter = (
         superseded: Ref.Ref<boolean>,
         name: BotName,
@@ -242,8 +245,8 @@ export const createEphemeralIdentityCache = (
                 deps.release(),
                 Ref.get(adapterHolds).pipe(Effect.map(Option.exists((held) => held !== name))),
               ).pipe(
+                Effect.zipRight(Ref.set(adapterHolds, Option.some(name))),
                 Effect.zipRight(deps.acquire(name)),
-                Effect.tap(() => Ref.set(adapterHolds, Option.some(name))),
               ),
           }),
         )
