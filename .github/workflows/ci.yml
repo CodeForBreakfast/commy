@@ -5,6 +5,10 @@ on:
   pull_request:
     branches: [main]
 
+# Least privilege: the gate only reads the repo, and it runs dependency code.
+permissions:
+  contents: read
+
 jobs:
   check:
     # Pinned to a specific runner image, not `ubuntu-latest`, so a GitHub
