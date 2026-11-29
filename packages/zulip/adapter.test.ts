@@ -474,6 +474,75 @@ effectTest(
   { layer: TestContext.TestContext },
 )
 
+const rateLimited = (retryAfter: number): StubResponse => ({
+  body: {
+    result: 'error',
+    msg: 'API usage exceeded rate limit',
+    code: 'RATE_LIMIT_HIT',
+    'retry-after': retryAfter,
+  },
+  status: 429,
+})
+
+// Each call of a mint round-trip waits out most of its own retry budget, and
+// the last outlasts it. The agent must hear the rate limit, not a timeout.
+const expectRateLimitFailure = (stub: StubHttpClient) =>
+  Effect.gen(function* () {
+    const adapter = yield* zulipAdapter(stub, yield* makeConfig())
+    const fiber = yield* Effect.fork(
+      Effect.flip(adapter.identity.acquire(decodeBotNameSync('hermes-agent'))),
+    )
+    yield* TestClock.adjust('10 minutes')
+    const err = yield* Fiber.join(fiber)
+    expect(err).toBeInstanceOf(IdentityError)
+    const cause = (err as IdentityError).cause
+    expect(cause).toBeInstanceOf(ZulipApiError)
+    expect((cause as ZulipApiError).status).toBe(429)
+    expect(err.message).toContain(
+      'rate-limited: the realm still refused this call after commy waited',
+    )
+    expect(err.message).toContain('Try again in 50s.')
+    expect((err as IdentityError).transient).toBe(true)
+  })
+
+effectTest(
+  'identity.acquire of a new bot fails with the rate-limit error when both its calls are throttled',
+  () =>
+    Effect.gen(function* () {
+      const stub = yield* makeStubHttpClient
+      yield* stub.respondSequence('GET', '/api/v1/users', [
+        rateLimited(55),
+        { body: { result: 'success', members: [] } },
+      ])
+      yield* stub.respond('POST', '/api/v1/bots', rateLimited(50))
+      yield* expectRateLimitFailure(stub)
+    }),
+  { layer: TestContext.TestContext },
+)
+
+effectTest(
+  'identity.acquire of a deactivated bot fails with the rate-limit error when all three of its calls are throttled',
+  () =>
+    Effect.gen(function* () {
+      const stub = yield* makeStubHttpClient
+      yield* stub.respondSequence('GET', '/api/v1/users', [
+        rateLimited(55),
+        { body: { result: 'success', members: [{ ...HERMES, is_active: false }] } },
+      ])
+      yield* stub.respondSequence('POST', `/api/v1/users/${HERMES.user_id}/reactivate`, [
+        rateLimited(55),
+        { body: { result: 'success' } },
+      ])
+      yield* stub.respond(
+        'POST',
+        `/api/v1/bots/${HERMES.user_id}/api_key/regenerate`,
+        rateLimited(50),
+      )
+      yield* expectRateLimitFailure(stub)
+    }),
+  { layer: TestContext.TestContext },
+)
+
 effectTest('identity.acquire marks rejected credentials as not transient', () =>
   Effect.gen(function* () {
     const err = yield* acquireFailureAgainst({
@@ -511,7 +580,7 @@ effectTest(
       )
       // Without a timeout the fiber parks on Effect.never forever; advancing the
       // TestClock past the acquire bound must instead resolve it to a failure.
-      yield* TestClock.adjust('90 seconds')
+      yield* TestClock.adjust('210 seconds')
       const exit = yield* Fiber.join(fiber)
 
       expect(Exit.isFailure(exit)).toBe(true)
