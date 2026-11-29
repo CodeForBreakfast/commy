@@ -731,7 +731,8 @@ describeLiveChannel('zulip live attachment claim — zulip.example.com', () => {
   // `downloadFile` reads through the minter, and the minter is subscribed to
   // every channel on this realm, so it holds a `UserMessage` for the
   // referencing message and its read succeeds on a ground this fix does not
-  // touch. That instrument cannot tell a claimed attachment from an unclaimed
+  // touch. Where the minter is refused, `downloadFile` retries as the owner,
+  // which passes the ownership test whatever the claim did. That instrument cannot tell a claimed attachment from an unclaimed
   // one. A FRESHLY MINTED BOT CAN: it owns nothing and is subscribed to
   // nothing, so it fails the ownership test and the `UserMessage` test, and
   // `is_realm_public` is its only remaining route — and that flag is stamped

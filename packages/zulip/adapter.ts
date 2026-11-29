@@ -2496,9 +2496,7 @@ export const zulipAdapter = (
       // last two. `is_realm_public` is stamped onto the `Attachment` row at claim
       // time from `stream.is_public()`, so it holds while no channel is
       // invite-only. The `UserMessage` test holds while the minter is subscribed
-      // to the channel the attachment was posted in — measured by
-      // `cc-homelab-cbb5b9c3` on 2026-08-19 as 1194 active subscriptions against
-      // 1182 non-deactivated channels, i.e. everything.
+      // to the channel the attachment was posted in.
       //
       // Neither ground covers an upload nobody has posted yet, which Zulip
       // serves only to its owner. So a refused read is tried once more as the
@@ -2509,7 +2507,7 @@ export const zulipAdapter = (
             minterHttp.downloadRaw(urlPath).pipe(
               Effect.catchIf(isAccessRefused, (refused) =>
                 ownerHttp().pipe(
-                  Effect.mapError(() => refused),
+                  Effect.orElseFail(() => refused),
                   Effect.flatMap((http) => http.downloadRaw(urlPath)),
                 ),
               ),

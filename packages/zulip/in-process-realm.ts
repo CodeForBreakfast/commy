@@ -598,9 +598,10 @@ const sanitizeUploadName = (name: string): string => {
 }
 
 // Zulip's `validate_attachment_request`: the owner may read an upload, and so
-// may anyone once its owner has posted it. Zulip claims an upload only for a
-// message its owner sent, and every channel here is public, so a claimed
-// upload is realm-public.
+// may anyone once its owner has posted it. Zulip claims an upload for a sender
+// who may read it, so only the owner can make the first claim, and every
+// channel here is public, so a claimed upload is realm-public. Unlike Zulip,
+// this rule re-reads message text, so an edit that drops the link revokes it.
 const mayRead = (state: RealmState, caller: RealmUser, path: string, upload: Upload): boolean =>
   caller.userId === upload.ownerId ||
   HashMap.some(state.messages, (m) => m.senderId === upload.ownerId && m.content.includes(path))
