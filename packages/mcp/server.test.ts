@@ -47,7 +47,14 @@ import {
   TestClock,
   TestContext,
 } from 'effect'
-import { EnvConfigError, InRepo, NotInRepo, parseEnv, substrateAdapterLayer } from './bootstrap.ts'
+import {
+  EnvConfigError,
+  InRepo,
+  NotInRepo,
+  parseEnv,
+  parseSessionId,
+  substrateAdapterLayer,
+} from './bootstrap.ts'
 import type { CursorStore } from './cursor-store.ts'
 import { CursorStoreTag } from './cursor-store.ts'
 // Above-port unit tests drive the substrate through hand-rolled port fakes and
@@ -57,7 +64,7 @@ import { CursorStoreTag } from './cursor-store.ts'
 // re-exports the `ZulipAdapter` type so this file names no `@commy/zulip` module
 // directly.
 import { completeAsSubstrate, type ZulipAdapter } from './memory-substrate.ts'
-import { QueueStateStoreTag } from './queue-state-store.ts'
+import { type QueueStateStore, QueueStateStoreTag } from './queue-state-store.ts'
 import { ResumeOutcomeLive } from './resume-outcome.ts'
 import { clientDisconnect, makeProgram, type ProgramParams } from './server.ts'
 import type { BindOnDemand } from './session-binder.ts'
@@ -122,6 +129,7 @@ const provideProgram = (
   // adapter actually needs to bind pass the same ref they built it around;
   // the rest get a fresh one nobody reads.
   binderRef?: Ref.Ref<Option.Option<BindOnDemand>>,
+  queueStateStore: QueueStateStore = createInMemoryQueueStateStore(),
 ) => {
   // Default to a discarding capture, not the stderr logger: boot emits real
   // diagnostics (the applied subscribe set among them) and a test run's output
@@ -138,7 +146,7 @@ const provideProgram = (
           SessionIdLive,
           binderRef === undefined ? SessionBinderLive : Layer.succeed(SessionBinderTag, binderRef),
           ResumeOutcomeLive,
-          Layer.succeed(QueueStateStoreTag, createInMemoryQueueStateStore()),
+          Layer.succeed(QueueStateStoreTag, queueStateStore),
           loggerLayer,
         ),
         testPlatformLayer(env),
@@ -676,6 +684,77 @@ test('boot completes for an ephemeral seat with COMMY_SUBSCRIBE and no resume ve
     ).pipe(Effect.timeoutFail({ duration: '5 seconds', onTimeout: () => 'boot hung' as const })),
   )
   expect(Exit.isSuccess(exit)).toBe(true)
+})
+
+// ─── a resumed seat is not held deaf by the resume verdict ───────────────────
+// A seat that resumes under a session id commy has seen holds a stored queue
+// state, so only the events producer can say whether that queue survived. The
+// producer starts after the boot-time sign-in, so a sign-in that waits for the
+// verdict never lets it start: the seat posts but receives nothing.
+test('an ephemeral seat that resumes with COMMY_SUBSCRIBE receives on its subscribed topic', async () => {
+  const binderRef = await Effect.runPromise(Ref.make<Option.Option<BindOnDemand>>(Option.none()))
+  const adapter = await Effect.runPromise(memoryAdapter({ bindOnDemand: bindThrough(binderRef) }))
+  const queueStateStore = createInMemoryQueueStateStore()
+  await Effect.runPromise(
+    queueStateStore.write(Option.getOrThrow(parseSessionId(lazyEnv.CLAUDE_CODE_SESSION_ID)), {
+      queueId: 'queue-1',
+      lastEventId: 5,
+    }),
+  )
+  const peer: Identity = {
+    id: decodeIdentityIdSync('peer-7'),
+    name: decodeDisplayNameSync('peer'),
+    kind: 'agent',
+  }
+  const message: InboundEvent = {
+    kind: 'message-posted',
+    message: {
+      ref: {
+        id: decodeMessageIdSync('resumed-1'),
+        channel: {
+          id: decodeChannelIdSync('home'),
+          name: decodeChannelNameSync('home'),
+          permalink: ChannelPermalinkSchema.make('https://zulip.example.com/#narrow/channel/home'),
+        },
+        thread: Option.none(),
+        permalink: MessagePermalinkSchema.make(
+          'https://zulip.example.com/#narrow/channel/home/near/resumed-1',
+        ),
+      },
+      sender: peer,
+      body: decodeMessageBodySync('after the resume'),
+      ts: decodeTimestampSync(1715450000),
+      mentions: [],
+      reactions: [],
+    },
+  }
+  const delivered: string[] = []
+  const substrate = completeAsSubstrate(
+    {
+      ...adapter,
+      inbox: { ...adapter.inbox, events: () => Stream.make(message) },
+      history: { ...adapter.history, readChannel: () => Effect.succeed([]) },
+    },
+    { close: async () => {} },
+  )
+  const exit = await Effect.runPromiseExit(
+    Effect.promise(() =>
+      runProgram(
+        { ...lazyEnv, COMMY_SUBSCRIBE: 'home' },
+        substrate,
+        {
+          notifier: async (payload) => {
+            delivered.push(payload.content)
+          },
+          readGitContext: () => Effect.succeed(NotInRepo()),
+        },
+        binderRef,
+        queueStateStore,
+      ),
+    ).pipe(Effect.timeoutFail({ duration: '3 seconds', onTimeout: () => 'boot hung' as const })),
+  )
+  expect(Exit.isSuccess(exit)).toBe(true)
+  expect(delivered).toEqual(['after the resume'])
 })
 
 // ─── a listen-only seat catches up at boot (comms-9iro) ──────────────────────
