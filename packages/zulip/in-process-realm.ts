@@ -141,6 +141,7 @@ interface EventQueue {
 }
 
 interface Upload {
+  readonly ownerId: number
   readonly data: Uint8Array
   readonly contentType: string
 }
@@ -595,6 +596,14 @@ const sanitizeUploadName = (name: string): string => {
     .replace(/[-\s]+/gu, '-')
   return value === '' || value === '.' || value === '..' ? 'uploaded-file' : value
 }
+
+// Zulip's `validate_attachment_request`: the owner may read an upload, and so
+// may anyone once its owner has posted it. Zulip claims an upload only for a
+// message its owner sent, and every channel here is public, so a claimed
+// upload is realm-public.
+const mayRead = (state: RealmState, caller: RealmUser, path: string, upload: Upload): boolean =>
+  caller.userId === upload.ownerId ||
+  HashMap.some(state.messages, (m) => m.senderId === upload.ownerId && m.content.includes(path))
 
 export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(function* () {
   const serial = yield* Ref.make(0)
@@ -1264,6 +1273,7 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
           yield* SubscriptionRef.update(stateRef, (s) => ({
             ...s,
             uploads: HashMap.set(s.uploads, url, {
+              ownerId: call.caller.userId,
               data: file.data,
               contentType: file.contentType === '' ? 'application/octet-stream' : file.contentType,
             }),
@@ -1280,9 +1290,13 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
             Option.match(HashMap.get(state.uploads, call.path[0] ?? ''), {
               onNone: () => refuse('File not found', 'NOT_FOUND', 404),
               onSome: (upload) =>
-                Effect.succeed(
-                  new Response(upload.data, { headers: { 'content-type': upload.contentType } }),
-                ),
+                mayRead(state, call.caller, call.path[0] ?? '', upload)
+                  ? Effect.succeed(
+                      new Response(upload.data, {
+                        headers: { 'content-type': upload.contentType },
+                      }),
+                    )
+                  : refuse('You are not authorized to view this file.', 'FORBIDDEN', 403),
             }),
           ),
         ),

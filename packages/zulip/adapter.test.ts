@@ -2967,6 +2967,27 @@ effectTest(
     }),
 )
 
+effectTest('downloadFile on a seat holding no bot fails on a refused read without binding', () =>
+  Effect.gen(function* () {
+    const stub = yield* makeStubHttpClient
+    yield* stub.respond('GET', '/user_uploads/2/ab/notes.txt', {
+      body: '<p>You are not authorized to view this file.</p>',
+      status: 403,
+      headers: { 'content-type': 'text/html' },
+    })
+    const adapter = yield* zulipAdapter(stub, yield* makeConfig())
+    const error = yield* Effect.flip(
+      adapter.downloadFile(decodeAttachmentRefSync('/user_uploads/2/ab/notes.txt')),
+    )
+    expect(error.operation).toBe('download')
+    // The minter's one read, and no mint.
+    expect((yield* stub.captured).map((r) => `${r.method} ${r.url.pathname}`)).toEqual([
+      'GET /user_uploads/2/ab/notes.txt',
+    ])
+    yield* Effect.promise(() => adapter.close())
+  }),
+)
+
 // --- UserUploadPath brand ---
 
 test('attachmentReference refuses an unbranded url at the type level', () => {

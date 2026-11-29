@@ -337,6 +337,9 @@ const classifyEnvelope = (
  */
 export const isCredentialRejected = (err: ZulipApiError): boolean => err.status === 401
 
+/** Whether the realm refused the caller access to what it asked for. */
+export const isAccessRefused = (err: ZulipApiError): boolean => err.status === 403
+
 const TRANSPORT_FAILURE_STATUS = 0
 
 /**
