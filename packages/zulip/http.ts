@@ -1,6 +1,7 @@
 import { messageOf } from '@commy/core/messageOf'
 import { HttpBody, HttpClient, HttpClientRequest } from '@effect/platform'
 import {
+  Clock,
   Data,
   Duration,
   Effect,
@@ -206,12 +207,18 @@ const decodeUploadResponse = Schema.decodeUnknown(Schema.parseJson(uploadRespons
  * many cheap attempts, a large one clamps to what's left, and the worst-
  * case caller-visible hang stays bounded either way.
  *
- * `retry-after` is consumed here and never crosses the port. Mirrors the
- * long-poll iterator's 429 recovery in events.ts.
+ * The budget is Zulip's default rate-limit window, one minute per user. A
+ * caller still refused after a whole window has passed is up against
+ * demand the bucket cannot meet, which waiting longer does not fix.
+ * A refused attempt costs nothing from the bucket, because Zulip's GCRA
+ * limiter records only the calls it admits.
  */
-const RATE_LIMIT_RETRY_BUDGET_MS = 15_000
+export const RATE_LIMIT_RETRY_BUDGET = Duration.minutes(1)
+const RATE_LIMIT_RETRY_BUDGET_MS = Duration.toMillis(RATE_LIMIT_RETRY_BUDGET)
 const DEFAULT_RATE_LIMIT_WAIT_MS = 1_000
 const MIN_RATE_LIMIT_WAIT_MS = 100
+
+const isRateLimited = (err: ZulipApiError): boolean => err.status === 429
 
 interface RateLimitState {
   readonly waitedMs: number
@@ -236,7 +243,7 @@ export const rateLimitSchedule = (): Schedule.Schedule<Duration.Duration, ZulipA
     { waitedMs: 0 },
     (now, err, state) => {
       const remaining = RATE_LIMIT_RETRY_BUDGET_MS - state.waitedMs
-      if (err.status !== 429 || remaining <= 0) {
+      if (!isRateLimited(err) || remaining <= 0) {
         return Effect.succeed([state, Duration.zero, ScheduleDecision.done] as const)
       }
       const requested =
@@ -251,6 +258,43 @@ export const rateLimitSchedule = (): Schedule.Schedule<Duration.Duration, ZulipA
         ScheduleDecision.continueWith(ScheduleInterval.after(now + waitMs)),
       ] as const)
     },
+  )
+
+const secondsText = (seconds: number): string => `${Math.ceil(seconds * 10) / 10}s`
+
+const rateLimitExhausted = (err: ZulipApiError, waitedMs: number): ZulipApiError =>
+  new ZulipApiError({
+    message:
+      `rate-limited: the realm still refused this call after commy waited ` +
+      `${Math.round(waitedMs / 1_000)}s for it. ` +
+      (err.retryAfter === undefined
+        ? 'The realm did not say how long to wait. '
+        : `Try again in ${secondsText(err.retryAfter)}. `) +
+      `(${err.message})`,
+    status: err.status,
+    code: err.code,
+    retryAfter: err.retryAfter,
+  })
+
+/**
+ * Run one realm call under {@link rateLimitSchedule}. A 429 that outlasts
+ * the budget fails with a message naming the wait already spent and the
+ * realm's last `retry-after`, because that message is what reaches the agent.
+ */
+const retryRateLimited = <A>(
+  send: Effect.Effect<A, ZulipApiError>,
+): Effect.Effect<A, ZulipApiError> =>
+  Clock.currentTimeMillis.pipe(
+    Effect.flatMap((startedMs) =>
+      send.pipe(
+        Effect.retry({ schedule: rateLimitSchedule() }),
+        Effect.catchIf(isRateLimited, (err) =>
+          Clock.currentTimeMillis.pipe(
+            Effect.flatMap((nowMs) => Effect.fail(rateLimitExhausted(err, nowMs - startedMs))),
+          ),
+        ),
+      ),
+    ),
   )
 
 const parseEnvelope = (text: string): Option.Option<Envelope> => {
@@ -426,8 +470,7 @@ export const makeZulipHttp = (
     const sendWithRetry = (
       url: string,
       request: HttpClientRequest.HttpClientRequest,
-    ): Effect.Effect<string, ZulipApiError> =>
-      attempt(url, request).pipe(Effect.retry({ schedule: rateLimitSchedule() }))
+    ): Effect.Effect<string, ZulipApiError> => retryRateLimited(attempt(url, request))
 
     // Single download attempt. A success body is raw bytes, so only a refusal
     // is read as text, to pick up the realm's retry-after.
@@ -533,9 +576,7 @@ export const makeZulipHttp = (
           ? ((): Effect.Effect<RawDownload, ZulipApiError> => {
               const url = realmRoot + realmPath
               const request = HttpClientRequest.get(url)
-              return attemptDownload(realmPath, url, request).pipe(
-                Effect.retry({ schedule: rateLimitSchedule() }),
-              )
+              return retryRateLimited(attemptDownload(realmPath, url, request))
             })()
           : Effect.die(
               new TypeError(
