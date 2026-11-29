@@ -113,6 +113,7 @@ import {
   isCredentialRejected,
   isTransientZulipError,
   makeZulipHttp,
+  RATE_LIMIT_RETRY_BUDGET,
   ZulipApiError,
 } from './http.ts'
 import {
@@ -284,13 +285,11 @@ const sanitiseShortName = (name: string): string => {
  * turns a silent indefinite hang into a prompt `IdentityError` the plugin
  * layer can escalate.
  *
- * 30s clears the healthy p99 (a few sub-second sequential calls) with room to
- * spare, and tolerates a call riding most of its 429 retry budget
- * (`RATE_LIMIT_RETRY_BUDGET_MS` = 15s per call in http.ts) without a false
- * timeout — while staying firmly in "seconds, not minutes" so a human is never
- * left cancelling a wedged tool call by hand.
+ * The ceiling lets one call ride its whole 429 retry budget and leaves 30s
+ * for the rest of the round-trip, so a rate-limited mint waits the limit out
+ * instead of timing out ahead of it.
  */
-const ACQUIRE_MINT_TIMEOUT = Duration.seconds(30)
+const ACQUIRE_MINT_TIMEOUT = Duration.sum(RATE_LIMIT_RETRY_BUDGET, Duration.seconds(30))
 
 const userSchema = Schema.Struct({
   user_id: Schema.Int,
