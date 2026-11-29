@@ -518,7 +518,7 @@ test('lazy mode does NOT mint at boot when COMMY_SUBSCRIBE is unset', async () =
 })
 
 // An ephemeral seat signs in at boot the way a pinned one does: after the
-// handshake, so a slow realm cannot outlast the host's startup timeout, and
+// server connects, so a slow realm cannot outlast the host's startup timeout, and
 // retrying a realm that cannot answer yet, so the seat is not left deaf.
 const rateLimited = () =>
   new IdentityError({
@@ -572,7 +572,7 @@ test('an ephemeral seat does not retry a boot-time sign-in the realm refuses', a
   ])
 })
 
-test('an ephemeral seat signs in at boot only after the host handshake', async () => {
+test('an ephemeral seat signs in at boot only after the server connects', async () => {
   const fake = buildFakeAdapter()
   const [serverTransport] = InMemoryTransport.createLinkedPair()
   const start = serverTransport.start.bind(serverTransport)

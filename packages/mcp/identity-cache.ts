@@ -6,7 +6,7 @@ import type {
   UnknownIdentity,
 } from '@commy/core/ports'
 import { UnboundEphemeralSession } from '@commy/core/ports'
-import { Effect, SynchronizedRef } from 'effect'
+import { Effect, Option, SynchronizedRef } from 'effect'
 import type { ProjectSlug, SessionId } from './bootstrap.ts'
 import { composeBotName } from './bootstrap.ts'
 import type { EnsureBound } from './ensure-bound.ts'
@@ -69,6 +69,19 @@ export interface IdentityCache {
     project?: ProjectSlug,
   ): Effect.Effect<EnsureBound<EnsureBoundError>>
   /**
+   * As {@link ensureBoundFor}, except that it never moves the seat off another
+   * session. When a different session holds the slot, even one still minting,
+   * this returns none and leaves the slot alone.
+   *
+   * For a caller whose session id may be stale, such as the boot-time sign-in,
+   * which keeps the id the seat was launched with while tool calls carry the
+   * current one.
+   */
+  ensureBoundIfUnclaimed(
+    sessionId: SessionId | undefined,
+    project?: ProjectSlug,
+  ): Effect.Effect<Option.Option<EnsureBound<EnsureBoundError>>>
+  /**
    * IDs of currently-bound identities. Size is 0 or 1 in V1 — the set
    * shape leaves room for future N-identity adapters without churning
    * consumers.
@@ -93,6 +106,7 @@ export const createSingleIdentityCache = (deps: SingleIdentityCacheDeps): Identi
   const ensureBound = deps.ensureBound
   return {
     ensureBoundFor: () => Effect.succeed(ensureBound),
+    ensureBoundIfUnclaimed: () => Effect.succeedSome(ensureBound),
     boundIdentityIds: () => {
       const current = ensureBound.current()
       return current === undefined ? new Set() : new Set([current.identity.id])
@@ -253,6 +267,25 @@ export const createEphemeralIdentityCache = (
               // slot's release is captured into the new entry's first
               // acquire (see `acquireForTransition`).
               return mintSlot(sessionId, project, slot)
+            }),
+      ensureBoundIfUnclaimed: (
+        sessionId,
+        project,
+      ): Effect.Effect<Option.Option<EnsureBound<EnsureBoundError>>> =>
+        sessionId === undefined
+          ? Effect.succeedSome(unboundStub)
+          : SynchronizedRef.modifyEffect(slotRef, (slot) => {
+              if (slot === undefined) {
+                return mintSlot(sessionId, project, undefined).pipe(
+                  Effect.map(
+                    ([ensureBound, minted]) => [Option.some(ensureBound), minted] as const,
+                  ),
+                )
+              }
+              return Effect.succeed([
+                slot.sessionId === sessionId ? Option.some(slot.ensureBound) : Option.none(),
+                slot,
+              ] as const)
             }),
       boundIdentityIds: () => {
         const slot = Effect.runSync(SynchronizedRef.get(slotRef))
