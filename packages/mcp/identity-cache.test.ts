@@ -231,6 +231,52 @@ describe('createEphemeralIdentityCache (ephemeral mode)', () => {
       }),
     ))
 
+  test('a session superseded while it waits out an earlier mint never mints', () =>
+    runTest(
+      Effect.gen(function* () {
+        const spy = buildAdapterSpy()
+        const gate = yield* Deferred.make<void>()
+        const cache = yield* createEphemeralIdentityCache({
+          acquire: (name) =>
+            name === 'cc-aaaaaaaa'
+              ? Deferred.await(gate).pipe(Effect.zipRight(spy.acquire(name)))
+              : spy.acquire(name),
+          release: spy.release,
+        })
+        const bindAs = (hex8: string) =>
+          Effect.fork(Effect.exit(Effect.flatMap(cache.ensureBoundFor(sid(hex8)), (eb) => eb())))
+        const mintingA = yield* bindAs('aaaaaaaa')
+        yield* Effect.yieldNow()
+        const switchingToB = yield* bindAs('bbbbbbbb')
+        yield* Effect.yieldNow()
+        const switchingToC = yield* bindAs('cccccccc')
+        yield* Effect.yieldNow()
+        yield* Deferred.succeed(gate, undefined)
+        yield* Fiber.join(mintingA)
+        yield* Fiber.join(switchingToB)
+        yield* Fiber.join(switchingToC)
+        expect(spy.acquireCalls).toEqual(['cc-aaaaaaaa', 'cc-cccccccc'])
+        expect(spy.bound()).toBe('cc-cccccccc')
+      }),
+    ))
+
+  test('a switch releases the bound identity even when the slot it replaces never bound', () =>
+    runTest(
+      Effect.gen(function* () {
+        const spy = buildAdapterSpy()
+        const cache = yield* createEphemeralIdentityCache({
+          acquire: spy.acquire,
+          release: spy.release,
+        })
+        yield* Effect.flatMap(cache.ensureBoundFor(sid('aaaaaaaa')), (eb) => eb())
+        yield* cache.ensureBoundFor(sid('bbbbbbbb'))
+        yield* Effect.flatMap(cache.ensureBoundFor(sid('cccccccc')), (eb) => eb())
+        expect(spy.acquireCalls).toEqual(['cc-aaaaaaaa', 'cc-cccccccc'])
+        expect(spy.releaseCalls).toHaveLength(1)
+        expect(spy.bound()).toBe('cc-cccccccc')
+      }),
+    ))
+
   test('transition before prior is acquired skips release (nothing bound yet)', () =>
     runTest(
       Effect.gen(function* () {
@@ -681,6 +727,7 @@ describe('createEphemeralIdentityCache (ephemeral mode)', () => {
         yield* eb()
         expect(fires).toBe(2)
         expect(eb.current()?.identity.name).toBe(decodeDisplayNameSync('cc-commy-7e747ed1'))
+        expect(spy.releaseCalls).toEqual([])
       }),
     ))
 

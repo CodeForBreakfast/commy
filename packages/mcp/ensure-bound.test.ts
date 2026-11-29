@@ -6,7 +6,7 @@ import {
   decodeDisplayNameSync,
   decodeIdentityIdSync,
 } from '@commy/core/ports'
-import { Data, Deferred, Effect, Fiber, Option } from 'effect'
+import { Data, Deferred, Effect, Fiber } from 'effect'
 import { createEnsureBound } from './ensure-bound.ts'
 
 // Production deps fail with tagged port errors (UnknownIdentity / IdentityError);
@@ -188,74 +188,5 @@ test('current() resets to undefined after a failure so release-shutdown can skip
       const err = yield* Effect.flip(ensureBound())
       expect(err.message).toBe('nope')
       expect(ensureBound.current()).toBeUndefined()
-    }),
-  ))
-
-test('settled() waits for an acquire in flight and returns what it bound', () =>
-  run(
-    Effect.gen(function* () {
-      const started = yield* Deferred.make<void>()
-      const gate = yield* Deferred.make<AcquiredIdentity>()
-      const acquire = (_name: BotName): Effect.Effect<AcquiredIdentity> =>
-        Deferred.succeed(started, undefined).pipe(Effect.zipRight(Deferred.await(gate)))
-      const ensureBound = yield* createEnsureBound({ acquire, name: decodeBotNameSync('pending') })
-      yield* Effect.fork(ensureBound())
-      yield* Deferred.await(started)
-      const settling = yield* Effect.fork(ensureBound.settled())
-      yield* Deferred.succeed(gate, buildAcquired('pending'))
-      expect(yield* Fiber.join(settling)).toEqual(Option.some(buildAcquired('pending')))
-    }),
-  ))
-
-test('settled() returns none for an acquire in flight that fails', () =>
-  run(
-    Effect.gen(function* () {
-      const started = yield* Deferred.make<void>()
-      const gate = yield* Deferred.make<void>()
-      const acquire = (_name: BotName): Effect.Effect<AcquiredIdentity, AcquireFailure> =>
-        Deferred.succeed(started, undefined).pipe(
-          Effect.zipRight(Deferred.await(gate)),
-          Effect.zipRight(Effect.fail(new AcquireFailure({ message: 'nope' }))),
-        )
-      const ensureBound = yield* createEnsureBound({ acquire, name: decodeBotNameSync('rejected') })
-      yield* Effect.fork(ensureBound())
-      yield* Deferred.await(started)
-      const settling = yield* Effect.fork(ensureBound.settled())
-      yield* Deferred.succeed(gate, undefined)
-      expect(yield* Fiber.join(settling)).toEqual(Option.none())
-    }),
-  ))
-
-test('settled() returns none for an acquire in flight that dies', () =>
-  run(
-    Effect.gen(function* () {
-      const started = yield* Deferred.make<void>()
-      const gate = yield* Deferred.make<void>()
-      const acquire = (_name: BotName): Effect.Effect<AcquiredIdentity> =>
-        Deferred.succeed(started, undefined).pipe(
-          Effect.zipRight(Deferred.await(gate)),
-          Effect.zipRight(Effect.die(new Error('adapter refused'))),
-        )
-      const ensureBound = yield* createEnsureBound({ acquire, name: decodeBotNameSync('died') })
-      yield* Effect.fork(ensureBound())
-      yield* Deferred.await(started)
-      const settling = yield* Effect.fork(ensureBound.settled())
-      yield* Deferred.succeed(gate, undefined)
-      expect(yield* Fiber.join(settling)).toEqual(Option.none())
-    }),
-  ))
-
-test('settled() never starts an acquire', () =>
-  run(
-    Effect.gen(function* () {
-      const calls: string[] = []
-      const acquire = (name: BotName): Effect.Effect<AcquiredIdentity> =>
-        Effect.sync(() => {
-          calls.push(name)
-          return buildAcquired(name)
-        })
-      const ensureBound = yield* createEnsureBound({ acquire, name: decodeBotNameSync('idle') })
-      expect(yield* ensureBound.settled()).toEqual(Option.none())
-      expect(calls).toEqual([])
     }),
   ))

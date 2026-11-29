@@ -196,134 +196,139 @@ const unboundStub: EnsureBound<UnboundEphemeralSession> = Object.assign(
     ),
   {
     current: (): AcquiredIdentity | undefined => undefined,
-    settled: (): Effect.Effect<Option.Option<AcquiredIdentity>> => Effect.succeedNone,
   },
 )
 
 export const createEphemeralIdentityCache = (
   deps: EphemeralIdentityCacheDeps,
 ): Effect.Effect<IdentityCache> =>
-  Effect.map(SynchronizedRef.make<Slot | undefined>(undefined), (slotRef): IdentityCache => {
-    const deriveBotName = (sessionId: SessionId, project: ProjectSlug | undefined): BotName =>
-      composeBotName({
-        sessionId,
-        ...(project !== undefined ? { project } : {}),
-      })
-
-    // `onAcquire` is handed to `createEnsureBound` as its `afterAcquire` hook
-    // rather than wrapped around `acquire` here. It re-enters the bind seam —
-    // seeding subscriptions calls `inbox.subscribe`, which reaches for a bound
-    // credential — so it has to run after the binding is recorded, or it awaits
-    // the Deferred its own caller must complete. See `EnsureBoundDeps`.
-    const afterAcquireFor =
-      (project: ProjectSlug | undefined, sessionId: SessionId) =>
-      (acquired: AcquiredIdentity): Effect.Effect<void, UnknownIdentity | IdentityError> =>
-        deps.onAcquire !== undefined ? deps.onAcquire(acquired, project, sessionId) : Effect.void
-
-    // Capture the prior slot's release into the new slot's first acquire:
-    // the release-then-acquire only fires if the prior identity actually
-    // bound. A prior still mid-acquire is waited out first, because the adapter
-    // holds one identity at a time and would refuse the new acquire once the
-    // prior one lands.
-    const acquireForTransition =
-      (priorEnsure: EnsureBound<EnsureBoundError>) =>
-      (n: BotName): Effect.Effect<AcquiredIdentity, UnknownIdentity | IdentityError> =>
-        priorEnsure
-          .settled()
-          .pipe(
-            Effect.flatMap((prior) =>
-              Option.isSome(prior)
-                ? deps.release().pipe(Effect.zipRight(deps.acquire(n)))
-                : deps.acquire(n),
-            ),
-          )
-
-    // Called inside the slot's serialised region. Marking the prior slot
-    // superseded there, rather than at its next acquire, is what stops a caller
-    // that claimed it before the move from starting a bind after it.
-    const mintSlot = (
-      sessionId: SessionId,
-      project: ProjectSlug | undefined,
-      prior: Slot | undefined,
-    ): Effect.Effect<readonly [EnsureBound<EnsureBoundError>, Slot]> =>
-      Effect.gen(function* () {
-        const superseded = yield* Ref.make(false)
-        const adapterAcquire =
-          prior !== undefined ? acquireForTransition(prior.ensureBound) : deps.acquire
-        const ensureBound = yield* createEnsureBound<EnsureBoundError>({
-          acquire: (name) =>
-            Effect.if(Ref.get(superseded), {
-              onTrue: () => Effect.fail(seatMoved()),
-              onFalse: () => adapterAcquire(name),
-            }),
-          name: deriveBotName(sessionId, project),
-          afterAcquire: afterAcquireFor(project, sessionId),
+  Effect.map(
+    Effect.all([
+      SynchronizedRef.make<Slot | undefined>(undefined),
+      Effect.makeSemaphore(1),
+      Ref.make<Option.Option<BotName>>(Option.none()),
+    ]),
+    ([slotRef, adapterTurn, adapterHolds]): IdentityCache => {
+      const deriveBotName = (sessionId: SessionId, project: ProjectSlug | undefined): BotName =>
+        composeBotName({
+          sessionId,
+          ...(project !== undefined ? { project } : {}),
         })
-        if (prior !== undefined) yield* Ref.set(prior.superseded, true)
-        return [ensureBound, { sessionId, ensureBound, superseded }] as const
-      })
 
-    // Atomic read-release-clear: the effectful release runs inside the
-    // SynchronizedRef's serialised region, so it never clobbers a slot a
-    // concurrent `ensureBoundFor` acquired between the read and the release
-    // (the lost-update window the plain-`let` version raced through).
-    const releaseBoundSlot: Effect.Effect<void> = SynchronizedRef.updateEffect(slotRef, (slot) =>
-      Effect.as(
-        slot !== undefined && slot.ensureBound.current() !== undefined
-          ? deps.release()
-          : Effect.void,
-        undefined,
-      ),
-    )
+      // `onAcquire` is handed to `createEnsureBound` as its `afterAcquire` hook
+      // rather than wrapped around `acquire` here. It re-enters the bind seam —
+      // seeding subscriptions calls `inbox.subscribe`, which reaches for a bound
+      // credential — so it has to run after the binding is recorded, or it awaits
+      // the Deferred its own caller must complete. See `EnsureBoundDeps`.
+      const afterAcquireFor =
+        (project: ProjectSlug | undefined, sessionId: SessionId) =>
+        (acquired: AcquiredIdentity): Effect.Effect<void, UnknownIdentity | IdentityError> =>
+          deps.onAcquire !== undefined ? deps.onAcquire(acquired, project, sessionId) : Effect.void
 
-    return {
-      // The slot swap is serialised through `SynchronizedRef.modifyEffect`,
-      // which also allocates the new entry's `EnsureBound` inside the atomic
-      // region.
-      ensureBoundFor: (sessionId, project): Effect.Effect<EnsureBound<EnsureBoundError>> =>
-        sessionId === undefined
-          ? // Refuse to surface the slot when no sid was supplied.
-            // A missing sid means the PreToolUse hook either didn't fire or
-            // didn't see one in CC's event — and post-`/clear` returning it
-            // would leak the prior conversation's seat into the new one via
-            // `current_identity`/`post`/`react`/`unreact`. The slot itself is
-            // preserved: a follow-up call with the original sid still reaches
-            // the same binding.
-            Effect.succeed(unboundStub)
-          : SynchronizedRef.modifyEffect(slotRef, (slot) => {
-              if (slot !== undefined && slot.sessionId === sessionId) {
-                return Effect.succeed([slot.ensureBound, slot] as const)
-              }
-              // Fresh sid or a transition off the prior slot. The prior
-              // slot's release is captured into the new entry's first
-              // acquire (see `acquireForTransition`).
-              return mintSlot(sessionId, project, slot)
-            }),
-      ensureBoundIfUnclaimed: (
-        sessionId,
-        project,
-      ): Effect.Effect<Option.Option<EnsureBound<EnsureBoundError>>> =>
-        sessionId === undefined
-          ? Effect.succeedSome(unboundStub)
-          : SynchronizedRef.modifyEffect(slotRef, (slot) => {
-              if (slot === undefined) {
-                return mintSlot(sessionId, project, undefined).pipe(
-                  Effect.map(
-                    ([ensureBound, minted]) => [Option.some(ensureBound), minted] as const,
-                  ),
-                )
-              }
-              return Effect.succeed([
-                slot.sessionId === sessionId ? Option.some(slot.ensureBound) : Option.none(),
-                slot,
-              ] as const)
-            }),
-      boundIdentityIds: () => {
-        const slot = Effect.runSync(SynchronizedRef.get(slotRef))
-        if (slot === undefined) return new Set()
-        const current = slot.ensureBound.current()
-        return current === undefined ? new Set() : new Set([current.identity.id])
-      },
-      releaseAllBound: () => releaseBoundSlot,
-    }
-  })
+      // The adapter holds one identity at a time, so every bind takes its turn
+      // and releases any other identity the adapter holds first. Deciding the release from
+      // the adapter rather than from the slot being replaced covers a replaced
+      // slot that never bound, or one still minting. The superseded check runs
+      // inside the turn, so a slot replaced while it waited never mints.
+      const bindAdapter = (
+        superseded: Ref.Ref<boolean>,
+        name: BotName,
+      ): Effect.Effect<AcquiredIdentity, EnsureBoundError> =>
+        adapterTurn.withPermits(1)(
+          Effect.if(Ref.get(superseded), {
+            onTrue: () => Effect.fail(seatMoved()),
+            onFalse: () =>
+              Effect.whenEffect(
+                deps.release(),
+                Ref.get(adapterHolds).pipe(Effect.map(Option.exists((held) => held !== name))),
+              ).pipe(
+                Effect.zipRight(deps.acquire(name)),
+                Effect.tap(() => Ref.set(adapterHolds, Option.some(name))),
+              ),
+          }),
+        )
+
+      // Called inside the slot's serialised region. Marking the prior slot
+      // superseded there, rather than at its next acquire, is what stops a caller
+      // that claimed it before the move from starting a bind after it.
+      const mintSlot = (
+        sessionId: SessionId,
+        project: ProjectSlug | undefined,
+        prior: Slot | undefined,
+      ): Effect.Effect<readonly [EnsureBound<EnsureBoundError>, Slot]> =>
+        Effect.gen(function* () {
+          const superseded = yield* Ref.make(false)
+          const ensureBound = yield* createEnsureBound<EnsureBoundError>({
+            acquire: (name) => bindAdapter(superseded, name),
+            name: deriveBotName(sessionId, project),
+            afterAcquire: afterAcquireFor(project, sessionId),
+          })
+          if (prior !== undefined) yield* Ref.set(prior.superseded, true)
+          return [ensureBound, { sessionId, ensureBound, superseded }] as const
+        })
+
+      // Atomic read-release-clear: the effectful release runs inside the
+      // SynchronizedRef's serialised region, so it never clobbers a slot a
+      // concurrent `ensureBoundFor` acquired between the read and the release
+      // (the lost-update window the plain-`let` version raced through).
+      const releaseBoundSlot: Effect.Effect<void> = SynchronizedRef.updateEffect(slotRef, (slot) =>
+        Effect.as(
+          slot !== undefined && slot.ensureBound.current() !== undefined
+            ? deps.release().pipe(Effect.zipRight(Ref.set(adapterHolds, Option.none())))
+            : Effect.void,
+          undefined,
+        ),
+      )
+
+      return {
+        // The slot swap is serialised through `SynchronizedRef.modifyEffect`,
+        // which also allocates the new entry's `EnsureBound` inside the atomic
+        // region.
+        ensureBoundFor: (sessionId, project): Effect.Effect<EnsureBound<EnsureBoundError>> =>
+          sessionId === undefined
+            ? // Refuse to surface the slot when no sid was supplied.
+              // A missing sid means the PreToolUse hook either didn't fire or
+              // didn't see one in CC's event — and post-`/clear` returning it
+              // would leak the prior conversation's seat into the new one via
+              // `current_identity`/`post`/`react`/`unreact`. The slot itself is
+              // preserved: a follow-up call with the original sid still reaches
+              // the same binding.
+              Effect.succeed(unboundStub)
+            : SynchronizedRef.modifyEffect(slotRef, (slot) => {
+                if (slot !== undefined && slot.sessionId === sessionId) {
+                  return Effect.succeed([slot.ensureBound, slot] as const)
+                }
+                // Fresh sid or a transition off the prior slot. The prior
+                // slot's release is captured into the new entry's first
+                // acquire (see `acquireForTransition`).
+                return mintSlot(sessionId, project, slot)
+              }),
+        ensureBoundIfUnclaimed: (
+          sessionId,
+          project,
+        ): Effect.Effect<Option.Option<EnsureBound<EnsureBoundError>>> =>
+          sessionId === undefined
+            ? Effect.succeedSome(unboundStub)
+            : SynchronizedRef.modifyEffect(slotRef, (slot) => {
+                if (slot === undefined) {
+                  return mintSlot(sessionId, project, undefined).pipe(
+                    Effect.map(
+                      ([ensureBound, minted]) => [Option.some(ensureBound), minted] as const,
+                    ),
+                  )
+                }
+                return Effect.succeed([
+                  slot.sessionId === sessionId ? Option.some(slot.ensureBound) : Option.none(),
+                  slot,
+                ] as const)
+              }),
+        boundIdentityIds: () => {
+          const slot = Effect.runSync(SynchronizedRef.get(slotRef))
+          if (slot === undefined) return new Set()
+          const current = slot.ensureBound.current()
+          return current === undefined ? new Set() : new Set([current.identity.id])
+        },
+        releaseAllBound: () => releaseBoundSlot,
+      }
+    },
+  )
