@@ -18,18 +18,25 @@
  *   (`/register`) — a reused adapter re-polls a stale queue that silently
  *   stops delivering. The bot account is suite-scoped; only the adapter is
  *   per-test.
- * - **A fixed pool of channels, emptied before each use.** Zulip's API cannot
- *   delete a channel, and an archived one still loads in every web client, so
- *   a run must create none. `seedChannel(name)` maps each logical name the
- *   contract uses (`lobby`, `alpha`, …) to one permanent stream,
- *   `cc-ct-<name>`, created by the first run ever and reused by every run
- *   after. The contract's channel-wide reads assert exact contents, so the
- *   first seed of a name in a test empties that stream: it clears the
- *   description and moves every topic out to `cc-ct-spent`. The minter created
- *   both streams, so the realm makes it their administrator, which lets it
- *   move topics out. Emptying before use rather than after covers a run that
- *   failed or was killed. The fake sidesteps all this by building a fresh
- *   realm per `beforeEach`.
+ * - **A fixed pool of channels, emptied before and after each use.** Zulip's
+ *   API cannot delete a channel, and an archived one still loads in every web
+ *   client, so a run creates a channel only when it has to. `seedChannel(name)`
+ *   maps each logical name the contract uses (`lobby`, `alpha`, …) to one
+ *   stream, `cc-ct-<name>`, reused by every run. The contract's channel-wide
+ *   reads assert exact contents, so the first seed of a name in a test empties
+ *   that stream: it clears the description and moves every topic out to
+ *   `cc-ct-spent`. The test's dispose moves its topics out again, while they
+ *   are still new enough to move. The minter created both streams, so the
+ *   realm makes it their administrator, which lets it move topics out.
+ * - **A pool channel too old to empty is replaced.** The minter is not a
+ *   moderator, so the realm refuses to move a message out of its channel once
+ *   the message is older than the realm's move limit. A run killed before its
+ *   dispose, followed by a gap longer than that limit, leaves such a message
+ *   behind. Before emptying a stream, the seed checks each topic's newest
+ *   message against the limit. If one is too old, it renames the stream to
+ *   `cc-ct-wedged-<name>-<id>`, archives it, and creates a fresh
+ *   `cc-ct-<name>`. That is the only time a run creates or archives a channel.
+ *   The fake sidesteps all this by building a fresh realm per `beforeEach`.
  * - **Shared peer agents.** `seedAgent(name)` find-or-creates a persistent
  *   peer bot (`cc-contract-peer-<name>`) once and reuses it — peers carry no
  *   per-test state, so suite-level reuse costs no per-test mint.
@@ -59,10 +66,11 @@ import {
   runAttachmentStoreContract,
 } from '@commy/testing/contract'
 import { FetchHttpClient, HttpClient } from '@effect/platform'
-import { Duration, Effect, Option, Redacted, Schema } from 'effect'
+import { Clock, Duration, Effect, Option, Redacted, Schema } from 'effect'
 import type { ZulipAdapter } from './adapter.ts'
 import { zulipAdapter } from './adapter.ts'
 import { ApiKey, BotEmail, makeZulipHttp, RealmUrl, type ZulipHttp } from './http.ts'
+import { isPastMoveLimit } from './live-pool.ts'
 import { permalinkBase, withChannelPermalink } from './permalink.ts'
 
 interface LiveEnv {
@@ -116,6 +124,14 @@ const streamSchema = Schema.Struct({
 const topicsSchema = Schema.Struct({
   result: Schema.Literal('success'),
   topics: Schema.Array(Schema.Struct({ max_id: Schema.Int })),
+})
+const messageSentSchema = Schema.Struct({
+  result: Schema.Literal('success'),
+  message: Schema.Struct({ timestamp: Schema.Int }),
+})
+const moveLimitSchema = Schema.Struct({
+  result: Schema.Literal('success'),
+  realm_move_messages_between_streams_limit_seconds: Schema.NullOr(Schema.Int),
 })
 const usersListSchema = Schema.Struct({
   result: Schema.Literal('success'),
@@ -208,26 +224,55 @@ if (env === undefined) {
       return stream_id
     })
 
-  // A minter that is not a moderator may move a message only within the
-  // realm's move time limit, so a stream left unemptied for longer than that
-  // fails here until a realm administrator empties it.
-  const readyStream = (minter: ZulipHttp, streamId: number, selfId: number) =>
+  // The realm's setting is read once per run, through a one-off events queue.
+  const moveLimit = Effect.runSync(
+    Effect.cached(
+      buildMinterHttp().pipe(
+        Effect.flatMap((minter) =>
+          minter.post('/register', moveLimitSchema, {
+            fetch_event_types: JSON.stringify(['realm']),
+          }),
+        ),
+        Effect.map((r) => Option.fromNullable(r.realm_move_messages_between_streams_limit_seconds)),
+      ),
+    ),
+  )
+
+  const isTooOldToEmpty = (minter: ZulipHttp, streamId: number) =>
+    Effect.gen(function* () {
+      const limit = yield* moveLimit
+      const nowSeconds = Math.floor((yield* Clock.currentTimeMillis) / 1000)
+      const { topics } = yield* minter.get(`/users/me/${streamId}/topics`, topicsSchema)
+      const tooOld = yield* Effect.findFirst(topics, (topic) =>
+        minter
+          .get(`/messages/${topic.max_id}`, messageSentSchema)
+          .pipe(Effect.map(({ message }) => isPastMoveLimit(limit, nowSeconds, message.timestamp))),
+      )
+      return Option.isSome(tooOld)
+    })
+
+  // An archived stream keeps its name, so it is renamed first to free the name.
+  const retireStream = (minter: ZulipHttp, name: string, streamId: number) =>
+    Effect.gen(function* () {
+      yield* minter.patch(`/streams/${streamId}`, successSchema, {
+        new_name: `${POOL_PREFIX}-wedged-${name}-${streamId}`,
+      })
+      yield* minter.delete(`/streams/${streamId}`, successSchema)
+      poolIds.delete(`${POOL_PREFIX}-${name}`)
+    })
+
+  const usableStream = (minter: ZulipHttp, name: string) =>
+    Effect.gen(function* () {
+      const realName = `${POOL_PREFIX}-${name}`
+      const streamId = yield* poolStream(minter, realName)
+      if (!(yield* isTooOldToEmpty(minter, streamId))) return streamId
+      yield* retireStream(minter, name, streamId)
+      return yield* poolStream(minter, realName)
+    })
+
+  const emptyStream = (minter: ZulipHttp, streamId: number) =>
     Effect.gen(function* () {
       const spentId = yield* poolStream(minter, SPENT_CHANNEL)
-      const { stream } = yield* minter.get(`/streams/${streamId}`, streamSchema)
-      // The contract has self set a seeded stream's description, which only the
-      // stream's administrators may do.
-      const admins = stream.can_administer_channel_group
-      if (!admins.direct_members.includes(selfId))
-        yield* minter.patch(`/streams/${streamId}`, successSchema, {
-          can_administer_channel_group: JSON.stringify({
-            new: { ...admins, direct_members: [...admins.direct_members, selfId] },
-          }),
-        })
-      // Clearing a description posts a notice into the stream, so this goes
-      // before the topics are moved out.
-      if (stream.description !== '')
-        yield* minter.patch(`/streams/${streamId}`, successSchema, { description: '' })
       const { topics } = yield* minter.get(`/users/me/${streamId}/topics`, topicsSchema)
       yield* Effect.forEach(
         topics,
@@ -242,13 +287,32 @@ if (env === undefined) {
       )
     })
 
+  const readyStream = (minter: ZulipHttp, streamId: number, selfId: number) =>
+    Effect.gen(function* () {
+      const { stream } = yield* minter.get(`/streams/${streamId}`, streamSchema)
+      // The contract has self set a seeded stream's description, which only the
+      // stream's administrators may do.
+      const admins = stream.can_administer_channel_group
+      if (!admins.direct_members.includes(selfId))
+        yield* minter.patch(`/streams/${streamId}`, successSchema, {
+          can_administer_channel_group: JSON.stringify({
+            new: { ...admins, direct_members: [...admins.direct_members, selfId] },
+          }),
+        })
+      // Clearing a description posts a notice into the stream, so this goes
+      // before the topics are moved out.
+      if (stream.description !== '')
+        yield* minter.patch(`/streams/${streamId}`, successSchema, { description: '' })
+      yield* emptyStream(minter, streamId)
+    })
+
   const seedPoolChannel = (
     minter: ZulipHttp,
     name: string,
     selfId: number,
   ): Effect.Effect<ChannelRef> => {
     const realName = `${POOL_PREFIX}-${name}`
-    return poolStream(minter, realName).pipe(
+    return usableStream(minter, name).pipe(
       Effect.tap((streamId) => readyStream(minter, streamId, selfId)),
       Effect.map((streamId) =>
         withChannelPermalink(permalinkBase({ realmUrl: Effect.runSync(RealmUrl(liveEnv.site)) }), {
@@ -337,7 +401,11 @@ if (env === undefined) {
       // MAX_TOPIC_NAME_LENGTH — the realm's own cap.
       threadNameLimit: 60,
       dispose: () =>
-        Effect.sleep(MINTER_PACE).pipe(
+        Effect.forEach(seeded.values(), (channel) => emptyStream(minter, Number(channel.id)), {
+          discard: true,
+        }).pipe(
+          Effect.orDie,
+          Effect.zipRight(Effect.sleep(MINTER_PACE)),
           Effect.zipRight(adapter.identity.release({ persistent: true })),
         ),
     }
