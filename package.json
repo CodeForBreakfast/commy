@@ -40,7 +40,7 @@
   },
   "devDependencies": {
     "@commy/testing": "workspace:*",
-    "@biomejs/biome": "2.6.8",
+    "@biomejs/biome": "2.6.9",
     "@effect/tsgo": "0.73.4",
     "bun-types": "1.4.5",
     "turbo": "2.11.13",
