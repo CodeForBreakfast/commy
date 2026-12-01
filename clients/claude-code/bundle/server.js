@@ -3037,18 +3037,47 @@ var require_data = __commonJS(function(exports, module) {
   };
 });
 
-// node_modules/.bun/fast-uri@4.2.3/node_modules/fast-uri/lib/utils.js
+// node_modules/.bun/fast-uri@4.2.4/node_modules/fast-uri/lib/utils.js
 var require_utils = __commonJS(function(exports, module) {
   var isUUID = RegExp.prototype.test.bind(/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/iu);
   var isIPv4 = RegExp.prototype.test.bind(/^(?:(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]\d|\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]\d|\d)$/u);
   var isPort = RegExp.prototype.test.bind(/^\d*$/u);
-  var isHexPair = RegExp.prototype.test.bind(/^[\da-f]{2}$/iu);
   var isUnreserved = RegExp.prototype.test.bind(/^[\da-z\-._~]$/iu);
   var isPathCharacter = RegExp.prototype.test.bind(/^[A-Za-z0-9\-._~!$&'()*+,;=:@/]$/u);
   var isQueryFragmentCharacter = RegExp.prototype.test.bind(/^[A-Za-z0-9\-._~!$&'()*+,;=:@/?]$/u);
   var isUserinfoCharacter = RegExp.prototype.test.bind(/^[A-Za-z0-9\-._~!$&'()*+,;=:]$/u);
   var isRegNameCharacter = RegExp.prototype.test.bind(/^[A-Za-z0-9\-._~!$&'()*+,;=]$/u);
   var isLiteralRegName = RegExp.prototype.test.bind(/^[A-Za-z0-9\-._~!$&'()*+,;=]*$/u);
+  var isZoneCharacter = RegExp.prototype.test.bind(/^[A-Za-z\d\-._~]$/);
+  var isLiteralPath = RegExp.prototype.test.bind(/^[A-Za-z0-9\-._~!$&'()*+,;=:@/]*$/u);
+  var isLiteralQueryFragment = RegExp.prototype.test.bind(/^[A-Za-z0-9\-._~!$&'()*+,;=:@/?]*$/u);
+  var isLiteralUserinfo = RegExp.prototype.test.bind(/^[A-Za-z0-9\-._~!$&'()*+,;=:]*$/u);
+  var HEX_DIGIT_TABLE = new Uint8Array(128);
+  var HEX_DIGIT_VALUE = new Uint8Array(128);
+  var HEX_UPPER_CHARS = new Array(128);
+  var UNRESERVED_TABLE = new Uint8Array(128);
+  var ZONE_TABLE = new Uint8Array(128);
+  var PATH_TABLE = new Uint8Array(128);
+  var QUERY_FRAGMENT_TABLE = new Uint8Array(128);
+  var USERINFO_TABLE = new Uint8Array(128);
+  var REG_NAME_TABLE = new Uint8Array(128);
+  {
+    const HEX = /^[0-9A-Fa-f]$/;
+    for (let i = 0;i < 128; i++) {
+      const ch = String.fromCharCode(i);
+      if (HEX.test(ch)) {
+        HEX_DIGIT_TABLE[i] = 1;
+        HEX_DIGIT_VALUE[i] = parseInt(ch, 16);
+        HEX_UPPER_CHARS[i] = ch.toUpperCase();
+      }
+      UNRESERVED_TABLE[i] = isUnreserved(ch) ? 1 : 0;
+      ZONE_TABLE[i] = isZoneCharacter(ch) ? 1 : 0;
+      PATH_TABLE[i] = isPathCharacter(ch) ? 1 : 0;
+      QUERY_FRAGMENT_TABLE[i] = isQueryFragmentCharacter(ch) ? 1 : 0;
+      USERINFO_TABLE[i] = isUserinfoCharacter(ch) ? 1 : 0;
+      REG_NAME_TABLE[i] = isRegNameCharacter(ch) ? 1 : 0;
+    }
+  }
   function stringArrayToHexStripped(input) {
     let acc = "";
     let code = 0;
@@ -3075,22 +3104,33 @@ var require_utils = __commonJS(function(exports, module) {
   }
   var isHextet = RegExp.prototype.test.bind(/^[\dA-Fa-f]{1,4}$/);
   var isIPvFuture = RegExp.prototype.test.bind(/^[vV][\dA-Fa-f]+\.[A-Za-z\d\-._~!$&'()*+,;=:]+$/);
-  var isZoneCharacter = RegExp.prototype.test.bind(/^[A-Za-z\d\-._~]$/);
   var nonSimpleDomain = RegExp.prototype.test.bind(/[^!"$&'()*+,\-.;=_`a-z{}~]/u);
   var nonSimpleDomainChars = RegExp.prototype.test.bind(/[^\d!"$&'()*+,\-.;=_`a-z{}~]/u);
-  var numericLastLabel = RegExp.prototype.test.bind(/(?:^|\.)\d+$/u);
+  var numericLastLabel = RegExp.prototype.test.bind(/(?:^|\.)(?:\d+|0x[\da-f]*)\.?$/iu);
+  var isAscii = RegExp.prototype.test.bind(/^[\u0020-\u007E]*$/u);
   function nonSimpleMailtoDomain(domain) {
     return nonSimpleDomainChars(domain) || numericLastLabel(domain);
+  }
+  function fastLowerAsciiHost(host) {
+    if (host.length === 0 || numericLastLabel(host) || !isAscii(host))
+      return;
+    const hostLower = host.toLowerCase();
+    return nonSimpleDomainChars(hostLower) ? undefined : hostLower;
   }
   function isZoneIdentifier(zone) {
     if (zone.length === 0)
       return false;
     for (let i = 0;i < zone.length; i++) {
-      if (isZoneCharacter(zone[i]))
+      const code = zone.charCodeAt(i);
+      if (code < 128 && ZONE_TABLE[code] === 1)
         continue;
-      if (zone[i] === "%" && i + 2 < zone.length && isHexPair(zone.slice(i + 1, i + 3))) {
-        i += 2;
-        continue;
+      if (code === 37 && i + 2 < zone.length) {
+        const h1 = zone.charCodeAt(i + 1);
+        const h2 = zone.charCodeAt(i + 2);
+        if (h1 < 128 && h2 < 128 && HEX_DIGIT_TABLE[h1] === 1 && HEX_DIGIT_TABLE[h2] === 1) {
+          i += 2;
+          continue;
+        }
       }
       return false;
     }
@@ -3204,6 +3244,9 @@ var require_utils = __commonJS(function(exports, module) {
     return ind;
   }
   function removeDotSegments(path) {
+    if (path.indexOf(".") === -1) {
+      return path;
+    }
     let input = path;
     const output = [];
     let nextSlash = -1;
@@ -3315,7 +3358,7 @@ var require_utils = __commonJS(function(exports, module) {
     if (!isIP) {
       if (isLiteralRegName(host))
         return host;
-      return encodeComponent(host, isRegNameCharacter, allowNonAscii);
+      return encodeComponent(host, REG_NAME_TABLE, allowNonAscii);
     }
     IP_HOST_DELIM_RE.lastIndex = 0;
     return host.replace(IP_HOST_DELIM_RE, (ch) => IP_HOST_DELIMS[ch]);
@@ -3326,16 +3369,20 @@ var require_utils = __commonJS(function(exports, module) {
     }
     let output = "";
     for (let i = 0;i < input.length; i++) {
-      if (input[i] === "%" && i + 2 < input.length) {
-        const hex = input.slice(i + 1, i + 3);
-        if (isHexPair(hex)) {
-          const normalizedHex = hex.toUpperCase();
-          const decoded = String.fromCharCode(parseInt(normalizedHex, 16));
-          if (decodeUnreserved && isUnreserved(decoded)) {
-            output += decoded;
-          } else {
-            output += "%" + normalizedHex;
+      const code = input.charCodeAt(i);
+      if (code === 37 && i + 2 < input.length) {
+        const h1 = input.charCodeAt(i + 1);
+        const h2 = input.charCodeAt(i + 2);
+        if (h1 < 128 && h2 < 128 && HEX_DIGIT_TABLE[h1] === 1 && HEX_DIGIT_TABLE[h2] === 1) {
+          if (decodeUnreserved) {
+            const value = HEX_DIGIT_VALUE[h1] * 16 + HEX_DIGIT_VALUE[h2];
+            if (value < 128 && UNRESERVED_TABLE[value] === 1) {
+              output += String.fromCharCode(value);
+              i += 2;
+              continue;
+            }
           }
+          output += "%" + HEX_UPPER_CHARS[h1] + HEX_UPPER_CHARS[h2];
           i += 2;
           continue;
         }
@@ -3364,185 +3411,197 @@ var require_utils = __commonJS(function(exports, module) {
     return BYTE_HEX[240 | cp >> 18] + BYTE_HEX[128 | cp >> 12 & 63] + BYTE_HEX[128 | cp >> 6 & 63] + BYTE_HEX[128 | cp & 63];
   }
   function normalizePathEncoding(input) {
+    if (isLiteralPath(input)) {
+      return input;
+    }
     let output = "";
     for (let i = 0;i < input.length; i++) {
-      const ch = input[i];
-      if (ch === "%" && i + 2 < input.length) {
-        const hex = input.slice(i + 1, i + 3);
-        if (isHexPair(hex)) {
-          const normalizedHex = hex.toUpperCase();
-          const decoded = String.fromCharCode(parseInt(normalizedHex, 16));
-          if (decoded !== "." && isUnreserved(decoded)) {
-            output += decoded;
+      const code = input.charCodeAt(i);
+      if (code === 37 && i + 2 < input.length) {
+        const h1 = input.charCodeAt(i + 1);
+        const h2 = input.charCodeAt(i + 2);
+        if (h1 < 128 && h2 < 128 && HEX_DIGIT_TABLE[h1] === 1 && HEX_DIGIT_TABLE[h2] === 1) {
+          const value = HEX_DIGIT_VALUE[h1] * 16 + HEX_DIGIT_VALUE[h2];
+          if (value !== 46 && value < 128 && UNRESERVED_TABLE[value] === 1) {
+            output += String.fromCharCode(value);
           } else {
-            output += "%" + normalizedHex;
+            output += "%" + HEX_UPPER_CHARS[h1] + HEX_UPPER_CHARS[h2];
           }
           i += 2;
           continue;
         }
       }
-      if (isPathCharacter(ch)) {
-        output += ch;
-      } else {
-        const code = input.charCodeAt(i);
-        if (code < 128) {
-          output += isEscapeSafe(code) ? ch : BYTE_HEX[code];
-        } else if (code < 55296 || code > 57343) {
-          output += percentEncodeNonAscii(code);
-        } else if (code <= 56319 && i + 1 < input.length) {
-          const low = input.charCodeAt(i + 1);
-          if (low >= 56320 && low <= 57343) {
-            output += percentEncodeNonAscii(65536 + (code - 55296 << 10) + (low - 56320));
-            i++;
-          } else {
-            output += percentEncodeNonAscii(65533);
-          }
+      if (code < 128) {
+        if (PATH_TABLE[code] === 1) {
+          output += input[i];
+        } else {
+          output += isEscapeSafe(code) ? input[i] : BYTE_HEX[code];
+        }
+      } else if (code < 55296 || code > 57343) {
+        output += percentEncodeNonAscii(code);
+      } else if (code <= 56319 && i + 1 < input.length) {
+        const low = input.charCodeAt(i + 1);
+        if (low >= 56320 && low <= 57343) {
+          output += percentEncodeNonAscii(65536 + (code - 55296 << 10) + (low - 56320));
+          i++;
         } else {
           output += percentEncodeNonAscii(65533);
         }
+      } else {
+        output += percentEncodeNonAscii(65533);
       }
     }
     return output;
   }
   function serializePathEncoding(input, pathNoScheme = false) {
+    if (!pathNoScheme && isLiteralPath(input)) {
+      return input;
+    }
     let output = "";
     let firstSegment = pathNoScheme && input[0] !== "/";
     for (let i = 0;i < input.length; i++) {
-      const ch = input[i];
-      if (ch === "%" && i + 2 < input.length) {
-        const hex = input.slice(i + 1, i + 3);
-        if (isHexPair(hex)) {
-          output += "%" + hex.toUpperCase();
+      const code = input.charCodeAt(i);
+      if (code === 37 && i + 2 < input.length) {
+        const h1 = input.charCodeAt(i + 1);
+        const h2 = input.charCodeAt(i + 2);
+        if (h1 < 128 && h2 < 128 && HEX_DIGIT_TABLE[h1] === 1 && HEX_DIGIT_TABLE[h2] === 1) {
+          output += "%" + HEX_UPPER_CHARS[h1] + HEX_UPPER_CHARS[h2];
           i += 2;
           continue;
         }
       }
-      if (ch === "/") {
+      if (code === 47)
         firstSegment = false;
-      }
-      if (isPathCharacter(ch) && (ch !== ":" || !firstSegment)) {
-        output += ch;
-      } else {
-        const code = input.charCodeAt(i);
-        if (code < 128) {
+      if (code < 128) {
+        if (PATH_TABLE[code] === 1 && (code !== 58 || !firstSegment)) {
+          output += input[i];
+        } else {
           output += BYTE_HEX[code];
-        } else if (code < 55296 || code > 57343) {
-          output += percentEncodeNonAscii(code);
-        } else if (code <= 56319 && i + 1 < input.length) {
-          const low = input.charCodeAt(i + 1);
-          if (low >= 56320 && low <= 57343) {
-            output += percentEncodeNonAscii(65536 + (code - 55296 << 10) + (low - 56320));
-            i++;
-          } else {
-            output += percentEncodeNonAscii(65533);
-          }
+        }
+      } else if (code < 55296 || code > 57343) {
+        output += percentEncodeNonAscii(code);
+      } else if (code <= 56319 && i + 1 < input.length) {
+        const low = input.charCodeAt(i + 1);
+        if (low >= 56320 && low <= 57343) {
+          output += percentEncodeNonAscii(65536 + (code - 55296 << 10) + (low - 56320));
+          i++;
         } else {
           output += percentEncodeNonAscii(65533);
         }
+      } else {
+        output += percentEncodeNonAscii(65533);
       }
     }
     return output;
   }
   function normalizeQueryFragmentEncoding(input) {
+    if (isLiteralQueryFragment(input)) {
+      return input;
+    }
     let output = "";
     for (let i = 0;i < input.length; i++) {
-      const ch = input[i];
-      if (ch === "%" && i + 2 < input.length) {
-        const hex = input.slice(i + 1, i + 3);
-        if (isHexPair(hex)) {
-          const normalizedHex = hex.toUpperCase();
-          const decoded = String.fromCharCode(parseInt(normalizedHex, 16));
-          if (isUnreserved(decoded)) {
-            output += decoded;
+      const code = input.charCodeAt(i);
+      if (code === 37 && i + 2 < input.length) {
+        const h1 = input.charCodeAt(i + 1);
+        const h2 = input.charCodeAt(i + 2);
+        if (h1 < 128 && h2 < 128 && HEX_DIGIT_TABLE[h1] === 1 && HEX_DIGIT_TABLE[h2] === 1) {
+          const value = HEX_DIGIT_VALUE[h1] * 16 + HEX_DIGIT_VALUE[h2];
+          if (value < 128 && UNRESERVED_TABLE[value] === 1) {
+            output += String.fromCharCode(value);
           } else {
-            output += "%" + normalizedHex;
+            output += "%" + HEX_UPPER_CHARS[h1] + HEX_UPPER_CHARS[h2];
           }
           i += 2;
           continue;
         }
       }
-      if (isQueryFragmentCharacter(ch)) {
-        output += ch;
-      } else {
-        const code = input.charCodeAt(i);
-        if (code < 128) {
-          output += isEscapeSafe(code) ? ch : BYTE_HEX[code];
-        } else if (code < 55296 || code > 57343) {
-          output += percentEncodeNonAscii(code);
-        } else if (code <= 56319 && i + 1 < input.length) {
-          const low = input.charCodeAt(i + 1);
-          if (low >= 56320 && low <= 57343) {
-            output += percentEncodeNonAscii(65536 + (code - 55296 << 10) + (low - 56320));
-            i++;
-          } else {
-            output += percentEncodeNonAscii(65533);
-          }
+      if (code < 128) {
+        if (QUERY_FRAGMENT_TABLE[code] === 1) {
+          output += input[i];
+        } else {
+          output += isEscapeSafe(code) ? input[i] : BYTE_HEX[code];
+        }
+      } else if (code < 55296 || code > 57343) {
+        output += percentEncodeNonAscii(code);
+      } else if (code <= 56319 && i + 1 < input.length) {
+        const low = input.charCodeAt(i + 1);
+        if (low >= 56320 && low <= 57343) {
+          output += percentEncodeNonAscii(65536 + (code - 55296 << 10) + (low - 56320));
+          i++;
         } else {
           output += percentEncodeNonAscii(65533);
         }
+      } else {
+        output += percentEncodeNonAscii(65533);
       }
     }
     return output;
   }
-  function encodeComponent(input, isAllowed, allowNonAscii = false) {
+  function encodeComponent(input, table, allowNonAscii = false) {
     let output = "";
     for (let i = 0;i < input.length; i++) {
-      const ch = input[i];
-      if (ch === "%" && i + 2 < input.length) {
-        const hex = input.slice(i + 1, i + 3);
-        if (isHexPair(hex)) {
-          output += "%" + hex.toUpperCase();
+      const code = input.charCodeAt(i);
+      if (code === 37 && i + 2 < input.length) {
+        const h1 = input.charCodeAt(i + 1);
+        const h2 = input.charCodeAt(i + 2);
+        if (h1 < 128 && h2 < 128 && HEX_DIGIT_TABLE[h1] === 1 && HEX_DIGIT_TABLE[h2] === 1) {
+          output += "%" + HEX_UPPER_CHARS[h1] + HEX_UPPER_CHARS[h2];
           i += 2;
           continue;
         }
       }
-      if (isAllowed(ch)) {
-        output += ch;
-      } else {
-        const code = input.charCodeAt(i);
-        if (code < 128) {
+      if (code < 128) {
+        if (table[code] === 1) {
+          output += input[i];
+        } else {
           output += BYTE_HEX[code];
-        } else if (code < 55296 || code > 57343) {
-          output += allowNonAscii ? ch : percentEncodeNonAscii(code);
-        } else if (code <= 56319 && i + 1 < input.length) {
-          const low = input.charCodeAt(i + 1);
-          if (low >= 56320 && low <= 57343) {
-            output += allowNonAscii ? ch + input[i + 1] : percentEncodeNonAscii(65536 + (code - 55296 << 10) + (low - 56320));
-            i++;
-          } else {
-            output += allowNonAscii ? "�" : percentEncodeNonAscii(65533);
-          }
+        }
+      } else if (code < 55296 || code > 57343) {
+        output += allowNonAscii ? input[i] : percentEncodeNonAscii(code);
+      } else if (code <= 56319 && i + 1 < input.length) {
+        const low = input.charCodeAt(i + 1);
+        if (low >= 56320 && low <= 57343) {
+          output += allowNonAscii ? input[i] + input[i + 1] : percentEncodeNonAscii(65536 + (code - 55296 << 10) + (low - 56320));
+          i++;
         } else {
           output += allowNonAscii ? "�" : percentEncodeNonAscii(65533);
         }
+      } else {
+        output += allowNonAscii ? "�" : percentEncodeNonAscii(65533);
       }
     }
     return output;
   }
   function encodeUserinfo(input) {
-    return encodeComponent(input, isUserinfoCharacter);
+    if (isLiteralUserinfo(input))
+      return input;
+    return encodeComponent(input, USERINFO_TABLE);
   }
   function encodeQuery(input) {
-    return encodeComponent(input, isQueryFragmentCharacter);
+    if (isLiteralQueryFragment(input))
+      return input;
+    return encodeComponent(input, QUERY_FRAGMENT_TABLE);
   }
   function encodeFragment(input) {
-    return encodeComponent(input, isQueryFragmentCharacter);
+    if (isLiteralQueryFragment(input))
+      return input;
+    return encodeComponent(input, QUERY_FRAGMENT_TABLE);
   }
   function escapePreservingEscapes(input) {
     let output = "";
     for (let i = 0;i < input.length; i++) {
-      const ch = input[i];
-      if (ch === "%" && i + 2 < input.length) {
-        const hex = input.slice(i + 1, i + 3);
-        if (isHexPair(hex)) {
-          output += "%" + hex.toUpperCase();
+      const code = input.charCodeAt(i);
+      if (code === 37 && i + 2 < input.length) {
+        const h1 = input.charCodeAt(i + 1);
+        const h2 = input.charCodeAt(i + 2);
+        if (h1 < 128 && h2 < 128 && HEX_DIGIT_TABLE[h1] === 1 && HEX_DIGIT_TABLE[h2] === 1) {
+          output += "%" + HEX_UPPER_CHARS[h1] + HEX_UPPER_CHARS[h2];
           i += 2;
           continue;
         }
       }
-      const code = input.charCodeAt(i);
       if (code < 128) {
-        output += isEscapeSafe(code) ? ch : BYTE_HEX[code];
+        output += isEscapeSafe(code) ? input[i] : BYTE_HEX[code];
       } else if (code < 55296 || code > 57343) {
         output += percentEncodeNonAscii(code);
       } else if (code <= 56319 && i + 1 < input.length) {
@@ -3617,6 +3676,7 @@ var require_utils = __commonJS(function(exports, module) {
     percentEncodeNonAscii,
     nonSimpleDomain,
     nonSimpleMailtoDomain,
+    fastLowerAsciiHost,
     recomposeAuthority,
     encodeHost,
     normalizePercentEncoding,
@@ -3636,7 +3696,7 @@ var require_utils = __commonJS(function(exports, module) {
   };
 });
 
-// node_modules/.bun/fast-uri@4.2.3/node_modules/fast-uri/lib/schemes.js
+// node_modules/.bun/fast-uri@4.2.4/node_modules/fast-uri/lib/schemes.js
 var require_schemes = __commonJS(function(exports, module) {
   var { isUUID, BYTE_HEX, percentEncodeNonAscii, nonSimpleMailtoDomain } = require_utils();
   var URN_REG = /^([\da-z][\d\-a-z]{0,31}):((?:[\w!$'()*+,\-./:;=@]|%[\da-f]{2})+)$/iu;
@@ -3680,6 +3740,9 @@ var require_schemes = __commonJS(function(exports, module) {
     return component;
   }
   function wsParse(wsComponent) {
+    if (!wsComponent.host) {
+      wsComponent.error = wsComponent.error || "WebSocket URIs must have a host.";
+    }
     wsComponent.secure = wsIsSecure(wsComponent);
     wsComponent.resourceName = (wsComponent.path || "/") + (wsComponent.query ? "?" + wsComponent.query : "");
     wsComponent.path = undefined;
@@ -4062,9 +4125,9 @@ var require_schemes = __commonJS(function(exports, module) {
   };
 });
 
-// node_modules/.bun/fast-uri@4.2.3/node_modules/fast-uri/index.js
+// node_modules/.bun/fast-uri@4.2.4/node_modules/fast-uri/index.js
 var require_fast_uri = __commonJS(function(exports, module) {
-  var { normalizeIPv6, removeDotSegments, removeDotSegmentsRelative, recomposeAuthority, normalizePercentEncoding, normalizePathEncoding, serializePathEncoding, normalizeQueryFragmentEncoding, encodeQuery, encodeFragment, encodeHost, isIPv4, nonSimpleDomain } = require_utils();
+  var { normalizeIPv6, removeDotSegments, removeDotSegmentsRelative, recomposeAuthority, normalizePercentEncoding, normalizePathEncoding, serializePathEncoding, normalizeQueryFragmentEncoding, encodeQuery, encodeFragment, encodeHost, isIPv4, nonSimpleDomain, fastLowerAsciiHost } = require_utils();
   var { SCHEMES, getSchemeHandler } = require_schemes();
   var VALID_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*$/u;
   var MALFORMED_SCHEME_ERROR = "URI scheme is malformed.";
@@ -4111,8 +4174,13 @@ var require_fast_uri = __commonJS(function(exports, module) {
     const resolved = resolveComponent(baseParsed, relativeParsed, schemelessOptions, true);
     const resolvedSchemeHandler = getSchemeHandler(options && options.scheme || resolved.scheme);
     const resolvedHost = resolved.host;
-    if ((resolved.scheme === "http" || resolved.scheme === "https") && !resolvedHost) {
-      throw new Error("HTTP URIs must have a host.");
+    if (!resolvedHost) {
+      if (resolved.scheme === "http" || resolved.scheme === "https") {
+        throw new Error("HTTP URIs must have a host.");
+      }
+      if (resolved.scheme === "ws" || resolved.scheme === "wss") {
+        throw new Error("WebSocket URIs must have a host.");
+      }
     }
     const resolvedHostIsIP = resolvedHost !== undefined && resolvedHost !== "" && (isIPv4(resolvedHost) || normalizeIPv6(resolvedHost).isIPV6);
     if (hasForbiddenDomainHost(resolved, options || {}, resolvedSchemeHandler, resolvedHostIsIP)) {
@@ -4191,6 +4259,9 @@ var require_fast_uri = __commonJS(function(exports, module) {
     return target;
   }
   function equal(uriA, uriB, options) {
+    if (uriA === uriB) {
+      return normalizeComparableURI(uriA, options) !== undefined;
+    }
     const normalizedA = normalizeComparableURI(uriA, options);
     const normalizedB = normalizeComparableURI(uriB, options);
     return normalizedA !== undefined && normalizedB !== undefined && normalizedA === normalizedB;
@@ -4219,8 +4290,10 @@ var require_fast_uri = __commonJS(function(exports, module) {
     };
     const options = Object.assign({}, opts);
     const uriTokens = [];
+    let validatedScheme;
     if (component.scheme) {
       component.scheme = validateScheme(component.scheme);
+      validatedScheme = component.scheme;
     }
     const schemeHandler = getSchemeHandler(options.scheme || component.scheme);
     if (schemeHandler && schemeHandler.serialize)
@@ -4236,7 +4309,9 @@ var require_fast_uri = __commonJS(function(exports, module) {
       }
     }
     if (options.reference !== "suffix" && component.scheme) {
-      component.scheme = validateScheme(component.scheme);
+      if (component.scheme !== validatedScheme) {
+        component.scheme = validateScheme(component.scheme);
+      }
       uriTokens.push(component.scheme, ":");
     }
     const allowNonAsciiHost = options.unicodeSupport === true || Boolean(schemeHandler && schemeHandler.unicodeSupport);
@@ -4309,6 +4384,11 @@ var require_fast_uri = __commonJS(function(exports, module) {
       return true;
     }
     if (!options.unicodeSupport && (!schemeHandler || !schemeHandler.unicodeSupport) && parsed.host && !isIPLiteral(parsed.host) && (options.domainHost || schemeHandler && schemeHandler.domainHost) && isIP === false && !bracketedIPLiteral && nonSimpleDomain(parsed.host)) {
+      const fastHost = fastLowerAsciiHost(parsed.host);
+      if (fastHost !== undefined) {
+        parsed.host = fastHost;
+        return false;
+      }
       let url;
       try {
         url = new URL("http://" + parsed.host);
