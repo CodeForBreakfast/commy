@@ -36,7 +36,7 @@
     "hono": "^4.13.23",
     "ws": "^8.23.1",
     "fast-uri": "^4.2.4",
-    "ip-address": "^10.7.6"
+    "ip-address": "^10.7.7"
   },
   "devDependencies": {
     "@commy/testing": "workspace:*",
