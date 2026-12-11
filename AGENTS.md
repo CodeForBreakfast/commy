@@ -164,14 +164,14 @@ This codebase is built on [Effect](https://effect.website). Two rules shape ever
 
 If converting a function to Effect would force its callers to convert too, that's expected. Either grow the current change to absorb the propagation, or file a paired follow-up issue — never introduce a temporary bridge as a placeholder.
 
-**2. Reach for Effect's built-in helpers before writing imperative code.** The Effect ecosystem has many helpers — `Schema.NonEmptyString`, `Schema.minLength`, `Schema.pattern`, `Schema.URL`, `Schema.transformOrFail`, `ParseResult.try`, `Effect.gen`, `Effect.retry`, `Schedule.*`, `Stream.*`, `@effect/platform`'s `HttpClient` — and they're usually shorter and more correct (annotations, AST integration, proper error formatting) than the hand-rolled equivalent. Before writing a `Schema.filter` with manual `value.length === 0` checks, regex tests, or try/catches around standard parses (URL, JSON, Date), grep the relevant Effect source first.
+**2. Reach for Effect's built-in helpers before writing imperative code.** The Effect ecosystem has many helpers — `Schema.NonEmptyString`, `Schema.isMinLength`, `Schema.isPattern`, `Schema.URLFromString`, `Schema.decodeTo` with `SchemaGetter.transformEffect`, `Effect.gen`, `Effect.retry`, `Schedule.*`, `Stream.*`, `effect/http`'s `HttpClient` — and they're usually shorter and more correct (annotations, AST integration, proper error formatting) than the hand-rolled equivalent. Before writing a `Schema.makeFilter` with manual `value.length === 0` checks, regex tests, or try/catches around standard parses (URL, JSON, Date), grep the relevant Effect source first.
 
-If you have a local read-only Effect source clone available (path is machine-local), grep it directly: `grep -n '^export' packages/effect/src/Schema.ts` (or `Effect.ts`, `Stream.ts`, `Schedule.ts`, etc.) finds helpers fast. Same for `packages/platform/src/HttpClient.ts` and friends. Otherwise read the same files on GitHub (`Effect-TS/effect`).
+If you have a local read-only Effect source clone available (path is machine-local), grep it directly: `grep -n '^export' packages/effect/src/Schema.ts` (or `Effect.ts`, `Stream.ts`, `Schedule.ts`, etc.) finds helpers fast. Same for `packages/effect/src/http/HttpClient.ts` and friends. Otherwise read the same files on GitHub (`Effect-TS/effect`).
 
 **Don't use:**
-- `Schema.decodeUnknownSync` — throws on failure; use `Schema.decodeUnknown` (returns Effect)
-- `Effect.tryPromise` at the network edge — use `@effect/platform`'s `HttpClient` which is Effect-native
-- Throwing brand constructors inside Effect code — brand validators that can fail return `Effect<Brand, ParseError>`
+- `Schema.decodeUnknownSync` — throws on failure; use `Schema.decodeUnknownEffect` (returns Effect)
+- `Effect.tryPromise` at the network edge — use `effect/http`'s `HttpClient` which is Effect-native
+- Throwing brand constructors inside Effect code — brand validators that can fail return `Effect<Brand, Schema.SchemaError>`
 
 **3. Common imperative → Effect-native swaps.** These shapes recur; reach for the native one first, while writing — not after. This table is a digest: the full four-axis catalogue (substitution / structural / modelling / behaviour) lives in `.claude/skills/effect-native-audit/domains.md` and is swept periodically by `/effect-native-audit`.
 
@@ -180,17 +180,17 @@ If you have a local read-only Effect source clone available (path is machine-loc
 | `x instanceof Error ? x.message : String(x)` | `Predicate.isError(x) ? …` |
 | `typeof o === 'object' && o !== null && 'k' in o` + casts | `Predicate.hasProperty(o, 'k')` |
 | `switch (x.kind)` (esp. with a hand-rolled `const _: never` default) | `Match.value(x).pipe(Match.discriminatorsExhaustive('kind')({…}))` |
-| `arr.flat().sort((a, b) => a.n - b.n)` | `Arr.flatten` + `Arr.sort(Order.mapInput(Order.number, …))` |
-| a validating constructor returning `T \| undefined` | return `Option<T>` (callers stop re-wrapping with `Option.fromNullable`) |
-| a sentinel value or bare `throw` for a recoverable case | `Either` / `Option` |
+| `arr.flat().sort((a, b) => a.n - b.n)` | `Arr.flatten` + `Arr.sort(Order.mapInput(Order.Number, …))` |
+| a validating constructor returning `T \| undefined` | return `Option<T>` (callers stop re-wrapping with `Option.fromNullishOr`) |
+| a sentinel value or bare `throw` for a recoverable case | `Result` / `Option` |
 | booleans + optional fields with a cross-field invariant | `Data.TaggedEnum` — make illegal states unrepresentable |
 | a bare `string` / `number` domain id or constrained value | branded `Schema.brand`, decoded once at the boundary |
-| `new Map<string, …>` keyed on `` `${a}\|${b}` `` | `Data.struct({ a, b })` key + `HashMap` / `HashSet` (value equality, no delimiter collisions) |
-| a `new`-able class or config-field thread doing DI | a `Context.Tag` service declared in `R` |
+| `new Map<string, …>` keyed on `` `${a}\|${b}` `` | a plain-object `{ a, b }` key in `HashMap` / `HashSet` (Effect 4 compares plain objects by value, so no delimiter collisions) |
+| a `new`-able class or config-field thread doing DI | a `Context.Service` service declared in `R` |
 | an injected `now()` / `sleep()` thunk | `Clock.currentTimeMillis` / `Effect.sleep` (default services; `TestClock` in tests) |
 | reassigned `let` mutated across `yield*` points | `Ref` / `SynchronizedRef` |
 | `try/finally` for cleanup | `Effect.acquireRelease` / `Scope` |
 | independent effects run sequentially | `Effect.all` / `Effect.forEach` with bounded `{ concurrency }` — never `'unbounded'` onto a rate-limited Zulip realm |
-| untrusted data via `as` / `JSON.parse` at the edge | `Schema.decodeUnknown` |
+| untrusted data via `as` / `JSON.parse` at the edge | `Schema.decodeUnknownEffect` |
 
 This complements the linters, it doesn't repeat them: `@effect/tsgo` and biome catch per-line idiom; this table is for the whole-block / whole-type / whole-module shapes a linter can't see.

@@ -57,17 +57,17 @@ in **modelling principles** — not an Effect export inventory:
   discriminated union.
 - **DDD** make-illegal-states-unrepresentable.
 - Effect's **data types as the vocabulary** for the honest representation —
-  `Option`, `Either`, `Data.taggedEnum`, branded/refined `Schema`, `Schema.Struct`
+  `Option`, `Result`, `Data.taggedEnum`, branded/refined `Schema`, `Schema.Struct`
   with required fields. Supplementary design docs under
-  `~/Development/references/effect-website/content/src/content/docs/docs/{data-types,code-style}`
-  (`option`, `either`, `data`, `branded-types`, `pattern-matching`…) — read the
-  relevant page for the *why* when you cite one; `WebFetch` effect.website if the
-  clone is absent.
+  `~/Development/references/effect-website/apps/web/src/content/docs/v4/{data-types,code-style}`
+  (`option`, `result`, `data`, `branded-types`, `pattern-matching`…) — read the
+  relevant page for the *why* when you cite one; `WebFetch`
+  effect.website/docs/v4 if the clone is absent.
 
 | Lens | Question | Honest representation | Grounding |
 |---|---|---|---|
 | **L1** Illegal-representable | Can this type represent a value that is **invalid** in the domain? | narrow the type so its admitted set = the domain's permitted set — required over optional, branded/refined over bare primitive, `Data.taggedEnum` over a boolean pair | strengthening-types §1 (invalid state unrepresentable); `data-types/data` |
-| **L2** Under-expressive | Is there a **legal** domain state this type **cannot** represent? | widen honestly — the missing variant added to a union, an `Option` where a field is genuinely optional, a discriminated case instead of a sentinel-filled required field | strengthening-types (finite set → union); `data-types/option`, `data-types/either` |
+| **L2** Under-expressive | Is there a **legal** domain state this type **cannot** represent? | widen honestly — the missing variant added to a union, an `Option` where a field is genuinely optional, a discriminated case instead of a sentinel-filled required field | strengthening-types (finite set → union); `data-types/option`, `data-types/result` |
 | **L3** Role coherence | Do all producers and consumers mean the **same thing**, or is it two roles in a trenchcoat? | **split the roles** — an address type distinct from an observation type; a request type distinct from a response; a trusted-assembled form distinct from an untrusted inbound one | strengthening-types (parse at boundaries); the **comms-ro14** catch; DDD |
 | **L4** Boundary honesty | At a substrate/trust boundary, does the type's **role** demand a parsed-once strong type it lacks? | a `Schema.Struct` with required fields / branded members / a decoded-once refinement that the boundary **produces**, then flows unchecked inside | strengthening-types §3 (parse at boundaries, trust inside); `schema` design docs |
 
@@ -107,7 +107,7 @@ synthesis doesn't double-count (dedup is still by `file:line`).
   **model-level**: the *type's role* demands a strong parsed representation,
   independent of whether any decode call exists. The sibling's smells are
   **behaviour/structural**: `unvalidated-boundary` is a *missing*
-  `Schema.decodeUnknown` at a trust edge; `internal-bridge` is a
+  `Schema.decodeUnknownEffect` at a trust edge; `internal-bridge` is a
   `decodeUnknownSync` bridge that *does exist* at a seam. If a finding is really "a
   decode call is missing here" or "there is a `*Sync` bridge here", it is the
   sibling's territory — **file it there, not as L4**. State the type-role reason
@@ -132,8 +132,9 @@ synthesis doesn't double-count (dedup is still by `file:line`).
 1. Re-check `PORT_SURFACE` / `CENSUS_ROOTS` in the workflow still name the domain
    surface (packages get split/renamed; the port file may move).
 2. Re-check the grounding paths — the `strengthening-types` skill path and the
-   `data-types` / `code-style` docs slugs (effect.website restructures across
-   majors; refresh with `git -C ~/Development/references/effect-website pull`).
+   `data-types` / `code-style` docs slugs (effect.website keeps each major's
+   docs under `docs/v<major>/`; refresh with
+   `git -C ~/Development/references/effect-website pull`).
 3. Add or reshape a lens only if a *new orthogonal value-space question* emerges —
    the four are a considered set, not a cage, but a new lens must be genuinely
    orthogonal (a different reasoning path to a different defect), not a re-skin.

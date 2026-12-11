@@ -1,7 +1,7 @@
 export const meta = {
   name: 'effect-native-audit',
   description:
-    'Sweep the codebase on four axes. SUBSTITUTION: domain-by-domain for logic that re-implements an Effect helper a per-line linter cannot see (inventory-first finders read Effect source + docs). STRUCTURAL: for code whose construction / DI / error / resource SPINE is still imperative OOP even though the leaves return Effect. MODELLING: for data/state REPRESENTATIONS that discard a type-level guarantee Effect data types provide — null over Option, sentinels over Either, flags over tagged unions, bare primitives over branded types, in-place mutation over immutable structures, hand-rolled equality over Equal, data-first helpers that block clean pipe composition. BEHAVIOUR: for native-but-misused / policy code — how effects RUN, FAIL, and what they TRUST — sequential when independent effects could be concurrent, unbounded fan-out at a shared service, unsupervised forks, untrusted data crossing the edge with no Schema decode, an untyped/swallowed error channel. The latter three axes read the Effect design docs and grep an anti-pattern catalogue. Adversarial verify kills false twins and unjustified rewrites; synthesis writes a report and returns confirmed findings for gated bead filing.',
+    'Sweep the codebase on four axes. SUBSTITUTION: domain-by-domain for logic that re-implements an Effect helper a per-line linter cannot see (inventory-first finders read Effect source + docs). STRUCTURAL: for code whose construction / DI / error / resource SPINE is still imperative OOP even though the leaves return Effect. MODELLING: for data/state REPRESENTATIONS that discard a type-level guarantee Effect data types provide — null over Option, sentinels over Result, flags over tagged unions, bare primitives over branded types, in-place mutation over immutable structures, hand-rolled equality over Equal, data-first helpers that block clean pipe composition. BEHAVIOUR: for native-but-misused / policy code — how effects RUN, FAIL, and what they TRUST — sequential when independent effects could be concurrent, unbounded fan-out at a shared service, unsupervised forks, untrusted data crossing the edge with no Schema decode, an untyped/swallowed error channel. The latter three axes read the Effect design docs and grep an anti-pattern catalogue. Adversarial verify kills false twins and unjustified rewrites; synthesis writes a report and returns confirmed findings for gated bead filing.',
   phases: [
     { title: 'Sweep', detail: 'inventory-first finder per Effect domain (~23) + shape finder per structural smell (~6) + representation finder per modelling smell (~7) + behaviour finder per dynamic smell (~5)' },
     { title: 'Verify', detail: 'one adversarial refuter per finding — false-twin for swaps, justified-shape for structural + modelling + behaviour' },
@@ -23,10 +23,10 @@ Report every hit by its repo-relative path (e.g. packages/zulip/http.ts, package
 const CLONE = '~/Development/references/effect'
 
 // Effect docs prose, cloned next to the source (Astro/Starlight). The URL/file mapping is exact:
-// effect.website/docs/<slug>/ <-> ${DOCS_CLONE}/<slug>.mdx (a page) or ${DOCS_CLONE}/<slug>/ (a
+// effect.website/docs/v4/<slug> <-> ${DOCS_CLONE}/<slug>.mdx (a page) or ${DOCS_CLONE}/<slug>/ (a
 // multi-page section — read EVERY .mdx inside). A domain's `docs` is that slug, or null when the
 // module is API-reference only (no prose page — e.g. Array/Record/String) and source is the ground.
-const DOCS_CLONE = '~/Development/references/effect-website/content/src/content/docs/docs'
+const DOCS_CLONE = '~/Development/references/effect-website/apps/web/src/content/docs/v4'
 
 // ---------------------------------------------------------------------------
 // Domain checklist — AUTHORITATIVE copy. domains.md mirrors this for humans.
@@ -41,25 +41,25 @@ const DOMAINS = [
   { key: 'Record', src: ['packages/effect/src/Record.ts', 'packages/effect/src/Struct.ts'], docs: null },
   { key: 'Chunk', src: ['packages/effect/src/Chunk.ts'], docs: 'data-types/chunk' },
   { key: 'Option', src: ['packages/effect/src/Option.ts'], docs: 'data-types/option' },
-  { key: 'Either', src: ['packages/effect/src/Either.ts'], docs: 'data-types/either' },
+  { key: 'Result', src: ['packages/effect/src/Result.ts'], docs: 'data-types/result' },
   { key: 'Predicate', src: ['packages/effect/src/Predicate.ts', 'packages/effect/src/Function.ts'], docs: 'getting-started/building-pipelines' },
   { key: 'String', src: ['packages/effect/src/String.ts'], docs: null },
   { key: 'Number', src: ['packages/effect/src/Number.ts'], docs: null },
   // core combinators
-  { key: 'Effect', src: ['packages/effect/src/Effect.ts'], docs: 'getting-started/control-flow' },
+  { key: 'Effect', src: ['packages/effect/src/Effect.ts'], docs: 'code-style/control-flow' },
   // structural / domain modules
   { key: 'Config', src: ['packages/effect/src/Config.ts'], docs: 'configuration' },
   { key: 'Schema', src: ['packages/effect/src/Schema.ts'], docs: 'schema' },
   { key: 'Schedule', src: ['packages/effect/src/Schedule.ts'], docs: 'scheduling' },
   { key: 'Stream', src: ['packages/effect/src/Stream.ts'], docs: 'stream' },
-  { key: 'HttpClient', src: ['packages/platform/src/HttpClient.ts', 'packages/platform/src/HttpClientRequest.ts', 'packages/platform/src/HttpClientResponse.ts'], docs: 'platform' },
+  { key: 'HttpClient', src: ['packages/effect/src/http/HttpClient.ts', 'packages/effect/src/http/HttpClientRequest.ts', 'packages/effect/src/http/HttpClientResponse.ts'], docs: null },
   { key: 'Layer', src: ['packages/effect/src/Layer.ts', 'packages/effect/src/Context.ts'], docs: 'requirements-management' },
   { key: 'Match', src: ['packages/effect/src/Match.ts'], docs: 'code-style/pattern-matching' },
   { key: 'Equal', src: ['packages/effect/src/Equal.ts', 'packages/effect/src/Order.ts', 'packages/effect/src/Hash.ts', 'packages/effect/src/Data.ts'], docs: 'trait' },
-  { key: 'Ref', src: ['packages/effect/src/Ref.ts', 'packages/effect/src/SynchronizedRef.ts', 'packages/effect/src/STM.ts'], docs: 'state-management' },
+  { key: 'Ref', src: ['packages/effect/src/Ref.ts', 'packages/effect/src/SynchronizedRef.ts', 'packages/effect/src/TxRef.ts'], docs: 'state-management' },
   { key: 'Duration', src: ['packages/effect/src/Duration.ts', 'packages/effect/src/Clock.ts', 'packages/effect/src/DateTime.ts'], docs: 'data-types/duration' },
   { key: 'Cause', src: ['packages/effect/src/Cause.ts', 'packages/effect/src/Exit.ts'], docs: 'error-management/two-error-types' },
-  { key: 'Queue', src: ['packages/effect/src/Queue.ts', 'packages/effect/src/PubSub.ts', 'packages/effect/src/Mailbox.ts'], docs: 'concurrency' },
+  { key: 'Queue', src: ['packages/effect/src/Queue.ts', 'packages/effect/src/PubSub.ts'], docs: 'concurrency' },
   { key: 'Scope', src: ['packages/effect/src/Scope.ts'], docs: 'resource-management' },
   { key: 'Cron', src: ['packages/effect/src/Cron.ts'], docs: 'scheduling/cron' },
 ]
@@ -79,19 +79,19 @@ const STRUCTURAL_SMELLS = [
     smell:
       'A `new`-able class whose constructor synchronously derives state into private fields, with methods that return Effect. The leaves are Effect; the construction spine is OOP. (Canonical: ZulipHttp, adapters/zulip/http.ts.)',
     nativeShape:
-      'A `make` Effect — makeX(args): Effect<X, E, R> — that does `const dep = yield* Dep` and returns a closure-record of the operations; OR Context.Tag + Layer / Effect.Service for a genuine singleton. Pick by cardinality: N instances keyed by params -> make Effect; one shared instance -> Tag+Layer. (A class is NOT wrong merely for existing — Schema classes, tagged errors, Context.Tag subclasses are idiomatic. The smell is a class used as a SERVICE/CONSTRUCTION mechanism.)',
+      'A `make` Effect — makeX(args): Effect<X, E, R> — that does `const dep = yield* Dep` and returns a closure-record of the operations; OR a Context.Service class + Layer for a genuine singleton. Pick by cardinality: N instances keyed by params -> make Effect; one shared instance -> Service+Layer. (A class is NOT wrong merely for existing — Schema classes, tagged errors, Context.Service subclasses are idiomatic. The smell is a class used as a SERVICE/CONSTRUCTION mechanism.)',
     docs: 'requirements-management',
-    nativeRef: 'Context.Tag, Effect.Service, Layer (Effect.ts / Context.ts / Layer.ts)',
+    nativeRef: 'Context.Service, Layer.effect, Layer (Context.ts / Layer.ts)',
   },
   {
     key: 'manual-di',
     grep: "a dependency (httpClient, clock, logger, db, client, ConfigProvider/config source, env object) carried as a constructor arg or as a field/parameter on a config/options object, resolved at one layer and threaded down — INCLUDING a provider parameterised so the SAME code path takes the real value in prod and a fixture in tests (e.g. a layer/function taking an `env`/`provider` arg fed the real source in prod and a fixture in tests)",
     smell:
-      'A dependency carried as a constructor argument, config-object field, or threaded parameter instead of provided through the Effect DI mechanism (declared in the requirements R channel, provided by a Layer). Composition is manual DI threading, not `yield* Tag` / Layer provision, so the requirement is not type-enforced — the thing can be built without its dependency. This is GENERAL, not config-specific: the idiomatic way to provide ANY dependency is a real Layer in prod and a fixture Layer at the TEST boundary — never a parameter threaded through the construction path to unify the two. A telltale instance is a `ConfigProvider` (or any env / clock / client / logger source) parameterised so prod passes the real source and tests pass a fixture through the SAME function: prod should provide the real source directly (e.g. `ConfigProvider.fromEnv`, the live service Layer) and tests should override at their OWN boundary (e.g. `ConfigProvider.fromMap` via `setConfigProvider`/`withConfigProvider`, a fixture service Layer). The threaded parameter, an `as`-cast that reads the raw source in prod (`process.env as EnvLike`), and any converter that exists only to feed the unified path are all artifacts of the smell.',
+      'A dependency carried as a constructor argument, config-object field, or threaded parameter instead of provided through the Effect DI mechanism (declared in the requirements R channel, provided by a Layer). Composition is manual DI threading, not `yield* Tag` / Layer provision, so the requirement is not type-enforced — the thing can be built without its dependency. This is GENERAL, not config-specific: the idiomatic way to provide ANY dependency is a real Layer in prod and a fixture Layer at the TEST boundary — never a parameter threaded through the construction path to unify the two. A telltale instance is a `ConfigProvider` (or any env / clock / client / logger source) parameterised so prod passes the real source and tests pass a fixture through the SAME function: prod should provide the real source directly (e.g. `ConfigProvider.fromEnv`, the live service Layer) and tests should override at their OWN boundary (e.g. `ConfigProvider.fromEnvRecord` via `ConfigProvider.layer`, a fixture service Layer). The threaded parameter, an `as`-cast that reads the raw source in prod (`process.env as EnvLike`), and any converter that exists only to feed the unified path are all artifacts of the smell.',
     nativeShape:
-      'Provide the dependency via the Effect DI mechanism, splitting prod and test at the EDGE rather than threading a parameter: prod composes the real Layer (`Layer.setConfigProvider(ConfigProvider.fromEnv())`, the live `Context.Tag` service Layer); tests override at the test boundary (`Layer.setConfigProvider(ConfigProvider.fromMap(fixture))` / `Effect.withConfigProvider`, a fixture Layer). The construction Effect.gen does `const dep = yield* DepTag`; the dependency leaves the config/constructor/parameter list; composition cannot type-check without a Layer providing it. (Canonicals: HttpClient as a ZulipAdapterConfig field, comms-ui2 Part B; a ConfigProvider threaded as an `env` parameter instead of `fromEnv`-in-prod / `fromMap`-in-tests.)',
+      'Provide the dependency via the Effect DI mechanism, splitting prod and test at the EDGE rather than threading a parameter: prod composes the real Layer (`ConfigProvider.layer(ConfigProvider.fromEnv())`, the live `Context.Service` service Layer); tests override at the test boundary (`ConfigProvider.layer(ConfigProvider.fromEnvRecord(fixture))`, a fixture Layer). The construction Effect.gen does `const dep = yield* DepTag`; the dependency leaves the config/constructor/parameter list; composition cannot type-check without a Layer providing it. (Canonicals: HttpClient as a ZulipAdapterConfig field, comms-ui2 Part B; a ConfigProvider threaded as an `env` parameter instead of `fromEnv`-in-prod / `fromEnvRecord`-in-tests.)',
     docs: 'requirements-management',
-    nativeRef: 'Effect requirements channel (R), Context.Tag, Layer, Layer.setConfigProvider / Effect.withConfigProvider, ConfigProvider.fromEnv / fromMap',
+    nativeRef: 'Effect requirements channel (R), Context.Service, Layer, ConfigProvider.layer, ConfigProvider.fromEnv / fromEnvRecord',
   },
   {
     key: 'throw-in-effect',
@@ -99,9 +99,9 @@ const STRUCTURAL_SMELLS = [
     smell:
       'A synchronous `throw` (or a throwing brand constructor, or a *Sync schema decode) inside a function that returns an Effect. The failure escapes the typed E channel and becomes a defect instead of a tracked, recoverable error. (Canonical: the two `throw new TypeError` in ZulipHttp at http.ts:376,447.)',
     nativeShape:
-      'Move the failure into E: Effect.fail with a Data.TaggedError, a branded validator returning Effect<_, ParseError>, or Schema.decodeUnknown (Effect-returning). Reserve `throw`/Effect.die for genuine defects — an invariant that indicates a programmer bug, not a runtime input problem.',
+      'Move the failure into E: Effect.fail with a Data.TaggedError, a branded validator returning Effect<_, Schema.SchemaError>, or Schema.decodeUnknownEffect (Effect-returning). Reserve `throw`/Effect.die for genuine defects — an invariant that indicates a programmer bug, not a runtime input problem.',
     docs: 'error-management/expected-errors',
-    nativeRef: 'Effect.fail, Data.TaggedError, Schema.decodeUnknown',
+    nativeRef: 'Effect.fail, Data.TaggedError, Schema.decodeUnknownEffect',
   },
   {
     key: 'internal-bridge',
@@ -109,7 +109,7 @@ const STRUCTURAL_SMELLS = [
     smell:
       'An Effect<->Promise (or sync) bridge at an INTERNAL seam: run*/tryPromise/decodeUnknownSync used mid-program to keep a method Promise- or value-returning, instead of returning Effect and letting it flow through to one run* call at the app edge. Each bridge fragments the typed E channel.',
     nativeShape:
-      'Return Effect from the seam and compose upward; the only run* lives at the host boundary. Replace tryPromise at the network edge with @effect/platform HttpClient. (This is the project\'s "Effect flows through" rule.)',
+      'Return Effect from the seam and compose upward; the only run* lives at the host boundary. Replace tryPromise at the network edge with the effect/http HttpClient. (This is the project\'s "Effect flows through" rule.)',
     docs: 'getting-started/running-effects',
     nativeRef: 'run* only at the edge (running-effects); HttpClient for the network edge',
   },
@@ -155,9 +155,9 @@ const MODELLING_SMELLS = [
     smell:
       'Optional presence modelled as `T | null` / `T | undefined` (return type or field) — the "maybe absent" case is encoded in a union the caller must remember to narrow, with no combinators and no short-circuit. Boundary vs the Option SUBSTITUTION domain: that finder asks "did we reimplement an Option helper?"; this asks "is the *representation* itself dishonest?" — file as modelling.',
     nativeShape:
-      'Option<T>: Option.fromNullable at the boundary, then map/flatMap/getOrElse over it so absence threads through composition instead of per-call null checks. NOTE: a `T | undefined` that is an external/library boundary type we cannot change, or a genuinely-optional config field that is never branched on as presence, is not this smell.',
+      'Option<T>: Option.fromNullishOr at the boundary, then map/flatMap/getOrElse over it so absence threads through composition instead of per-call null checks. NOTE: a `T | undefined` that is an external/library boundary type we cannot change, or a genuinely-optional config field that is never branched on as presence, is not this smell.',
     docs: 'data-types/option',
-    nativeRef: 'Option, Option.fromNullable, Option.map/flatMap/getOrElse',
+    nativeRef: 'Option, Option.fromNullishOr, Option.map/flatMap/getOrElse',
   },
   {
     key: 'sentinel-or-throw',
@@ -165,9 +165,9 @@ const MODELLING_SMELLS = [
     smell:
       'A pure/sync function that encodes an expected failure or absence as a sentinel value (-1, empty string, null, NaN) or a `throw`, instead of a typed result the caller must handle. BOUNDARY vs structural throw-in-effect: that smell is a `throw` INSIDE an Effect-returning function; this one is the pure/sync complement — a sentinel or throw in a function that is NOT Effect-returning. If the function returns Effect, it is throw-in-effect, not this.',
     nativeShape:
-      'Option<T> when the only failure is "absent"; Either<E, A> (or a Data.TaggedError carried in a later Effect E channel) when there is a meaningful error to report. The caller composes over the result instead of checking a sentinel or wrapping in try/catch.',
-    docs: 'data-types/either',
-    nativeRef: 'Option, Either, Either.left/right, Data.TaggedError',
+      'Option<T> when the only failure is "absent"; Result<A, E> (or a Data.TaggedError carried in a later Effect E channel) when there is a meaningful error to report. The caller composes over the result instead of checking a sentinel or wrapping in try/catch.',
+    docs: 'data-types/result',
+    nativeRef: 'Option, Result, Result.fail/succeed, Data.TaggedError',
   },
   {
     key: 'flag-stringly-state',
@@ -185,9 +185,9 @@ const MODELLING_SMELLS = [
     smell:
       'A domain concept with real constraints (a channel id, an auth token, a URL, a non-empty name, a positive count) typed as bare `string`/`number`, so nothing stops an arbitrary string flowing where a validated one is required, and validation is re-checked (or forgotten) at each use site. The type carries no guarantee.',
     nativeShape:
-      'A branded / refined type: Schema.brand or Brand.nominal for a nominal distinction, Schema.NonEmptyString / Schema.pattern / Schema.URL / Schema.Int+positive for a refinement decoded once at the boundary, returning Effect<Brand, ParseError>. Interior code then receives the guarantee in its type. NOTE: a transient local string with no domain meaning is not this smell.',
+      'A branded / refined type: Schema.brand or Brand.nominal for a nominal distinction, Schema.NonEmptyString / Schema.isPattern / Schema.URLFromString / Schema.Int+Schema.isGreaterThan(0) for a refinement decoded once at the boundary, returning Effect<Brand, Schema.SchemaError>. Interior code then receives the guarantee in its type. NOTE: a transient local string with no domain meaning is not this smell.',
     docs: 'code-style/branded-types',
-    nativeRef: 'Schema.brand, Brand.nominal/refined, Schema.NonEmptyString/pattern/URL',
+    nativeRef: 'Schema.brand, Brand.nominal/make, Schema.NonEmptyString/isPattern/URLFromString',
   },
   {
     key: 'in-place-mutation',
@@ -195,9 +195,9 @@ const MODELLING_SMELLS = [
     smell:
       'Pure data assembled by in-place mutation — push/splice/sort/reverse into an array, or property writes onto an object, to build a value that is then returned or compared. The data is not modelled as immutable, so aliasing and accidental later mutation are possible and value-equality is unsafe. BOUNDARY vs structural mutable-state: that smell is reassigned state CROSSING an Effect/async boundary; this is mutation of pure data within sync code, a representation choice. If the mutated value crosses an Effect boundary, it is mutable-state, not this.',
     nativeShape:
-      'Immutable construction: build with Array map/filter/reduce / spread, or use a persistent collection (Chunk, HashMap, HashSet) and `readonly` types; for value objects use Data.struct/Data.array so the result is immutable AND gets structural equality. NOTE: a pure local accumulator built and consumed entirely within one synchronous function, never aliased or returned by reference, is acceptable — flag it only when the mutable value escapes or is used where immutability/equality matters.',
+      'Immutable construction: build with Array map/filter/reduce / spread, or use a persistent collection (Chunk, HashMap, HashSet) and `readonly` types; for value objects use plain `readonly` objects and arrays, which Effect 4 compares by value, so the result is immutable AND gets structural equality. NOTE: a pure local accumulator built and consumed entirely within one synchronous function, never aliased or returned by reference, is acceptable — flag it only when the mutable value escapes or is used where immutability/equality matters.',
     docs: 'data-types/chunk',
-    nativeRef: 'Array.map/filter/reduce, Chunk, HashMap, HashSet, Data.struct/array, readonly',
+    nativeRef: 'Array.map/filter/reduce, Chunk, HashMap, HashSet, readonly',
   },
   {
     key: 'hand-equality',
@@ -205,9 +205,9 @@ const MODELLING_SMELLS = [
     smell:
       'Structural equality computed by hand — field-by-field comparison, JSON.stringify round-trips, or dedup/membership keyed on a stringified form — instead of declaring the type equatable. Brittle (field drift, key order, undefined vs absent) and not reusable. BOUNDARY vs the Equal SUBSTITUTION domain: that finder spots a reimplemented Equal/Hash helper; this spots a type whose REPRESENTATION should carry value-equality but does not — file as modelling.',
     nativeShape:
-      'Make the type a value type with Data.struct / Data.case (or implement Equal + Hash), then use Equal.equals and the value-based HashSet/HashMap; equality and hashing come for free and stay correct as fields change. NOTE: comparing two genuinely-primitive scalars with === is fine — this is for structural/compound values.',
+      'Make the type a value type — a plain readonly object, which Effect 4 compares by value, or a Data.Class (or implement Equal + Hash) — then use Equal.equals and the value-based HashSet/HashMap; equality and hashing come for free and stay correct as fields change. NOTE: comparing two genuinely-primitive scalars with === is fine — this is for structural/compound values.',
     docs: 'trait/equal',
-    nativeRef: 'Equal.equals, Data.struct/case, Hash, HashSet/HashMap',
+    nativeRef: 'Equal.equals, Data.Class, Hash, HashSet/HashMap',
   },
   {
     key: 'data-first-helper',
@@ -246,23 +246,23 @@ const BEHAVIOUR_SMELLS = [
   },
   {
     key: 'unbounded-fanout',
-    grep: "Effect.all / Effect.forEach with concurrency:'unbounded', or a fork-per-item loop (Effect.fork inside a map/forEach), over a collection whose size is driven by external/unbounded input and that hits a shared external service (Zulip, HTTP)",
+    grep: "Effect.all / Effect.forEach with concurrency:'unbounded', or a fork-per-item loop (Effect.forkChild inside a map/forEach), over a collection whose size is driven by external/unbounded input and that hits a shared external service (Zulip, HTTP)",
     smell:
       'Concurrency with NO upper bound over a collection the program does not control — concurrency:"unbounded", or forking one fiber per item of an externally-sized list — fanning out onto a shared service. Under a large input this is a self-inflicted rate-limit / resource exhaustion (the repo already rate-limits the Zulip realm; an unbounded fan-out is the live hazard).',
     nativeShape:
-      'A BOUNDED concurrency: Effect.all/forEach with { concurrency: <n> } (or a Semaphore / Effect.withConcurrency) sized to what the downstream tolerates. NOTE: unbounded is fine for a provably small, fixed collection, or work that touches no shared/contended resource — flag it only when the size is externally driven AND the target is shared.',
+      'A BOUNDED concurrency: Effect.all/forEach with { concurrency: <n> } (or a Semaphore from Semaphore.make) sized to what the downstream tolerates. NOTE: unbounded is fine for a provably small, fixed collection, or work that touches no shared/contended resource — flag it only when the size is externally driven AND the target is shared.',
     docs: 'concurrency/basic-concurrency',
-    nativeRef: 'Effect.all/forEach { concurrency: n }, Effect.Semaphore, Effect.withConcurrency',
+    nativeRef: 'Effect.all/forEach { concurrency: n }, Semaphore.make / Semaphore.withPermits',
   },
   {
     key: 'unsupervised-fork',
-    grep: "Effect.fork / Effect.forkDaemon-less background work: a bare Effect.fork whose Fiber is neither joined, awaited, nor scoped, so its lifetime is not bound to anything and its failures/interruption go nowhere",
+    grep: "Effect.forkChild / Effect.forkDetach-less background work: a bare Effect.forkChild whose Fiber is neither joined, awaited, nor scoped, so its lifetime is not bound to anything and its failures/interruption go nowhere",
     smell:
-      'A fiber started with bare `Effect.fork` that is not bound to a scope and whose result is never joined/awaited — its lifetime is unmanaged, its failure is silently dropped, and it may outlive or leak past the work that spawned it (or be interrupted without its cleanup running).',
+      'A fiber started with bare `Effect.forkChild` that is not bound to a scope and whose result is never joined/awaited — its lifetime is unmanaged, its failure is silently dropped, and it may outlive or leak past the work that spawned it (or be interrupted without its cleanup running).',
     nativeShape:
-      'Bind the fiber\'s lifetime: Effect.forkScoped (tied to the enclosing Scope, interrupted on scope close) or Effect.forkDaemon for a deliberate long-lived background fiber, with its failures observed (Fiber.join / Fiber.await, or a supervised pattern). Often the real intent is Effect.all/race, not a manual fork at all. NOTE: a fork that IS already scoped/daemon with handled failures is fine.',
+      'Bind the fiber\'s lifetime: Effect.forkScoped (tied to the enclosing Scope, interrupted on scope close) or Effect.forkDetach for a deliberate long-lived background fiber, with its failures observed (Fiber.join / Fiber.await, or a supervised pattern). Often the real intent is Effect.all/race, not a manual fork at all. NOTE: a fork that IS already scoped/detached with handled failures is fine.',
     docs: 'concurrency/fibers',
-    nativeRef: 'Effect.forkScoped, Effect.forkDaemon, Fiber.join/await, Effect.all/race',
+    nativeRef: 'Effect.forkScoped, Effect.forkDetach, Fiber.join/await, Effect.all/race',
   },
   {
     key: 'unvalidated-boundary',
@@ -270,17 +270,17 @@ const BEHAVIOUR_SMELLS = [
     smell:
       'External, untrusted data — an HTTP response body, env value, message payload, third-party SDK return, or JSON.parse result — entering the domain via an `as` cast or by trusting the static type, with NO runtime validation. The compiler is told a shape it never verified; malformed input becomes a silent defect deep inside. BORDER: this is the ABSENCE of a decode (vs structural internal-bridge, which is a decodeUnknownSync bridge that DOES exist at a seam; vs modelling bare-primitive, which is a domain value lacking a brand). If a *Sync decode exists, that is internal-bridge; if a domain value just lacks a brand, that is bare-primitive; this is "no decode at all at the trust boundary".',
     nativeShape:
-      'Schema.decodeUnknown(MySchema)(input) at the boundary, returning Effect<A, ParseError, never> — the untrusted value is parsed into a validated domain type once, at the edge, and the interior receives the guarantee. NOTE: data from a genuinely trusted/internal source already decoded upstream, or a cast to a type the program fully owns end-to-end, is not this smell.',
+      'Schema.decodeUnknownEffect(MySchema)(input) at the boundary, returning Effect<A, Schema.SchemaError, never> — the untrusted value is parsed into a validated domain type once, at the edge, and the interior receives the guarantee. NOTE: data from a genuinely trusted/internal source already decoded upstream, or a cast to a type the program fully owns end-to-end, is not this smell.',
     docs: 'schema/getting-started',
-    nativeRef: 'Schema.decodeUnknown, Schema.decode, ParseResult',
+    nativeRef: 'Schema.decodeUnknownEffect, Schema.decodeEffect, SchemaIssue',
   },
   {
     key: 'untyped-error-channel',
-    grep: "an Effect whose error channel E is `Error`/`unknown`/`string`/`{}` rather than a tagged union; OR catchAll / catchAllCause / orDie / ignore / Effect.option that swallows or downgrades a recoverable, typed failure",
+    grep: "an Effect whose error channel E is `Error`/`unknown`/`string`/`{}` rather than a tagged union; OR Effect.catch / catchCause / orDie / ignore / Effect.option that swallows or downgrades a recoverable, typed failure",
     smell:
-      'The typed E channel is not designed: it is `Error` / `unknown` / a string (so callers cannot exhaustively handle it), or a recoverable typed failure is swallowed/downgraded — catchAll that discards the error, orDie turning a tracked failure into a defect, ignore/Effect.option dropping it — losing the very tracking the E channel exists for. BORDER vs structural throw-in-effect: that is a raw `throw` escaping into a defect; this is the SHAPE and HANDLING of the typed channel itself.',
+      'The typed E channel is not designed: it is `Error` / `unknown` / a string (so callers cannot exhaustively handle it), or a recoverable typed failure is swallowed/downgraded — Effect.catch that discards the error, orDie turning a tracked failure into a defect, ignore/Effect.option dropping it — losing the very tracking the E channel exists for. BORDER vs structural throw-in-effect: that is a raw `throw` escaping into a defect; this is the SHAPE and HANDLING of the typed channel itself.',
     nativeShape:
-      'Model failures as a tagged union of Data.TaggedError variants in E, and handle them with catchTag / catchTags / Match so each case is addressed (or deliberately re-failed) — not blanket-swallowed. Reserve orDie/die for genuine defects. NOTE: a deliberately broad E at a top-level convergence point that maps everything to one user-facing report, or a catchAll that genuinely HANDLES (recovers + continues) rather than swallows, is fine.',
+      'Model failures as a tagged union of Data.TaggedError variants in E, and handle them with catchTag / catchTags / Match so each case is addressed (or deliberately re-failed) — not blanket-swallowed. Reserve orDie/die for genuine defects. NOTE: a deliberately broad E at a top-level convergence point that maps everything to one user-facing report, or an Effect.catch that genuinely HANDLES (recovers + continues) rather than swallows, is fine.',
     docs: 'error-management/two-error-types',
     nativeRef: 'Data.TaggedError, Effect.catchTag/catchTags, Effect.fail vs Effect.die',
   },
@@ -300,7 +300,7 @@ const FINDING_FIELDS = {
   line: { type: 'number', description: 'first line of the rolled-our-own block' },
   kind: { type: 'string', enum: ['native-replacement', 'idiom', 'structural', 'modelling', 'behaviour'] },
   rolled: { type: 'string', description: 'what our code does today — the rolled helper, or for kind=structural the current OOP/imperative shape, or for kind=modelling the current data/state representation, or for kind=behaviour the current concurrency/failure/trust behaviour' },
-  native: { type: 'string', description: 'the Effect form it maps to — a helper like Schedule.exponential, or for kind=structural the Effect-native shape (make Effect, Tag+Layer, acquireRelease...), or for kind=modelling the honest representation (Option, Data.taggedEnum, branded type...), or for kind=behaviour the native dynamic form (Effect.all { concurrency }, forkScoped, Schema.decodeUnknown, tagged E)' },
+  native: { type: 'string', description: 'the Effect form it maps to — a helper like Schedule.exponential, or for kind=structural the Effect-native shape (make Effect, Tag+Layer, acquireRelease...), or for kind=modelling the honest representation (Option, Data.taggedEnum, branded type...), or for kind=behaviour the native dynamic form (Effect.all { concurrency }, forkScoped, Schema.decodeUnknownEffect, tagged E)' },
   confidence: { type: 'string', enum: ['high', 'low'] },
   why: { type: 'string', description: 'docs-grounded justification that the swap/rewrite preserves behaviour' },
   sourceRef: { type: 'string', description: 'Effect source path + export, or for kind=structural/modelling/behaviour the native API the shape uses' },
@@ -403,7 +403,7 @@ function docsInstruction(slug) {
    read EVERY .mdx inside — those are the section's pages, and reading only the intro is NOT reading
    the docs (e.g. stream/ is creating + consuming + operations + error-handling + resourceful;
    requirements-management/ is services + layers + default-services + layer-memoization). If
-   ${DOCS_CLONE} is absent (cloud/CI), WebFetch https://effect.website/docs/${slug}/ plus its sibling
+   ${DOCS_CLONE} is absent (cloud/CI), WebFetch https://effect.website/docs/v4/${slug} plus its sibling
    pages and set fellBackToFetch=true. The docs tell you WHEN a tool is right and when it is NOT.`
 }
 
@@ -515,7 +515,7 @@ Read the actual code at ${f.file} around line ${f.line} and the cited design doc
 
 REFUTE (refuted=true) only when one of these holds — the smell is not real:
 - The finder MISREAD the code — it is not that shape (e.g. the "class" is a Schema class, a
-  Data.TaggedError, or a Context.Tag subclass — those are idiomatic, not a class-as-service; the
+  Data.TaggedError, or a Context.Service subclass — those are idiomatic, not a class-as-service; the
   "throw" is a genuine DEFECT for a violated invariant that SHOULD stay a defect; the "mutable
   state" is a pure local accumulator that never crosses an Effect boundary; the run* IS the single
   app-edge call).
@@ -542,7 +542,7 @@ function modellingFinderPrompt(s) {
 
 This axis is NOT about a missing helper (substitution) or an imperative effect/DI/resource spine
 (structural). It is about how DATA and STATE are REPRESENTED: a type or shape that throws away a
-guarantee Effect's data types (Option, Either, Data tagged unions, branded/refined Schema types,
+guarantee Effect's data types (Option, Result, Data tagged unions, branded/refined Schema types,
 persistent collections, Equal) would give you for free. The dishonesty is in the TYPE, not in a
 function call and not in the effect spine — the cited design doc below is your framing.
 
@@ -637,8 +637,8 @@ THE EFFECT-NATIVE BEHAVIOUR:
 
 1. GROUND in the design docs (the *why*): ${docsInstruction(s.docs)}
    Understand WHY the native behaviour wins AND — critically for this axis — the EXCLUSIONS where the
-   current behaviour is correct (genuine data dependency, a provably-bounded collection, a deliberate
-   daemon, a trusted source, a deliberately-broad top-level error). The NOTE/EXCLUSION in the
+   current behaviour is correct (genuine data dependency, a provably-bounded collection, a deliberately
+   detached fiber, a trusted source, a deliberately-broad top-level error). The NOTE/EXCLUSION in the
    behaviour description above is your guard against over-flagging.
 
 2. SCAN our code for this behaviour:
@@ -682,13 +682,13 @@ REFUTE (refuted=true) only when one of these holds — the smell is not real. Th
   This is THE common false positive — verify the dependency before confirming.
 - unbounded-fanout: refute if the collection is provably small/fixed, or the concurrent work touches
   no shared/contended resource (no rate-limit hazard).
-- unsupervised-fork: refute if the fork is ALREADY forkScoped/forkDaemon with its failures observed,
+- unsupervised-fork: refute if the fork is ALREADY forkScoped/forkDetach with its failures observed,
   or the result IS joined/awaited.
 - unvalidated-boundary: refute if the data source is genuinely trusted/internal (already decoded
   upstream), the cast is to a type the program owns end-to-end, OR a *Sync decode actually exists
   (then it is the STRUCTURAL internal-bridge smell — note the reclassification, still real).
 - untyped-error-channel: refute if the broad E is a deliberate top-level convergence to one report,
-  or the catchAll genuinely HANDLES (recovers + continues) rather than swallows.
+  or the Effect.catch genuinely HANDLES (recovers + continues) rather than swallows.
 
 Do NOT refute for any of these — they are HUMAN-GATE concerns, NOT grounds to discard a real smell:
 - "Possible but maybe not worth it" / "adds ceremony" / "the input is usually small in practice".

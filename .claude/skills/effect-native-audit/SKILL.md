@@ -23,7 +23,7 @@ Sweep the codebase on **four axes** for code that isn't Effect-native — three
   DI".
 - **Modelling** (nouns) — data and state whose **type** throws away a guarantee
   an Effect data type would give for free: `T | null` that wants `Option`, a
-  sentinel or pure `throw` that wants `Either`, booleans + optional fields that
+  sentinel or pure `throw` that wants `Result`, booleans + optional fields that
   want a `Data.taggedEnum` (make illegal states unrepresentable), a bare `string`
   id that wants a branded type, in-place array mutation that wants an immutable
   build, hand-rolled equality that wants `Equal`/`Data`, a data-first helper that
@@ -33,9 +33,9 @@ Sweep the codebase on **four axes** for code that isn't Effect-native — three
 - **Behaviour** (dynamics) — native-but-*misused* or policy code: how effects
   **run**, **fail**, and what they **trust**. Independent effects run sequentially
   that could be `Effect.all`-concurrent, an unbounded fan-out onto a shared service
-  (the Zulip rate-limit hazard), a bare `Effect.fork` whose fiber leaks, untrusted
+  (the Zulip rate-limit hazard), a bare `Effect.forkChild` whose fiber leaks, untrusted
   data crossing the edge via `as`/`JSON.parse` with no `Schema` decode, an `E`
-  channel typed `Error`/`unknown` or a `catchAll` that swallows a recoverable
+  channel typed `Error`/`unknown` or an `Effect.catch` that swallows a recoverable
   failure. The construct is already Effect-native — the smell is the *policy*. Each
   finder anchors on present code, not blanket absence ("no timeout anywhere").
 
@@ -73,9 +73,9 @@ when the imperative shape is justified, then grep an anchor pattern and read
 each candidate to confirm the shape (a grep hit is not a finding).
 
 **Modelling finders** (~7, one per representation smell) work smell-first too,
-but grounded in the `code-style/*` + `data-types/*` docs (`option`, `either`,
+but grounded in the `code-style/*` + `data-types/*` docs (`option`, `result`,
 `data`, `branded-types`, `chunk`, `trait/equal`, `dual`): they hunt the *type* of
-data and state — null over `Option`, sentinels over `Either`, flags over a tagged
+data and state — null over `Option`, sentinels over `Result`, flags over a tagged
 union, bare primitives over branded types, in-place mutation over immutable
 structures, hand equality over `Equal`, data-first helpers over data-last. Three
 of them deliberately border a structural or substitution smell (`sentinel-or-throw`
@@ -173,8 +173,9 @@ as a batch.
   export). A finder with only one over-suggests or mis-verifies. See `domains.md`.
 - **Two local clones.** Effect source at `~/Development/references/effect`; Effect
   docs at `~/Development/references/effect-website` (Astro/Starlight — the URL
-  `…/docs/<slug>/` maps exactly to `…/docs/docs/<slug>.mdx`, and a multi-page
-  section is a directory the finder reads in full). Both are workstation-local;
+  `…/docs/v4/<slug>` maps exactly to `…/apps/web/src/content/docs/v4/<slug>.mdx`,
+  and a multi-page section is a directory the finder reads in full). Both are
+  workstation-local;
   a cloud/CI agent falls back to GitHub-raw
   source + `WebFetch` docs, just slower. The coverage section flags any fallback.
 - **Refresh on Effect bumps.** Source paths and docs slugs drift with releases —

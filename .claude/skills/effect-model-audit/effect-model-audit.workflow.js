@@ -31,8 +31,8 @@ Report every finding by its repo-relative path (e.g. packages/core/ports.ts, pac
 // strengthening-types skill + DDD make-illegal-states-unrepresentable), with Effect's data types as
 // the vocabulary for the honest representation — not an export inventory to match against.
 const STRENGTHENING_TYPES = '~/.claude/skills/strengthening-types/SKILL.md'
-const DOCS_CLONE = '~/Development/references/effect-website/content/src/content/docs/docs'
-const MODELLING_DOCS = `${DOCS_CLONE}/{data-types,code-style}` // Option, Either, Data, branded-types, pattern-matching...
+const DOCS_CLONE = '~/Development/references/effect-website/apps/web/src/content/docs/v4'
+const MODELLING_DOCS = `${DOCS_CLONE}/{data-types,code-style}` // Option, Result, Data, branded-types, pattern-matching...
 
 // ---------------------------------------------------------------------------
 // LENSES — AUTHORITATIVE copy. domains.md (child B) mirrors this for humans.
@@ -108,7 +108,7 @@ unchecked. Judge the TYPE'S ROLE, not whether a decode call happens to be presen
 EVIDENCE REQUIRED: name the SPECIFIC boundary and why the role there demands the stronger type (which
 required fields / brands / refinement, and what defends the gap today).`,
     boundary: `BORDERS the sibling effect-native-audit's behaviour smell unvalidated-boundary (a
-MISSING Schema.decodeUnknown call at a trust edge) and its structural smell internal-bridge (a
+MISSING Schema.decodeUnknownEffect call at a trust edge) and its structural smell internal-bridge (a
 decodeUnknownSync bridge that DOES exist at a seam). L4 is MODEL-LEVEL: the TYPE'S ROLE demands a
 strong parsed representation, independent of whether any decode call exists. If your finding is really
 "a decode call is missing here" or "there is a *Sync bridge here", that is the sibling's territory —
@@ -315,10 +315,10 @@ GROUND your reasoning in MODELLING PRINCIPLES, not an Effect export inventory:
   strengthen never weaken; parse at boundaries, trust inside; finite set -> union; domain-constrained
   value -> brand; optional-always-present-in-some-states -> discriminated union).
 - DDD make-illegal-states-unrepresentable.
-- Effect's data types as the VOCABULARY for the honest representation (Option, Either, Data.taggedEnum,
+- Effect's data types as the VOCABULARY for the honest representation (Option, Result, Data.taggedEnum,
   branded/refined Schema, Schema.Struct with required fields). Supplementary design docs:
   ${MODELLING_DOCS} — read the relevant data-types/* + code-style/* page for the *why* when you cite
-  one. If that clone is absent (cloud/CI), WebFetch the matching effect.website/docs page.
+  one. If that clone is absent (cloud/CI), WebFetch the matching effect.website/docs/v4/<slug> page.
 
 READ the actual type definitions and the census sites in:
 ${AUDIT_SCOPE}
@@ -359,7 +359,7 @@ REFUTE (refuted=true) only when one of these holds:
 - MISREAD: the type does not actually have the claimed shape (the optional is genuinely optional in
   every role; the "two roles" are one role; the primitive has no domain constraint; the boundary is
   internal/already-parsed upstream), OR the finding is really the SIBLING's (L4 that is actually a
-  missing decodeUnknown call or a *Sync bridge — note the reclassification and refute here).
+  missing decodeUnknownEffect call or a *Sync bridge — note the reclassification and refute here).
 
 Do NOT refute for any of these — they are HUMAN-GATE concerns, NEVER refutation grounds:
 - "Is the remodelling worth the blast radius?" — WORTH is the gate's call. A real illegal state stays a

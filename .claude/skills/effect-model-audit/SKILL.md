@@ -195,9 +195,9 @@ as a batch — a type change ripples through its whole census.
   design docs as the vocabulary for the fix. See `domains.md`.
 - **Local clones, GitHub fallback.** `strengthening-types` at
   `~/.claude/skills/strengthening-types/SKILL.md`; Effect docs at
-  `~/Development/references/effect-website` (the URL `…/docs/<slug>/` maps to
-  `…/content/src/content/docs/docs/<slug>.mdx`). Both are workstation-local; a
-  cloud/CI agent falls back to `WebFetch` on effect.website, just slower.
+  `~/Development/references/effect-website` (the URL `…/docs/v4/<slug>` maps to
+  `…/apps/web/src/content/docs/v4/<slug>.mdx`). Both are workstation-local; a
+  cloud/CI agent falls back to `WebFetch` on effect.website/docs/v4, just slower.
 - **Scope v1 is the port/domain surface.** `packages/core/ports.ts` (the branded
   schemas, the address/observation refs, the port interfaces, the tagged errors),
   with the producer/consumer census spanning every construction + read site across
