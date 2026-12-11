@@ -100,7 +100,7 @@ const STRUCTURAL_SMELLS = [
       'A synchronous `throw` (or a throwing brand constructor, or a *Sync schema decode) inside a function that returns an Effect. The failure escapes the typed E channel and becomes a defect instead of a tracked, recoverable error.',
     nativeShape:
       'Move the failure into E: Effect.fail with a Data.TaggedError, a branded validator returning Effect<_, Schema.SchemaError>, or Schema.decodeUnknownEffect (Effect-returning). Reserve `throw`/Effect.die for genuine defects — an invariant that indicates a programmer bug, not a runtime input problem.',
-    docs: 'error-management/expected-errors',
+    docs: ['error-management/expected-errors', 'error-management/yieldable-errors'],
     nativeRef: 'Effect.fail, Data.TaggedError, Schema.decodeUnknownEffect',
   },
   {
@@ -186,7 +186,7 @@ const MODELLING_SMELLS = [
       'A domain concept with real constraints (a channel id, an auth token, a URL, a non-empty name, a positive count) typed as bare `string`/`number`, so nothing stops an arbitrary string flowing where a validated one is required, and validation is re-checked (or forgotten) at each use site. The type carries no guarantee.',
     nativeShape:
       'A branded / refined type: Schema.brand, or Brand.nominal for a nominal distinction with no runtime check; Schema.NonEmptyString / Schema.URLFromString / Schema.String.check(Schema.isPattern(re)) / Schema.Int.check(Schema.isGreaterThan(0)) for a refinement decoded once at the boundary, returning Effect<Brand, Schema.SchemaError>. Interior code then receives the guarantee in its type. NOTE: a transient local string with no domain meaning is not this smell.',
-    docs: 'code-style/branded-types',
+    docs: ['code-style/branded-types', 'schema/filters'],
     nativeRef: 'Schema.brand, Brand.nominal, Schema.NonEmptyString/URLFromString, Schema.check with isPattern/isGreaterThan',
   },
   {

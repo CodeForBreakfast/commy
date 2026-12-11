@@ -40,7 +40,7 @@ const MODELLING_DOCS = `${DOCS_CLONE}/{data-types,code-style}` // Option, Result
 // NOT a grep — that is the whole divergence from the anchor-driven sibling. Grounded in modelling
 // principles (strengthening-types, Effect data-types/* + code-style/* docs, DDD illegal-states).
 // L1/L3 overlap BY DESIGN (same defect, isolation path vs census path — isolation is exactly what
-// missed ro14, so the census path earns its own seat); L4 borders the sibling's behaviour/structural
+// misses an address/observation conflation, so the census path earns its own seat); L4 borders the sibling's behaviour/structural
 // boundary smells. The bordering lenses state their boundary so synthesis does not double-count
 // (dedup is still by file:line). prompt text is self-contained (no external interpolation) so the
 // structure test can extract and evaluate this block in isolation.
@@ -92,7 +92,7 @@ value one makes that the other cannot accept.`,
     boundary: `OVERLAPS L1 by design — the same defect can be reached by the isolation path (L1) or
 the census path (L3). Do NOT suppress an L3 finding because L1 might also see it, and do NOT suppress
 an L1 finding because "L3 is the census lens": surface both; synthesis dedups by file:line. The census
-path exists as a separate seat precisely because isolation-reasoning is what missed ro14.`,
+path exists as a separate seat precisely because isolation-reasoning misses an address/observation conflation.`,
   },
   {
     id: 'L4',

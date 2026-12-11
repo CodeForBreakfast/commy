@@ -89,7 +89,7 @@ and its justified exceptions, then confirms each candidate by reading it.
 |---|---|---|---|
 | `oop-construction` | `new`-able class deriving state, methods return Effect | `make` Effect, or `Context.Service`+`Layer` | requirements-management/services, requirements-management/layers |
 | `manual-di` | dependency as constructor arg / config field / **threaded param** (incl. a `ConfigProvider`/env/clock/client source parameterised so prod & tests share one path) | declare in `R` via `yield* Service`; **provide a real Layer in prod and a fixture Layer at the test boundary** — `ConfigProvider.fromEnv`-in-prod / `fromEnvRecord`-in-tests through `ConfigProvider.layer` or `Effect.provideService`, never threaded | requirements-management/services, requirements-management/layers, configuration |
-| `throw-in-effect` | `throw` / throwing brand / `*Sync` inside an Effect-returning fn | `Effect.fail` / `Data.TaggedError` / `Schema.decodeUnknownEffect` | error-management/expected-errors |
+| `throw-in-effect` | `throw` / throwing brand / `*Sync` inside an Effect-returning fn | `Effect.fail` / `Data.TaggedError` / `Schema.decodeUnknownEffect` | error-management/expected-errors, error-management/yieldable-errors |
 | `internal-bridge` | `run*`/`tryPromise`/`decodeUnknownSync` at an internal seam | run only at the app edge; `HttpClient` at the network edge | getting-started/running-effects |
 | `mutable-state` | reassigned `let`/field as state across an Effect boundary | `Ref` / `SynchronizedRef` | state-management/ref, state-management/synchronizedref |
 | `imperative-lifecycle` | `try/finally` or explicit `.close()` for cleanup | `acquireRelease` / `Scope` / Layer finalizer | resource-management/introduction, resource-management/scope |
@@ -111,7 +111,7 @@ at the gate; a refuted true smell is invisible. Each finding carries `blastRadiu
 | `nullable-return` | `T \| null` / `\| undefined` as "maybe absent" | `Option<T>` (`Option.fromNullishOr` + combinators) | data-types/option |
 | `sentinel-or-throw` | sentinel (`-1`/`''`/`null`) or `throw` for expected absence in a **pure/sync** fn | `Option` / `Result` | data-types/result |
 | `flag-stringly-state` | booleans + optional fields, or ad-hoc string tags, allowing illegal states | `Data.taggedEnum` + `Match.exhaustive` | data-types/data, code-style/pattern-matching |
-| `bare-primitive` | domain value as bare `string`/`number`, constraints enforced ad hoc | branded / refined type (`Schema.brand`, `Brand.nominal`, `Schema.NonEmptyString`…) | code-style/branded-types |
+| `bare-primitive` | domain value as bare `string`/`number`, constraints enforced ad hoc | branded / refined type (`Schema.brand`, `Brand.nominal`, `Schema.NonEmptyString`…) | code-style/branded-types, schema/filters |
 | `in-place-mutation` | `push`/`splice`/`sort`/property writes building **pure data** | immutable build / persistent `Chunk`/`HashMap` / plain `readonly` objects | data-types/chunk, data-types/hash-set |
 | `hand-equality` | field-by-field or `JSON.stringify` equality / stringified dedup | `Equal.equals` over plain objects, which Effect 4 compares by value, or `Data.Class` (value equality + `Hash`) | trait/equal, trait/hash, data-types/hash-set |
 | `data-first-helper` | helper wrapped in `(x) => f(cfg, x)` inside `pipe` because its signature is data-first | data-last (curried) signature / `dual` — clean `pipe` composition | code-style/dual |
