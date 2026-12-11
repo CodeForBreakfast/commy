@@ -15,7 +15,7 @@ Sweep the codebase on **four axes** for code that isn't Effect-native — three
   we hand-roll a helper?*
 - **Structural** (wiring) — code whose construction / dependency-injection /
   error / resource **spine** is still imperative OOP even though the leaves
-  return Effect: a `new`-able class doing DI (ZulipHttp), a `throw` inside an
+  return Effect: a `new`-able class doing DI, a `throw` inside an
   Effect-returning method, a dependency threaded as a config field instead of
   declared in `R`, a `try/finally` that wants `acquireRelease`. *Effect used
   inside functions ≠ an Effect-native program.* The substitution axis is blind
@@ -105,7 +105,7 @@ verdicts**, because their failure modes are opposite:
   positive — not actually a non-Effect-native shape, representation, or misuse?*
   and **defaults to surfaced** when unsure. It refutes only a misread or a
   genuinely-justified choice; "is the rewrite worth the blast radius" is a **gate**
-  concern, not a refutation ground (else it kills true smells like ZulipHttp, which
+  concern, not a refutation ground (else it kills true smells, which
   it agrees are real, on "not clearly worth it"). A surfaced false positive is
   cheaply cut at the gate; a refuted true smell is invisible. Two refuters carry an
   extra guard against over-flagging: `data-first-helper` kills a data-last rewrite

@@ -30,9 +30,10 @@ Four orthogonal **value-space lenses**, each run against each type-family:
   it two roles in a trenchcoat — an **address** (what a caller supplies to target
   something) vs an **observation** (what the substrate hands back)? The tell is a
   producer that can legally build a value that is *illegal for some consumer's
-  role*. **This is the reasoning that isolation skips** — and exactly what let the
-  comms-ro14 `ChannelRef`/`ThreadRef`/`MessageRef` conflation through: every field
-  was honest alone, the illegality was *relational* across the census.
+  role*. **This is the reasoning that isolation skips**: a type serving both roles
+  can have every field honest alone while the illegality is *relational* across
+  the census. Main's port surface keeps the roles apart, with `ObservedThread`
+  for the thread the substrate hands back.
 - **L4 Boundary honesty** — at a substrate/trust boundary, does the type's *role*
   demand a parsed-once strong representation (a `Schema.Struct` with required
   fields, branded members, a decoded-once refinement) that it does not have — a
@@ -46,7 +47,7 @@ of its ~41 finders is **anchor-driven** — it starts from a `grep:` pattern and
 confirms a shape at the hit. That is exactly what makes it cheap to re-run and
 deterministic to reason about, and it is also a **structural blind spot**: a
 finder can only find a defect that has a *lexical anchor*. Role-conflation has
-none. The comms-ro14 address/observation defect — a `ThreadRef` whose optional
+none. An address/observation defect — a thread type whose optional
 narrow was honest for the *address* role but illegal for the *observation* role —
 was **not** caught by any effect-native-audit sweep. It was noticed by hand while
 building `resolve_thread`, because **you cannot grep for a concept**: every field

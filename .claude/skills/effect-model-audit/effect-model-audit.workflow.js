@@ -24,7 +24,7 @@ const AUDIT_SCOPE = `The domain surface under audit (v1) is the port/domain type
   ${PORT_SURFACE.join('\n  ')}
 Their producer/consumer census spans every construction + read site across ${CENSUS_ROOTS.join(', ')}
 (adapters CONSTRUCT refs, application/mcp READ them), excluding *.test.ts and any */node_modules/*.
-Report every finding by its repo-relative path (e.g. packages/core/ports.ts, packages/zulip/refs.ts).`
+Report every finding by its repo-relative path (e.g. packages/core/ports.ts, packages/zulip/adapter.ts).`
 
 // Read-only Effect source + docs clones — SUPPLEMENTARY grounding (data-types / code-style design
 // docs). Unlike the sibling, the lenses are grounded in MODELLING PRINCIPLES first (the local

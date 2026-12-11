@@ -44,14 +44,14 @@ The fourth is **dynamic** — it catches native-but-misused / policy code.
 - **Docs** (`~/Development/references/effect-website`, fallback effect.website via
   `WebFetch`) — the *when & why*. Astro/Starlight: the URL `…/docs/v4/<slug>`
   maps exactly to `…/apps/web/src/content/docs/v4/<slug>.mdx`, and a multi-page
-  section (Stream, Schedule, requirements-management) is a **directory** the
+  section (Stream, Schedule, Schema) is a **directory** the
   finder reads in full, not just the intro. For substitution this separates a
   real swap from a false twin; for structural, modelling, and behaviour the design docs ARE the ground,
   since the smell is a shape, a representation, or a dynamic policy, not an export.
 
 ## Substitution domains
 
-`Docs` is a slug under the docs clone (`…/apps/web/src/content/docs/v4/<slug>` —
+`Docs` is a slug, or several, under the docs clone (`…/apps/web/src/content/docs/v4/<slug>` —
 a page or a section directory). `null` = API-reference only, no prose page (lean on source).
 
 | Domain | Source module(s) | Docs slug |
@@ -70,31 +70,29 @@ a page or a section directory). `null` = API-reference only, no prose page (lean
 | `Schedule` | `Schedule.ts` | scheduling/ (section) |
 | `Stream` | `Stream.ts` | stream/ (section) |
 | `HttpClient` | `http/HttpClient.ts` + request/response | — (API-ref only) |
-| `Layer` | `Layer.ts`, `Context.ts` | requirements-management/ (section) |
+| `Layer` | `Layer.ts`, `Context.ts` | requirements-management/services, requirements-management/layers |
 | `Match` | `Match.ts` | code-style/pattern-matching |
-| `Equal` | `Equal.ts`, `Order.ts`, `Hash.ts`, `Data.ts` | trait/ (section) |
-| `Ref` | `Ref.ts`, `SynchronizedRef.ts`, `TxRef.ts` | state-management/ (section) |
-| `Duration` | `Duration.ts`, `Clock.ts`, `DateTime.ts` | data-types/duration |
-| `Cause` | `Cause.ts`, `Exit.ts` | error-management/two-error-types |
-| `Queue` | `Queue.ts`, `PubSub.ts` | concurrency/ (section) |
-| `Scope` | `Scope.ts` | resource-management/ (section) |
+| `Equal` | `Equal.ts`, `Order.ts`, `Hash.ts`, `Data.ts` | trait/ (section), behaviour/order, data-types/data |
+| `Ref` | `Ref.ts`, `SynchronizedRef.ts`, `TxRef.ts` | state-management/ref, state-management/synchronizedref |
+| `Duration` | `Duration.ts`, `Clock.ts`, `DateTime.ts` | data-types/duration, data-types/datetime, requirements-management/default-services |
+| `Cause` | `Cause.ts`, `Exit.ts` | data-types/cause, data-types/exit, error-management/two-error-types |
+| `Queue` | `Queue.ts`, `PubSub.ts` | concurrency/queue, concurrency/pubsub |
+| `Scope` | `Scope.ts` | resource-management/scope |
 | `Cron` | `Cron.ts` | scheduling/cron |
 
 ## Structural smells
 
 Each finder greps an anchor pattern, reads the design doc for the native shape
-and its justified exceptions, then confirms each candidate by reading it. The
-canonical misses that motivated this axis are `ZulipHttp` (comms-0m8) and the
-adapter's manual-DI config (comms-ui2).
+and its justified exceptions, then confirms each candidate by reading it.
 
 | Smell | What it is | Native shape | Docs slug |
 |---|---|---|---|
-| `oop-construction` | `new`-able class deriving state, methods return Effect | `make` Effect, or `Context.Service`+`Layer` | requirements-management/ |
-| `manual-di` | dependency as constructor arg / config field / **threaded param** (incl. a `ConfigProvider`/env/clock/client source parameterised so prod & tests share one path) | declare in `R` via `yield* Service`; **provide a real Layer in prod and a fixture Layer at the test boundary** — `ConfigProvider.fromEnv`-in-prod / `fromEnvRecord`-in-tests through `ConfigProvider.layer` or `Effect.provideService`, never threaded | requirements-management/ |
+| `oop-construction` | `new`-able class deriving state, methods return Effect | `make` Effect, or `Context.Service`+`Layer` | requirements-management/services, requirements-management/layers |
+| `manual-di` | dependency as constructor arg / config field / **threaded param** (incl. a `ConfigProvider`/env/clock/client source parameterised so prod & tests share one path) | declare in `R` via `yield* Service`; **provide a real Layer in prod and a fixture Layer at the test boundary** — `ConfigProvider.fromEnv`-in-prod / `fromEnvRecord`-in-tests through `ConfigProvider.layer` or `Effect.provideService`, never threaded | requirements-management/services, requirements-management/layers, configuration |
 | `throw-in-effect` | `throw` / throwing brand / `*Sync` inside an Effect-returning fn | `Effect.fail` / `Data.TaggedError` / `Schema.decodeUnknownEffect` | error-management/expected-errors |
 | `internal-bridge` | `run*`/`tryPromise`/`decodeUnknownSync` at an internal seam | run only at the app edge; `HttpClient` at the network edge | getting-started/running-effects |
-| `mutable-state` | reassigned `let`/field as state across an Effect boundary | `Ref` / `SynchronizedRef` | state-management/ |
-| `imperative-lifecycle` | `try/finally` or explicit `.close()` for cleanup | `acquireRelease` / `Scope` / Layer finalizer | resource-management/ |
+| `mutable-state` | reassigned `let`/field as state across an Effect boundary | `Ref` / `SynchronizedRef` | state-management/ref, state-management/synchronizedref |
+| `imperative-lifecycle` | `try/finally` or explicit `.close()` for cleanup | `acquireRelease` / `Scope` / Layer finalizer | resource-management/scope |
 
 The framing doc for the whole axis is `getting-started/the-effect-type` — effects
 are lazy *descriptions*, not eagerly-executed state-deriving constructors.
@@ -148,7 +146,7 @@ question and must be checked before flagging.
 | Smell | What it is | Native behaviour | Docs slug |
 |---|---|---|---|
 | `sequential-not-concurrent` | independent effects run one-after-another (latency = sum, not max) | `Effect.all`/`forEach` with `{ concurrency }` — *only* when genuinely independent | concurrency/basic-concurrency |
-| `unbounded-fanout` | `concurrency:"unbounded"` / fork-per-item over an externally-sized collection on a shared service | a **bounded** `{ concurrency: n }` / `Semaphore` (Zulip rate-limit hazard) | concurrency/basic-concurrency |
+| `unbounded-fanout` | `concurrency:"unbounded"` / fork-per-item over an externally-sized collection on a shared service | a **bounded** `{ concurrency: n }` / `Semaphore` (Zulip rate-limit hazard) | concurrency/basic-concurrency, concurrency/semaphore |
 | `unsupervised-fork` | forked fiber never joined/awaited, so failures are lost; a `forkChild` cut off when its short-lived parent ends; a `forkDetach` with no handle, which leaks | `forkScoped` / `forkIn` / `FiberSet` with failures observed; `forkDetach` only for work that must outlive its parent, handle held; often `Effect.all`/`race` | concurrency/fibers |
 | `unvalidated-boundary` | untrusted external data via `as`/`JSON.parse` with **no** decode | `Schema.decodeUnknownEffect` at the edge | schema/getting-started |
 | `untyped-error-channel` | `E` is `Error`/`unknown`/string, or `Effect.catch`/`orDie`/`ignore` swallows a recoverable typed failure | tagged `Data.TaggedError` union + `catchTag`/`Match`; handle, don't downgrade | error-management/two-error-types |

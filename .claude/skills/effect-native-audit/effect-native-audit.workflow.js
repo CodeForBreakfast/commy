@@ -11,7 +11,7 @@ export const meta = {
 
 // ---------------------------------------------------------------------------
 // Audit target: this repo's real source, scanned once.
-// The workspace layout is packages/{core,testing,zulip,memory,mcp,plugin}/ — all source lives
+// The workspace layout is packages/{core,mcp,memory,testing,zulip}/ — all source lives
 // directly under packages/, so scanning that one root covers every package with no symlink aliases.
 // Tests (*.test.ts) and node_modules are out of scope for this pass.
 // ---------------------------------------------------------------------------
@@ -24,8 +24,8 @@ const CLONE = '~/Development/references/effect'
 
 // Effect docs prose, cloned next to the source (Astro/Starlight). The URL/file mapping is exact:
 // effect.website/docs/v4/<slug> <-> ${DOCS_CLONE}/<slug>.mdx (a page) or ${DOCS_CLONE}/<slug>/ (a
-// multi-page section — read EVERY .mdx inside). A domain's `docs` is that slug, or null when the
-// module is API-reference only (no prose page — e.g. Array/Record/String) and source is the ground.
+// multi-page section — read EVERY .mdx inside). A domain's `docs` is that slug, a list of slugs, or null
+// when the module is API-reference only (no prose page — e.g. Array/Record/String) and source is the ground.
 const DOCS_CLONE = '~/Development/references/effect-website/apps/web/src/content/docs/v4'
 
 // ---------------------------------------------------------------------------
@@ -53,14 +53,14 @@ const DOMAINS = [
   { key: 'Schedule', src: ['packages/effect/src/Schedule.ts'], docs: 'scheduling' },
   { key: 'Stream', src: ['packages/effect/src/Stream.ts'], docs: 'stream' },
   { key: 'HttpClient', src: ['packages/effect/src/http/HttpClient.ts', 'packages/effect/src/http/HttpClientRequest.ts', 'packages/effect/src/http/HttpClientResponse.ts'], docs: null },
-  { key: 'Layer', src: ['packages/effect/src/Layer.ts', 'packages/effect/src/Context.ts'], docs: 'requirements-management' },
+  { key: 'Layer', src: ['packages/effect/src/Layer.ts', 'packages/effect/src/Context.ts'], docs: ['requirements-management/services', 'requirements-management/layers'] },
   { key: 'Match', src: ['packages/effect/src/Match.ts'], docs: 'code-style/pattern-matching' },
-  { key: 'Equal', src: ['packages/effect/src/Equal.ts', 'packages/effect/src/Order.ts', 'packages/effect/src/Hash.ts', 'packages/effect/src/Data.ts'], docs: 'trait' },
-  { key: 'Ref', src: ['packages/effect/src/Ref.ts', 'packages/effect/src/SynchronizedRef.ts', 'packages/effect/src/TxRef.ts'], docs: 'state-management' },
-  { key: 'Duration', src: ['packages/effect/src/Duration.ts', 'packages/effect/src/Clock.ts', 'packages/effect/src/DateTime.ts'], docs: 'data-types/duration' },
-  { key: 'Cause', src: ['packages/effect/src/Cause.ts', 'packages/effect/src/Exit.ts'], docs: 'error-management/two-error-types' },
-  { key: 'Queue', src: ['packages/effect/src/Queue.ts', 'packages/effect/src/PubSub.ts'], docs: 'concurrency' },
-  { key: 'Scope', src: ['packages/effect/src/Scope.ts'], docs: 'resource-management' },
+  { key: 'Equal', src: ['packages/effect/src/Equal.ts', 'packages/effect/src/Order.ts', 'packages/effect/src/Hash.ts', 'packages/effect/src/Data.ts'], docs: ['trait', 'behaviour/order', 'data-types/data'] },
+  { key: 'Ref', src: ['packages/effect/src/Ref.ts', 'packages/effect/src/SynchronizedRef.ts', 'packages/effect/src/TxRef.ts'], docs: ['state-management/ref', 'state-management/synchronizedref'] },
+  { key: 'Duration', src: ['packages/effect/src/Duration.ts', 'packages/effect/src/Clock.ts', 'packages/effect/src/DateTime.ts'], docs: ['data-types/duration', 'data-types/datetime', 'requirements-management/default-services'] },
+  { key: 'Cause', src: ['packages/effect/src/Cause.ts', 'packages/effect/src/Exit.ts'], docs: ['data-types/cause', 'data-types/exit', 'error-management/two-error-types'] },
+  { key: 'Queue', src: ['packages/effect/src/Queue.ts', 'packages/effect/src/PubSub.ts'], docs: ['concurrency/queue', 'concurrency/pubsub'] },
+  { key: 'Scope', src: ['packages/effect/src/Scope.ts'], docs: 'resource-management/scope' },
   { key: 'Cron', src: ['packages/effect/src/Cron.ts'], docs: 'scheduling/cron' },
 ]
 
@@ -77,27 +77,27 @@ const STRUCTURAL_SMELLS = [
     key: 'oop-construction',
     grep: "class \\w+ with #private fields and a new-able constructor; methods returning Effect.Effect<...>",
     smell:
-      'A `new`-able class whose constructor synchronously derives state into private fields, with methods that return Effect. The leaves are Effect; the construction spine is OOP. (Canonical: ZulipHttp, adapters/zulip/http.ts.)',
+      'A `new`-able class whose constructor synchronously derives state into private fields, with methods that return Effect. The leaves are Effect; the construction spine is OOP. (Main\'s `makeZulipHttp` in packages/zulip/http.ts is the native shape: it reads `HttpClient` from context and returns a record of operations.)',
     nativeShape:
       'A `make` Effect — makeX(args): Effect<X, E, R> — that does `const dep = yield* Dep` and returns a closure-record of the operations; OR a Context.Service class + Layer for a genuine singleton. Pick by cardinality: N instances keyed by params -> make Effect; one shared instance -> Service+Layer. (A class is NOT wrong merely for existing — Schema classes, tagged errors, Context.Service subclasses are idiomatic. The smell is a class used as a SERVICE/CONSTRUCTION mechanism.)',
-    docs: 'requirements-management',
+    docs: ['requirements-management/services', 'requirements-management/layers'],
     nativeRef: 'Context.Service, Layer.effect, Layer (Context.ts / Layer.ts)',
   },
   {
     key: 'manual-di',
     grep: "a dependency (httpClient, clock, logger, db, client, ConfigProvider/config source, env object) carried as a constructor arg or as a field/parameter on a config/options object, resolved at one layer and threaded down — INCLUDING a provider parameterised so the SAME code path takes the real value in prod and a fixture in tests (e.g. a layer/function taking an `env`/`provider` arg fed the real source in prod and a fixture in tests)",
     smell:
-      'A dependency carried as a constructor argument, config-object field, or threaded parameter instead of provided through the Effect DI mechanism (declared in the requirements R channel, provided by a Layer). Composition is manual DI threading, not `yield* Service` / Layer provision, so the requirement is not type-enforced — the thing can be built without its dependency. This is GENERAL, not config-specific: the idiomatic way to provide ANY dependency is a real Layer in prod and a fixture Layer at the TEST boundary — never a parameter threaded through the construction path to unify the two. A telltale instance is a `ConfigProvider` (or any env / clock / client / logger source) parameterised so prod passes the real source and tests pass a fixture through the SAME function: prod should provide the real source directly (e.g. `ConfigProvider.fromEnv`, the live service Layer) and tests should override at their OWN boundary (e.g. `ConfigProvider.fromEnvRecord` via `ConfigProvider.layer` or `Effect.provideService(ConfigProvider.ConfigProvider, …)`, a fixture service Layer). The threaded parameter, an `as`-cast that reads the raw source in prod (`process.env as EnvLike`), and any converter that exists only to feed the unified path are all artifacts of the smell.',
+      'A dependency carried as a constructor argument, config-object field, or threaded parameter instead of provided through the Effect DI mechanism (declared in the requirements R channel, provided by a Layer). Composition is manual DI threading, not `yield* Service` / Layer provision, so the requirement is not type-enforced — the thing can be built without its dependency. This is GENERAL, not config-specific: the idiomatic way to provide ANY dependency is a real Layer in prod and a fixture Layer at the TEST boundary — never a parameter threaded through the construction path to unify the two. A telltale instance is a `ConfigProvider` (or any env / clock / client / logger source) parameterised so prod passes the real source and tests pass a fixture through the SAME function: prod should provide the real source directly (e.g. `ConfigProvider.fromEnv`, the live service Layer) and tests should override at their OWN boundary (e.g. `ConfigProvider.fromEnvRecord` via `ConfigProvider.layer` or `Effect.provideService(ConfigProvider.ConfigProvider, …)`, a fixture service Layer). The threaded parameter, an `as`-cast that reads the raw source in prod (`process.env as SomeEnv`), and any converter that exists only to feed the unified path are all artifacts of the smell.',
     nativeShape:
-      'Provide the dependency via the Effect DI mechanism, splitting prod and test at the EDGE rather than threading a parameter: prod composes the real Layer (`ConfigProvider.layer(ConfigProvider.fromEnv())`, the live `Context.Service` service Layer); tests override at the test boundary (`ConfigProvider.layer(ConfigProvider.fromEnvRecord(fixture))` or `Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnvRecord(fixture))`, a fixture Layer). The construction Effect.gen does `const dep = yield* Dep`; the dependency leaves the config/constructor/parameter list; composition cannot type-check without a Layer providing it. (Canonicals: HttpClient as a ZulipAdapterConfig field, comms-ui2 Part B; a ConfigProvider threaded as an `env` parameter instead of `fromEnv`-in-prod / `fromEnvRecord`-in-tests.)',
-    docs: 'requirements-management',
+      'Provide the dependency via the Effect DI mechanism, splitting prod and test at the EDGE rather than threading a parameter: prod composes the real Layer (`ConfigProvider.layer(ConfigProvider.fromEnv())`, the live `Context.Service` service Layer); tests override at the test boundary (`ConfigProvider.layer(ConfigProvider.fromEnvRecord(fixture))` or `Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnvRecord(fixture))`, a fixture Layer). The construction Effect.gen does `const dep = yield* Dep`; the dependency leaves the config/constructor/parameter list; composition cannot type-check without a Layer providing it. (Main\'s `zulipAdapter` in packages/zulip/adapter.ts shows the native shape: it reads `HttpClient` from context, not from its config. A telltale miss is a ConfigProvider threaded as an `env` parameter instead of `fromEnv`-in-prod / `fromEnvRecord`-in-tests.)',
+    docs: ['requirements-management/services', 'requirements-management/layers', 'configuration'],
     nativeRef: 'Effect requirements channel (R), Context.Service, Layer, ConfigProvider.layer, Effect.provideService(ConfigProvider.ConfigProvider, …), ConfigProvider.fromEnv / fromEnvRecord',
   },
   {
     key: 'throw-in-effect',
     grep: "throw new ... | a brand/smart constructor that throws | Schema.decodeUnknownSync / *Sync — INSIDE a function whose return type is Effect.Effect<...>",
     smell:
-      'A synchronous `throw` (or a throwing brand constructor, or a *Sync schema decode) inside a function that returns an Effect. The failure escapes the typed E channel and becomes a defect instead of a tracked, recoverable error. (Canonical: the two `throw new TypeError` in ZulipHttp at http.ts:376,447.)',
+      'A synchronous `throw` (or a throwing brand constructor, or a *Sync schema decode) inside a function that returns an Effect. The failure escapes the typed E channel and becomes a defect instead of a tracked, recoverable error.',
     nativeShape:
       'Move the failure into E: Effect.fail with a Data.TaggedError, a branded validator returning Effect<_, Schema.SchemaError>, or Schema.decodeUnknownEffect (Effect-returning). Reserve `throw`/Effect.die for genuine defects — an invariant that indicates a programmer bug, not a runtime input problem.',
     docs: 'error-management/expected-errors',
@@ -120,7 +120,7 @@ const STRUCTURAL_SMELLS = [
       'Shared or threaded state held in a reassigned `let` or a mutable class field where the value crosses an Effect/async boundary. Not referentially transparent; races under concurrency.',
     nativeShape:
       'Ref / SynchronizedRef for mutable state inside Effect, or thread the value functionally. NOTE: a pure local accumulator inside a single synchronous function that never crosses an Effect boundary is fine — do not flag those.',
-    docs: 'state-management',
+    docs: ['state-management/ref', 'state-management/synchronizedref'],
     nativeRef: 'Ref, SynchronizedRef',
   },
   {
@@ -130,7 +130,7 @@ const STRUCTURAL_SMELLS = [
       'Hand-rolled resource lifecycle: a try/finally or an explicit acquire-then-.close()/.dispose() pair managing a resource, instead of binding release to a scope so it is guaranteed and composes.',
     nativeShape:
       'Effect.acquireRelease + Scope, or a Layer finalizer (releases run in reverse order). Effect.scoped bounds the lifetime to the effect. Release then survives interruption and failure, which a bare finally may not.',
-    docs: 'resource-management',
+    docs: 'resource-management/scope',
     nativeRef: 'Effect.acquireRelease, Scope, Layer finalizer, Effect.scoped',
   },
 ]
@@ -251,7 +251,7 @@ const BEHAVIOUR_SMELLS = [
       'Concurrency with NO upper bound over a collection the program does not control — concurrency:"unbounded", or forking one fiber per item of an externally-sized list — fanning out onto a shared service. Under a large input this is a self-inflicted rate-limit / resource exhaustion (the repo already rate-limits the Zulip realm; an unbounded fan-out is the live hazard).',
     nativeShape:
       'A BOUNDED concurrency: Effect.all/forEach with { concurrency: <n> } (or a Semaphore from Semaphore.make) sized to what the downstream tolerates. NOTE: unbounded is fine for a provably small, fixed collection, or work that touches no shared/contended resource — flag it only when the size is externally driven AND the target is shared.',
-    docs: 'concurrency/basic-concurrency',
+    docs: ['concurrency/basic-concurrency', 'concurrency/semaphore'],
     nativeRef: 'Effect.all/forEach { concurrency: n }, Semaphore.make / Semaphore.withPermits',
   },
   {
@@ -372,7 +372,7 @@ const SYNTH_SCHEMA = {
 }
 
 // --- splitSurvivors: deterministic dedup + confidence split (test boundary) ---
-// Kept as a self-contained function so split-survivors.test.ts can extract and exercise the real
+// Kept as a self-contained function so scripts/effect-native-audit-split.test.ts can extract and exercise the real
 // source (this workflow runs as a sandbox-wrapped body — it has no module import seam).
 function splitSurvivors(survivors) {
   const bySite = new Map()
@@ -391,21 +391,26 @@ function splitSurvivors(survivors) {
 }
 // --- end splitSurvivors ---
 
-// Shared docs-grounding instruction. A slug resolves to ${DOCS_CLONE}/<slug> — a page (.mdx) or a
-// section directory (read every .mdx inside). null = the module is API-reference only, no prose.
-function docsInstruction(slug) {
-  if (!slug) {
+// --- docsInstruction: shared docs-grounding instruction ---
+// `docs` is one slug, a list of slugs, or null. A slug resolves to ${DOCS_CLONE}/<slug> — a page
+// (.mdx) or a section directory (read every .mdx inside). null = API-reference only, no prose.
+function docsInstruction(docs) {
+  const slugs = docs === null ? [] : [docs].flat()
+  if (slugs.length === 0) {
     return `This module is API-reference only — there is no prose docs page. Ground the when/why in
    the source inventory + JSDoc @example blocks (and the published API reference if you need it).`
   }
-  return `read the Effect docs at ${DOCS_CLONE}/${slug} — the design rationale (the *when & why*).
-   That path is EITHER a single page (read ${slug}.mdx) OR a section DIRECTORY: if it is a directory,
+  const paths = slugs.map((slug) => `${DOCS_CLONE}/${slug}`).join(', ')
+  const urls = slugs.map((slug) => `https://effect.website/docs/v4/${slug}`).join(', ')
+  return `read the Effect docs at ${paths} — the design rationale (the *when & why*).
+   Each path is EITHER a single page (read <path>.mdx) OR a section DIRECTORY: if it is a directory,
    read EVERY .mdx inside — those are the section's pages, and reading only the intro is NOT reading
    the docs (e.g. stream/ is creating + consuming + operations + error-handling + resourceful;
-   requirements-management/ is services + layers + default-services + layer-memoization). If
-   ${DOCS_CLONE} is absent (cloud/CI), WebFetch https://effect.website/docs/v4/${slug} plus its sibling
-   pages and set fellBackToFetch=true. The docs tell you WHEN a tool is right and when it is NOT.`
+   schema/ is getting-started + basic-usage + filters + transformations and more). If ${DOCS_CLONE} is absent (cloud/CI), WebFetch ${urls}
+   plus their sibling pages and set fellBackToFetch=true. The docs tell you WHEN a tool is right and
+   when it is NOT.`
 }
+// --- end docsInstruction ---
 
 function finderPrompt(d) {
   const srcList = d.src.map((s) => `${CLONE}/${s}`).join('\n  ')
