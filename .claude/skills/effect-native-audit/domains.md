@@ -61,7 +61,7 @@ a page or a section directory). `null` = API-reference only, no prose page (lean
 | `Chunk` | `Chunk.ts` | data-types/chunk |
 | `Option` | `Option.ts` | data-types/option |
 | `Result` | `Result.ts` | data-types/result |
-| `Predicate` | `Predicate.ts`, `Function.ts` | getting-started/building-pipelines |
+| `Predicate` | `Predicate.ts`, `Function.ts` | getting-started/building-pipelines, code-style/dual |
 | `String` | `String.ts` | — (API-ref only) |
 | `Number` | `Number.ts` | — (API-ref only) |
 | `Effect` | `Effect.ts` | code-style/control-flow |
@@ -72,7 +72,7 @@ a page or a section directory). `null` = API-reference only, no prose page (lean
 | `HttpClient` | `http/HttpClient.ts` + request/response | — (API-ref only) |
 | `Layer` | `Layer.ts`, `Context.ts` | requirements-management/services, requirements-management/layers |
 | `Match` | `Match.ts` | code-style/pattern-matching |
-| `Equal` | `Equal.ts`, `Order.ts`, `Hash.ts`, `Data.ts` | trait/ (section), behaviour/order, data-types/data |
+| `Equal` | `Equal.ts`, `Order.ts`, `Hash.ts`, `Data.ts` | trait/equal, trait/hash, behaviour/order, data-types/data |
 | `Ref` | `Ref.ts`, `SynchronizedRef.ts`, `TxRef.ts` | state-management/ref, state-management/synchronizedref |
 | `Duration` | `Duration.ts`, `Clock.ts`, `DateTime.ts` | data-types/duration, data-types/datetime, requirements-management/default-services |
 | `Cause` | `Cause.ts`, `Exit.ts` | data-types/cause, data-types/exit, error-management/two-error-types |
@@ -92,7 +92,7 @@ and its justified exceptions, then confirms each candidate by reading it.
 | `throw-in-effect` | `throw` / throwing brand / `*Sync` inside an Effect-returning fn | `Effect.fail` / `Data.TaggedError` / `Schema.decodeUnknownEffect` | error-management/expected-errors |
 | `internal-bridge` | `run*`/`tryPromise`/`decodeUnknownSync` at an internal seam | run only at the app edge; `HttpClient` at the network edge | getting-started/running-effects |
 | `mutable-state` | reassigned `let`/field as state across an Effect boundary | `Ref` / `SynchronizedRef` | state-management/ref, state-management/synchronizedref |
-| `imperative-lifecycle` | `try/finally` or explicit `.close()` for cleanup | `acquireRelease` / `Scope` / Layer finalizer | resource-management/scope |
+| `imperative-lifecycle` | `try/finally` or explicit `.close()` for cleanup | `acquireRelease` / `Scope` / Layer finalizer | resource-management/introduction, resource-management/scope |
 
 The framing doc for the whole axis is `getting-started/the-effect-type` — effects
 are lazy *descriptions*, not eagerly-executed state-deriving constructors.
@@ -110,10 +110,10 @@ at the gate; a refuted true smell is invisible. Each finding carries `blastRadiu
 |---|---|---|---|
 | `nullable-return` | `T \| null` / `\| undefined` as "maybe absent" | `Option<T>` (`Option.fromNullishOr` + combinators) | data-types/option |
 | `sentinel-or-throw` | sentinel (`-1`/`''`/`null`) or `throw` for expected absence in a **pure/sync** fn | `Option` / `Result` | data-types/result |
-| `flag-stringly-state` | booleans + optional fields, or ad-hoc string tags, allowing illegal states | `Data.taggedEnum` + `Match.exhaustive` | data-types/data |
+| `flag-stringly-state` | booleans + optional fields, or ad-hoc string tags, allowing illegal states | `Data.taggedEnum` + `Match.exhaustive` | data-types/data, code-style/pattern-matching |
 | `bare-primitive` | domain value as bare `string`/`number`, constraints enforced ad hoc | branded / refined type (`Schema.brand`, `Brand.nominal`, `Schema.NonEmptyString`…) | code-style/branded-types |
-| `in-place-mutation` | `push`/`splice`/`sort`/property writes building **pure data** | immutable build / persistent `Chunk`/`HashMap` / plain `readonly` objects | data-types/chunk |
-| `hand-equality` | field-by-field or `JSON.stringify` equality / stringified dedup | `Equal.equals` over plain objects, which Effect 4 compares by value, or `Data.Class` (value equality + `Hash`) | trait/equal |
+| `in-place-mutation` | `push`/`splice`/`sort`/property writes building **pure data** | immutable build / persistent `Chunk`/`HashMap` / plain `readonly` objects | data-types/chunk, data-types/hash-set |
+| `hand-equality` | field-by-field or `JSON.stringify` equality / stringified dedup | `Equal.equals` over plain objects, which Effect 4 compares by value, or `Data.Class` (value equality + `Hash`) | trait/equal, trait/hash, data-types/hash-set |
 | `data-first-helper` | helper wrapped in `(x) => f(cfg, x)` inside `pipe` because its signature is data-first | data-last (curried) signature / `dual` — clean `pipe` composition | code-style/dual |
 
 Three smells deliberately border an existing axis; each finder states its boundary
@@ -149,7 +149,7 @@ question and must be checked before flagging.
 | `unbounded-fanout` | `concurrency:"unbounded"` / fork-per-item over an externally-sized collection on a shared service | a **bounded** `{ concurrency: n }` / `Semaphore` (Zulip rate-limit hazard) | concurrency/basic-concurrency, concurrency/semaphore |
 | `unsupervised-fork` | forked fiber never joined/awaited, so failures are lost; a `forkChild` cut off when its short-lived parent ends; a `forkDetach` with no handle, which leaks | `forkScoped` / `forkIn` / `FiberSet` with failures observed; `forkDetach` only for work that must outlive its parent, handle held; often `Effect.all`/`race` | concurrency/fibers |
 | `unvalidated-boundary` | untrusted external data via `as`/`JSON.parse` with **no** decode | `Schema.decodeUnknownEffect` at the edge | schema/getting-started |
-| `untyped-error-channel` | `E` is `Error`/`unknown`/string, or `Effect.catch`/`orDie`/`ignore` swallows a recoverable typed failure | tagged `Data.TaggedError` union + `catchTag`/`Match`; handle, don't downgrade | error-management/two-error-types |
+| `untyped-error-channel` | `E` is `Error`/`unknown`/string, or `Effect.catch`/`orDie`/`ignore` swallows a recoverable typed failure | tagged `Data.TaggedError` union + `catchTag`/`Match`; handle, don't downgrade | error-management/two-error-types, error-management/expected-errors |
 
 Three smells border an existing axis; each finder states its boundary so they don't
 double-count (synthesis still dedups same `file:line`):
@@ -175,8 +175,8 @@ double-count (synthesis still dedups same `file:line`):
   when it sits on a present anchor (an untrusted value being cast, a typed `E` being
   swallowed). A dedicated resilience/observability audit would be a sibling skill.
 - Test files (`*.test.ts`) and `node_modules`. The sweep targets the non-test
-  source files under `packages/` (the `core`, `testing`, `zulip`, `memory`,
-  `mcp`, `plugin` workspace packages).
+  source files under `packages/` (the `core`, `testing`, `zulip`, `memory`
+  and `mcp` workspace packages).
   (Test-idiom quality — `@effect/vitest`, `TestClock`, layer-swapped doubles — is a
   real blind spot this audit does not cover.)
 

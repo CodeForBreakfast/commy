@@ -1,7 +1,7 @@
 export const meta = {
   name: 'effect-model-audit',
   description:
-    'Model-level type audit — the JUDGMENT sibling to effect-native-audit (the anchored regression net). Every effect-native-audit finder is anchor-driven (starts from a grep pattern), so it structurally CANNOT catch a defect with no lexical anchor — the address/observation role-conflation fixed by comms-ro14 (ChannelRef/ThreadRef/MessageRef conflating two directions via optionality) had none: every field was honest in isolation, the illegality was RELATIONAL. This skill keeps the catalogue\'s coverage-by-decomposition discipline (one bounded agent per enumerated cell, deterministic coverage) but CHANGES THE CELL from pattern to UNIT×LENS. A cheap DISCOVERY pre-pass enumerates every exported domain type and groups them into type-FAMILIES bundled with their full producer/consumer census (a verified PARTITION — every exported type in exactly one unit, checked as an equation, not trusted). Each unit is then run against four orthogonal value-space LENSES: L1 illegal-representable, L2 under-expressive, L3 role-coherence (census-driven — the ro14 catch), L4 boundary-honesty. The agent holds one unit + one lens and REASONS; it does not scan for a token. One adversarial refuter per finding, DEFAULT-SURFACED and EVIDENCE-GATED (refute anything lacking a named illegal value / missing state / disagreeing producer-consumer pair / specific boundary). Deterministic confidence partition, then synthesis writes a report for gated bead filing.',
+    'Model-level type audit — the JUDGMENT sibling to effect-native-audit (the anchored regression net). Every effect-native-audit finder is anchor-driven (starts from a grep pattern), so it structurally CANNOT catch a defect with no lexical anchor — an address/observation role-conflation (one thread type serving as both the address a caller supplies and the observation the substrate hands back, now split out as ObservedThread) had none: every field was honest in isolation, the illegality was RELATIONAL. This skill keeps the catalogue\'s coverage-by-decomposition discipline (one bounded agent per enumerated cell, deterministic coverage) but CHANGES THE CELL from pattern to UNIT×LENS. A cheap DISCOVERY pre-pass enumerates every exported domain type and groups them into type-FAMILIES bundled with their full producer/consumer census (a verified PARTITION — every exported type in exactly one unit, checked as an equation, not trusted). Each unit is then run against four orthogonal value-space LENSES: L1 illegal-representable, L2 under-expressive, L3 role-coherence (census-driven — the address/observation catch), L4 boundary-honesty. The agent holds one unit + one lens and REASONS; it does not scan for a token. One adversarial refuter per finding, DEFAULT-SURFACED and EVIDENCE-GATED (refute anything lacking a named illegal value / missing state / disagreeing producer-consumer pair / specific boundary). Deterministic confidence partition, then synthesis writes a report for gated bead filing.',
   phases: [
     { title: 'Discover', detail: 'enumerate exported domain types -> type-families w/ full producer/consumer census; verified PARTITION against the raw export list (assertPartition)' },
     { title: 'Reason', detail: 'one bounded agent per unit×lens cell — L1 illegal-representable, L2 under-expressive, L3 role-coherence, L4 boundary-honesty; reasons, does not grep' },
@@ -85,7 +85,7 @@ substrate hands back); a REQUEST vs a RESPONSE; a TRUSTED assembled form vs an U
 The tell is a PRODUCER that can legally construct a value which is ILLEGAL for some CONSUMER's role —
 e.g. an optional field a consumer in one role must always have, or a producer that fills a field the
 other role must leave empty. This is precisely the reasoning that isolation (L1, single type in a
-vacuum) skips — and it is exactly what let the comms-ro14 conflation through: every field was honest
+vacuum) skips — and it is exactly what lets an address/observation conflation through: every field was honest
 alone, the illegality was RELATIONAL across the census. Run this lens even when L1 found nothing.
 EVIDENCE REQUIRED: a SPECIFIC disagreeing producer/consumer PAIR (name both sites) and the concrete
 value one makes that the other cannot accept.`,
@@ -297,7 +297,7 @@ function lensFinderPrompt(unit, lens) {
   return `You are auditing ONE type-family — **${unit.key}** — through ONE value-space LENS —
 **${lens.id} ${lens.title}**. You hold the family's full producer/consumer census. You REASON about
 the value space; you do NOT scan for a token (that is the anchored sibling's job, and it structurally
-misses relational defects like the comms-ro14 address/observation conflation — which is why this skill
+misses relational defects like an address/observation conflation — which is why this skill
 exists).
 
 THE FAMILY (unit "${unit.key}"):

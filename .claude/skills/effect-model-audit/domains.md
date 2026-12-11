@@ -11,7 +11,7 @@ per `grep:` anchor). This skill decomposes by **unit × lens** instead: the cell
 one type-family (plus its full producer/consumer census) crossed with one
 value-space question. The agent **reasons** about the value space; it does **not**
 scan for a token. That is the whole divergence from the anchor-driven sibling, and
-the reason it can reach relational defects (comms-ro14) that have no lexical
+the reason it can reach relational defects, such as an address/observation conflation, that have no lexical
 anchor.
 
 ## The unit partition — a verified equation, not a trusted list
@@ -68,7 +68,7 @@ in **modelling principles** — not an Effect export inventory:
 |---|---|---|---|
 | **L1** Illegal-representable | Can this type represent a value that is **invalid** in the domain? | narrow the type so its admitted set = the domain's permitted set — required over optional, branded/refined over bare primitive, `Data.taggedEnum` over a boolean pair | strengthening-types §1 (invalid state unrepresentable); `data-types/data` |
 | **L2** Under-expressive | Is there a **legal** domain state this type **cannot** represent? | widen honestly — the missing variant added to a union, an `Option` where a field is genuinely optional, a discriminated case instead of a sentinel-filled required field | strengthening-types (finite set → union); `data-types/option`, `data-types/result` |
-| **L3** Role coherence | Do all producers and consumers mean the **same thing**, or is it two roles in a trenchcoat? | **split the roles** — an address type distinct from an observation type; a request type distinct from a response; a trusted-assembled form distinct from an untrusted inbound one | strengthening-types (parse at boundaries); the **comms-ro14** catch; DDD |
+| **L3** Role coherence | Do all producers and consumers mean the **same thing**, or is it two roles in a trenchcoat? | **split the roles** — an address type distinct from an observation type; a request type distinct from a response; a trusted-assembled form distinct from an untrusted inbound one | strengthening-types (parse at boundaries); the address/observation catch; DDD |
 | **L4** Boundary honesty | At a substrate/trust boundary, does the type's **role** demand a parsed-once strong type it lacks? | a `Schema.Struct` with required fields / branded members / a decoded-once refinement that the boundary **produces**, then flows unchecked inside | strengthening-types §3 (parse at boundaries, trust inside); `schema` design docs |
 
 ### Evidence each lens demands (the verify gate)
@@ -99,7 +99,7 @@ synthesis doesn't double-count (dedup is still by `file:line`).
   the producer/consumer walk). Do **not** suppress an L3 finding because L1 might
   also see it, nor an L1 finding because "L3 is the census lens" — surface both;
   synthesis dedups by `file:line`. **L3 earns its own seat precisely because
-  isolation-reasoning is what missed comms-ro14**: every field was honest alone,
+  isolation-reasoning misses an address/observation conflation**: every field was honest alone,
   so L1's vacuum could not see the conflation that only the census makes visible.
   L3 is run **even when L1 found nothing**.
 

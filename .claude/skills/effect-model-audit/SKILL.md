@@ -32,7 +32,7 @@ Four orthogonal **value-space lenses**, each run against each type-family:
   producer that can legally build a value that is *illegal for some consumer's
   role*. **This is the reasoning that isolation skips**: a type serving both roles
   can have every field honest alone while the illegality is *relational* across
-  the census. Main's port surface keeps the roles apart, with `ObservedThread`
+  the census. The port surface keeps the roles apart, with `ObservedThread`
   for the thread the substrate hands back.
 - **L4 Boundary honesty** — at a substrate/trust boundary, does the type's *role*
   demand a parsed-once strong representation (a `Schema.Struct` with required

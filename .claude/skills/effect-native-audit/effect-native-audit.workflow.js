@@ -42,7 +42,7 @@ const DOMAINS = [
   { key: 'Chunk', src: ['packages/effect/src/Chunk.ts'], docs: 'data-types/chunk' },
   { key: 'Option', src: ['packages/effect/src/Option.ts'], docs: 'data-types/option' },
   { key: 'Result', src: ['packages/effect/src/Result.ts'], docs: 'data-types/result' },
-  { key: 'Predicate', src: ['packages/effect/src/Predicate.ts', 'packages/effect/src/Function.ts'], docs: 'getting-started/building-pipelines' },
+  { key: 'Predicate', src: ['packages/effect/src/Predicate.ts', 'packages/effect/src/Function.ts'], docs: ['getting-started/building-pipelines', 'code-style/dual'] },
   { key: 'String', src: ['packages/effect/src/String.ts'], docs: null },
   { key: 'Number', src: ['packages/effect/src/Number.ts'], docs: null },
   // core combinators
@@ -55,7 +55,7 @@ const DOMAINS = [
   { key: 'HttpClient', src: ['packages/effect/src/http/HttpClient.ts', 'packages/effect/src/http/HttpClientRequest.ts', 'packages/effect/src/http/HttpClientResponse.ts'], docs: null },
   { key: 'Layer', src: ['packages/effect/src/Layer.ts', 'packages/effect/src/Context.ts'], docs: ['requirements-management/services', 'requirements-management/layers'] },
   { key: 'Match', src: ['packages/effect/src/Match.ts'], docs: 'code-style/pattern-matching' },
-  { key: 'Equal', src: ['packages/effect/src/Equal.ts', 'packages/effect/src/Order.ts', 'packages/effect/src/Hash.ts', 'packages/effect/src/Data.ts'], docs: ['trait', 'behaviour/order', 'data-types/data'] },
+  { key: 'Equal', src: ['packages/effect/src/Equal.ts', 'packages/effect/src/Order.ts', 'packages/effect/src/Hash.ts', 'packages/effect/src/Data.ts'], docs: ['trait/equal', 'trait/hash', 'behaviour/order', 'data-types/data'] },
   { key: 'Ref', src: ['packages/effect/src/Ref.ts', 'packages/effect/src/SynchronizedRef.ts', 'packages/effect/src/TxRef.ts'], docs: ['state-management/ref', 'state-management/synchronizedref'] },
   { key: 'Duration', src: ['packages/effect/src/Duration.ts', 'packages/effect/src/Clock.ts', 'packages/effect/src/DateTime.ts'], docs: ['data-types/duration', 'data-types/datetime', 'requirements-management/default-services'] },
   { key: 'Cause', src: ['packages/effect/src/Cause.ts', 'packages/effect/src/Exit.ts'], docs: ['data-types/cause', 'data-types/exit', 'error-management/two-error-types'] },
@@ -77,7 +77,7 @@ const STRUCTURAL_SMELLS = [
     key: 'oop-construction',
     grep: "class \\w+ with #private fields and a new-able constructor; methods returning Effect.Effect<...>",
     smell:
-      'A `new`-able class whose constructor synchronously derives state into private fields, with methods that return Effect. The leaves are Effect; the construction spine is OOP. (Main\'s `makeZulipHttp` in packages/zulip/http.ts is the native shape: it reads `HttpClient` from context and returns a record of operations.)',
+      'A `new`-able class whose constructor synchronously derives state into private fields, with methods that return Effect. The leaves are Effect; the construction spine is OOP. (`makeZulipHttp` in packages/zulip/http.ts is the native shape: it reads `HttpClient` from context and returns a record of operations.)',
     nativeShape:
       'A `make` Effect — makeX(args): Effect<X, E, R> — that does `const dep = yield* Dep` and returns a closure-record of the operations; OR a Context.Service class + Layer for a genuine singleton. Pick by cardinality: N instances keyed by params -> make Effect; one shared instance -> Service+Layer. (A class is NOT wrong merely for existing — Schema classes, tagged errors, Context.Service subclasses are idiomatic. The smell is a class used as a SERVICE/CONSTRUCTION mechanism.)',
     docs: ['requirements-management/services', 'requirements-management/layers'],
@@ -89,7 +89,7 @@ const STRUCTURAL_SMELLS = [
     smell:
       'A dependency carried as a constructor argument, config-object field, or threaded parameter instead of provided through the Effect DI mechanism (declared in the requirements R channel, provided by a Layer). Composition is manual DI threading, not `yield* Service` / Layer provision, so the requirement is not type-enforced — the thing can be built without its dependency. This is GENERAL, not config-specific: the idiomatic way to provide ANY dependency is a real Layer in prod and a fixture Layer at the TEST boundary — never a parameter threaded through the construction path to unify the two. A telltale instance is a `ConfigProvider` (or any env / clock / client / logger source) parameterised so prod passes the real source and tests pass a fixture through the SAME function: prod should provide the real source directly (e.g. `ConfigProvider.fromEnv`, the live service Layer) and tests should override at their OWN boundary (e.g. `ConfigProvider.fromEnvRecord` via `ConfigProvider.layer` or `Effect.provideService(ConfigProvider.ConfigProvider, …)`, a fixture service Layer). The threaded parameter, an `as`-cast that reads the raw source in prod (`process.env as SomeEnv`), and any converter that exists only to feed the unified path are all artifacts of the smell.',
     nativeShape:
-      'Provide the dependency via the Effect DI mechanism, splitting prod and test at the EDGE rather than threading a parameter: prod composes the real Layer (`ConfigProvider.layer(ConfigProvider.fromEnv())`, the live `Context.Service` service Layer); tests override at the test boundary (`ConfigProvider.layer(ConfigProvider.fromEnvRecord(fixture))` or `Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnvRecord(fixture))`, a fixture Layer). The construction Effect.gen does `const dep = yield* Dep`; the dependency leaves the config/constructor/parameter list; composition cannot type-check without a Layer providing it. (Main\'s `zulipAdapter` in packages/zulip/adapter.ts shows the native shape: it reads `HttpClient` from context, not from its config. A telltale miss is a ConfigProvider threaded as an `env` parameter instead of `fromEnv`-in-prod / `fromEnvRecord`-in-tests.)',
+      'Provide the dependency via the Effect DI mechanism, splitting prod and test at the EDGE rather than threading a parameter: prod composes the real Layer (`ConfigProvider.layer(ConfigProvider.fromEnv())`, the live `Context.Service` service Layer); tests override at the test boundary (`ConfigProvider.layer(ConfigProvider.fromEnvRecord(fixture))` or `Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnvRecord(fixture))`, a fixture Layer). The construction Effect.gen does `const dep = yield* Dep`; the dependency leaves the config/constructor/parameter list; composition cannot type-check without a Layer providing it. (`zulipAdapter` in packages/zulip/adapter.ts shows the native shape: it reads `HttpClient` from context, not from its config. A telltale miss is a ConfigProvider threaded as an `env` parameter instead of `fromEnv`-in-prod / `fromEnvRecord`-in-tests.)',
     docs: ['requirements-management/services', 'requirements-management/layers', 'configuration'],
     nativeRef: 'Effect requirements channel (R), Context.Service, Layer, ConfigProvider.layer, Effect.provideService(ConfigProvider.ConfigProvider, …), ConfigProvider.fromEnv / fromEnvRecord',
   },
@@ -130,7 +130,7 @@ const STRUCTURAL_SMELLS = [
       'Hand-rolled resource lifecycle: a try/finally or an explicit acquire-then-.close()/.dispose() pair managing a resource, instead of binding release to a scope so it is guaranteed and composes.',
     nativeShape:
       'Effect.acquireRelease + Scope, or a Layer finalizer (releases run in reverse order). Effect.scoped bounds the lifetime to the effect. Release then survives interruption and failure, which a bare finally may not.',
-    docs: 'resource-management/scope',
+    docs: ['resource-management/introduction', 'resource-management/scope'],
     nativeRef: 'Effect.acquireRelease, Scope, Layer finalizer, Effect.scoped',
   },
 ]
@@ -176,7 +176,7 @@ const MODELLING_SMELLS = [
       'A state/variant modelled as a bag of booleans + optional fields (isLoading, isError, data?, error?) or an ad-hoc string tag, so illegal combinations (loading AND error, data present in the error case) are representable and must be defended by convention. Make-illegal-states-unrepresentable is discarded.',
     nativeShape:
       'A discriminated union — Data.taggedEnum (or a Schema tagged union) with one variant per legal state, each carrying exactly its own data — consumed with Match.exhaustive so the compiler proves every case is handled. NOTE: a single optional field with no cross-field invariant is not this smell; the smell needs ≥2 fields whose combinations include illegal states.',
-    docs: 'data-types/data',
+    docs: ['data-types/data', 'code-style/pattern-matching'],
     nativeRef: 'Data.taggedEnum, Match.exhaustive, Schema tagged unions',
   },
   {
@@ -196,7 +196,7 @@ const MODELLING_SMELLS = [
       'Pure data assembled by in-place mutation — push/splice/sort/reverse into an array, or property writes onto an object, to build a value that is then returned or compared. The data is not modelled as immutable, so aliasing and accidental later mutation are possible and value-equality is unsafe. BOUNDARY vs structural mutable-state: that smell is reassigned state CROSSING an Effect/async boundary; this is mutation of pure data within sync code, a representation choice. If the mutated value crosses an Effect boundary, it is mutable-state, not this.',
     nativeShape:
       'Immutable construction: build with Array map/filter/reduce / spread, or use a persistent collection (Chunk, HashMap, HashSet) and `readonly` types; for value objects use plain `readonly` objects and arrays, which Effect 4 compares by value, so the result is immutable AND gets structural equality. NOTE: a pure local accumulator built and consumed entirely within one synchronous function, never aliased or returned by reference, is acceptable — flag it only when the mutable value escapes or is used where immutability/equality matters.',
-    docs: 'data-types/chunk',
+    docs: ['data-types/chunk', 'data-types/hash-set'],
     nativeRef: 'Array.map/filter/reduce, Chunk, HashMap, HashSet, readonly',
   },
   {
@@ -206,7 +206,7 @@ const MODELLING_SMELLS = [
       'Structural equality computed by hand — field-by-field comparison, JSON.stringify round-trips, or dedup/membership keyed on a stringified form — instead of declaring the type equatable. Brittle (field drift, key order, undefined vs absent) and not reusable. BOUNDARY vs the Equal SUBSTITUTION domain: that finder spots a reimplemented Equal/Hash helper; this spots a type whose REPRESENTATION should carry value-equality but does not — file as modelling.',
     nativeShape:
       'Make the type a value type — a plain readonly object, which Effect 4 compares by value, or a Data.Class (or implement Equal + Hash) — then use Equal.equals and the value-based HashSet/HashMap; equality and hashing come for free and stay correct as fields change. NOTE: comparing two genuinely-primitive scalars with === is fine — this is for structural/compound values.',
-    docs: 'trait/equal',
+    docs: ['trait/equal', 'trait/hash', 'data-types/hash-set'],
     nativeRef: 'Equal.equals, Data.Class, Hash, HashSet/HashMap',
   },
   {
@@ -281,7 +281,7 @@ const BEHAVIOUR_SMELLS = [
       'The typed E channel is not designed: it is `Error` / `unknown` / a string (so callers cannot exhaustively handle it), or a recoverable typed failure is swallowed/downgraded — Effect.catch that discards the error, orDie turning a tracked failure into a defect, ignore/Effect.option dropping it — losing the very tracking the E channel exists for. BORDER vs structural throw-in-effect: that is a raw `throw` escaping into a defect; this is the SHAPE and HANDLING of the typed channel itself.',
     nativeShape:
       'Model failures as a tagged union of Data.TaggedError variants in E, and handle them with catchTag / catchTags / Match so each case is addressed (or deliberately re-failed) — not blanket-swallowed. Reserve orDie/die for genuine defects. NOTE: a deliberately broad E at a top-level convergence point that maps everything to one user-facing report, or an Effect.catch that genuinely HANDLES (recovers + continues) rather than swallows, is fine.',
-    docs: 'error-management/two-error-types',
+    docs: ['error-management/two-error-types', 'error-management/expected-errors'],
     nativeRef: 'Data.TaggedError, Effect.catchTag/catchTags, Effect.fail vs Effect.die',
   },
 ]
