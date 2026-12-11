@@ -1,21 +1,20 @@
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { type BotName, ChannelNameSchema, ThreadNameSchema } from '@commy/core/ports'
-import { FileSystem } from '@effect/platform'
-import type { PlatformError } from '@effect/platform/Error'
 import {
   Array as Arr,
-  Config,
+  type Config,
   Context,
   Deferred,
   Effect,
+  FileSystem,
   Layer,
   Option,
-  type ParseResult,
   Schema,
 } from 'effect'
+import type { PlatformError } from 'effect/PlatformError'
 import { botNameConfig } from './bootstrap.ts'
 import { SessionId } from './session-id.ts'
+import { commyStateDirConfig } from './state-home.ts'
 import type { SubscribeIntent } from './subscribe-parser.ts'
 
 /**
@@ -42,7 +41,7 @@ import type { SubscribeIntent } from './subscribe-parser.ts'
  * is what marks a first launch. An empty record returns `Option.some([])`, NOT
  * `none`: a session whose narrows are all channel-wide has still run before,
  * and `seedDefaultsIfFresh` reads exactly that distinction. A file that exists
- * but cannot be parsed surfaces a `ParseError` rather than masquerading as
+ * but cannot be parsed surfaces a `SchemaError` rather than masquerading as
  * absent.
  *
  * Writes overwrite unconditionally — the latest snapshot is authoritative, so a
@@ -51,7 +50,7 @@ import type { SubscribeIntent } from './subscribe-parser.ts'
 export interface SubscriptionStore {
   read(): Effect.Effect<
     Option.Option<ReadonlyArray<SubscribeIntent>>,
-    PlatformError | ParseResult.ParseError
+    PlatformError | Schema.SchemaError
   >
   write(intents: ReadonlyArray<SubscribeIntent>): Effect.Effect<void, PlatformError>
 }
@@ -61,10 +60,10 @@ export interface SubscriptionStore {
  * reads it from context; the app layer registers {@link FileSubscriptionStoreLive}
  * in production, tests register a file-backed temp-dir store directly.
  */
-export class SubscriptionStoreTag extends Context.Tag('SubscriptionStore')<
+export class SubscriptionStoreTag extends Context.Service<
   SubscriptionStoreTag,
   SubscriptionStore
->() {}
+>()('SubscriptionStore') {}
 
 export interface FileSubscriptionStoreDeps {
   /** Directory the per-seat JSON files live under. Created lazily on first write. */
@@ -72,7 +71,7 @@ export interface FileSubscriptionStoreDeps {
   /**
    * The filesystem every read/write executes against, injected at
    * construction (mirroring cursor-store.ts). {@link FileSubscriptionStoreLive}
-   * reads it from context (`NodeContext.layer`, provided once in the app layer).
+   * reads it from context (`NodeServices.layer`, provided once in the app layer).
    */
   readonly fs: FileSystem.FileSystem
   /**
@@ -90,7 +89,7 @@ export interface FileSubscriptionStoreDeps {
  * `kind` mirroring `subscribe-parser.ts`; the branded name schemas decode
  * the persisted strings straight back into the in-memory intent type.
  */
-const SubscribeIntentSchema = Schema.Union(
+const SubscribeIntentSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('channel'), channelName: ChannelNameSchema }),
   Schema.Struct({
     kind: Schema.Literal('thread'),
@@ -98,7 +97,7 @@ const SubscribeIntentSchema = Schema.Union(
     threadName: ThreadNameSchema,
   }),
   Schema.Struct({ kind: Schema.Literal('new-topics-in-channel'), channelName: ChannelNameSchema }),
-)
+])
 
 /**
  * The retired `mentions` intent, still decodable so a set persisted before
@@ -107,13 +106,13 @@ const SubscribeIntentSchema = Schema.Union(
  */
 const RetiredMentionsSchema = Schema.Struct({ kind: Schema.Literal('mentions') })
 
-const PersistedIntentSchema = Schema.Union(SubscribeIntentSchema, RetiredMentionsSchema)
+const PersistedIntentSchema = Schema.Union([SubscribeIntentSchema, RetiredMentionsSchema])
 
 const isRetired = (
-  intent: Schema.Schema.Type<typeof PersistedIntentSchema>,
-): intent is Schema.Schema.Type<typeof RetiredMentionsSchema> => intent.kind === 'mentions'
+  intent: typeof PersistedIntentSchema.Type,
+): intent is typeof RetiredMentionsSchema.Type => intent.kind === 'mentions'
 
-const SubscriptionsFileSchema = Schema.parseJson(Schema.Array(PersistedIntentSchema))
+const SubscriptionsFileSchema = Schema.fromJsonString(Schema.Array(PersistedIntentSchema))
 
 /**
  * Shares the `commy plugin: <component> drop (<reason>) …` shape the event
@@ -130,7 +129,7 @@ const SubscriptionsFileSchema = Schema.parseJson(Schema.Array(PersistedIntentSch
  */
 const traceRetiredDiscards = (
   owner: string,
-  intents: ReadonlyArray<Schema.Schema.Type<typeof PersistedIntentSchema>>,
+  intents: ReadonlyArray<typeof PersistedIntentSchema.Type>,
 ): Effect.Effect<void> =>
   Effect.forEach(Arr.filter(intents, isRetired), (retired) =>
     Effect.logInfo(
@@ -141,8 +140,8 @@ const traceRetiredDiscards = (
 const decodeSubscriptionsFile = (
   owner: string,
   raw: string,
-): Effect.Effect<ReadonlyArray<SubscribeIntent>, ParseResult.ParseError> =>
-  Schema.decodeUnknown(SubscriptionsFileSchema)(raw).pipe(
+): Effect.Effect<ReadonlyArray<SubscribeIntent>, Schema.SchemaError> =>
+  Schema.decodeEffect(SubscriptionsFileSchema)(raw).pipe(
     Effect.tap((intents) => traceRetiredDiscards(owner, intents)),
     Effect.map(Arr.filter((intent) => !isRetired(intent))),
   )
@@ -156,13 +155,10 @@ const FILENAME_SAFE = /[^a-zA-Z0-9._-]/g
  */
 const subscriptionFilename = (owner: string): string => `${owner.replace(FILENAME_SAFE, '_')}.json`
 
-const isNotFound = (error: PlatformError | ParseResult.ParseError): boolean =>
-  error._tag === 'SystemError' && error.reason === 'NotFound'
-
 /**
  * Read and decode the subscription file at `path`. A missing file becomes
  * `Option.none`; a present-but-unparseable file fails with the decode's
- * `ParseError`. Other filesystem failures propagate as `PlatformError`.
+ * `SchemaError`. Other filesystem failures propagate as `PlatformError`.
  */
 const readSubscriptions = (
   fs: FileSystem.FileSystem,
@@ -170,12 +166,14 @@ const readSubscriptions = (
   path: string,
 ): Effect.Effect<
   Option.Option<ReadonlyArray<SubscribeIntent>>,
-  PlatformError | ParseResult.ParseError
+  PlatformError | Schema.SchemaError
 > =>
   fs.readFileString(path).pipe(
     Effect.flatMap((raw) => decodeSubscriptionsFile(owner, raw)),
     Effect.asSome,
-    Effect.catchIf(isNotFound, () => Effect.succeed(Option.none<ReadonlyArray<SubscribeIntent>>())),
+    Effect.catchReason('PlatformError', 'NotFound', () =>
+      Effect.succeed(Option.none<ReadonlyArray<SubscribeIntent>>()),
+    ),
   )
 
 export const createFileSubscriptionStore = (deps: FileSubscriptionStoreDeps): SubscriptionStore => {
@@ -187,7 +185,7 @@ export const createFileSubscriptionStore = (deps: FileSubscriptionStoreDeps): Su
 
   const write: SubscriptionStore['write'] = (intents) =>
     Effect.flatMap(owner, (key) =>
-      Schema.encode(SubscriptionsFileSchema)(intents).pipe(
+      Schema.encodeEffect(SubscriptionsFileSchema)(intents).pipe(
         Effect.orDie,
         Effect.tap(() => fs.makeDirectory(dir, { recursive: true })),
         Effect.flatMap((raw) => fs.writeFileString(pathFor(key), raw)),
@@ -197,24 +195,11 @@ export const createFileSubscriptionStore = (deps: FileSubscriptionStoreDeps): Su
   return { read, write }
 }
 
-const STATE_SEGMENT = 'commy'
-
-/**
- * The XDG state-home base, read from the ambient ConfigProvider at the boot
- * edge — identical to cursor-store's. `XDG_STATE_HOME` is the base; an unset
- * or empty value falls back to `<home>/.local/state`.
- */
-const stateBaseConfig: Config.Config<string> = Config.nonEmptyString('XDG_STATE_HOME').pipe(
-  Config.withDefault(join(homedir(), '.local', 'state')),
-)
-
 /**
  * Subscription directory under the XDG state home. The plugin owns
  * `<state-home>/commy/subscriptions` and writes only there.
  */
-export const subscriptionDirConfig: Config.Config<string> = stateBaseConfig.pipe(
-  Config.map((base) => join(base, STATE_SEGMENT, 'subscriptions')),
-)
+export const subscriptionDirConfig: Config.Config<string> = commyStateDirConfig('subscriptions')
 
 /**
  * Production subscription-store layer: a file-backed store under the XDG
@@ -223,8 +208,8 @@ export const subscriptionDirConfig: Config.Config<string> = stateBaseConfig.pipe
  * seat's bot name from context and injects them into the store at
  * construction.
  *
- * Both dir configs always yield a value (`withDefault` covers the unset/empty
- * case), so a residual `ConfigError` here means the config source itself is
+ * Both dir configs always yield a value (an unset or empty `XDG_STATE_HOME`
+ * falls back to the home directory), so a residual `ConfigError` here means the config source itself is
  * unavailable — an unrecoverable boot fault, defected with `orDie` to keep the
  * layer's error channel `never`. An invalid bot name is `parseEnv`'s to
  * report, and it refuses boot, so here it reads as no bot name.

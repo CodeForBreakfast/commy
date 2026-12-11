@@ -9,20 +9,22 @@ import type {
   RealmUrl as RealmUrlType,
 } from '@commy/zulip/http'
 import { apiKeySchema, botEmailSchema, realmUrlSchema } from '@commy/zulip/http'
-import { Command, type CommandExecutor, type HttpClient } from '@effect/platform'
 import {
+  Array as Arr,
   Config,
-  ConfigError,
+  ConfigProvider,
   Context,
   Data,
   Effect,
-  Either,
   Layer,
   Option,
-  ParseResult,
   Redacted,
+  Result,
   Schema,
+  SchemaIssue,
 } from 'effect'
+import type { HttpClient } from 'effect/http'
+import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import type { NarrowSet } from './narrow-set.ts'
 import { buildQueueStateHooks } from './queue-state-hooks.ts'
 import { QueueStateStoreTag } from './queue-state-store.ts'
@@ -68,7 +70,7 @@ export type ProjectSlug = string & { readonly [ProjectSlugBrand]: never }
  * ask in exchange for making malformed identities unrepresentable
  * downstream.
  */
-const SessionIdSchema = Schema.UUID.pipe(Schema.brand('SessionId'))
+const SessionIdSchema = Schema.String.check(Schema.isGUID()).pipe(Schema.brand('SessionId'))
 export type SessionId = typeof SessionIdSchema.Type
 
 /**
@@ -94,7 +96,7 @@ export const parseSessionId: (raw: unknown) => Option.Option<SessionId> =
  */
 export const readBootSessionId: Effect.Effect<Option.Option<SessionId>> = Effect.orElseSucceed(
   Effect.map(
-    Config.option(Config.string('CLAUDE_CODE_SESSION_ID')),
+    Config.option(Config.String('CLAUDE_CODE_SESSION_ID')),
     Option.flatMap(parseSessionId),
   ),
   () => Option.none<SessionId>(),
@@ -173,71 +175,68 @@ const placeholderMessage = (key: string, raw?: string): string =>
   `in .mcp.json; host-env vars like \${CLAUDE_CODE_SESSION_ID} must be inherited from ` +
   `the parent environment instead.`
 
-/**
- * A host-env placeholder the host failed to expand is a genuine misconfig:
- * reject it as `InvalidData` carrying the diagnostic wording so it surfaces in
- * the `EnvConfigError`. Applied to every key whose value the host is meant to
- * have substituted.
- */
-const rejectPlaceholder = (key: string): ((self: Config.Config<string>) => Config.Config<string>) =>
-  Config.validate({
-    message: placeholderMessage(key),
-    validation: (value: string) => !placeholderShape.test(value),
-  })
-
-const renderConfigError = (error: ConfigError.ConfigError): ReadonlyArray<string> => {
-  const leaf = (path: ReadonlyArray<string>, message: string): string =>
-    path.length === 0 ? message : `${path.join('.')}: ${message}`
-  const walk = (node: ConfigError.ConfigError): ReadonlyArray<string> => {
-    switch (node._op) {
-      case 'And':
-      case 'Or':
-        return [...walk(node.left), ...walk(node.right)]
-      default:
-        return [leaf(node.path, node.message)]
-    }
-  }
-  return walk(error)
-}
-
-/**
- * Required brand field: read the raw string under `key`, reject an
- * unsubstituted host-env placeholder, then decode through the foundation brand
- * schema. A missing key surfaces as `MissingData`; a malformed value as
- * `InvalidData` carrying the schema's formatted message under `key`.
- */
-const requiredBrand = <Brand extends string, I extends string>(
-  key: string,
-  schema: Schema.Schema<I, string>,
-  brand: (value: I) => Brand,
-): Config.Config<Brand> => {
-  const decode = ParseResult.decodeUnknownEither(schema)
-  return Config.string(key).pipe(
-    rejectPlaceholder(key),
-    Config.mapOrFail((value) =>
-      decode(value).pipe(
-        Either.mapBoth({
-          onLeft: (issue) =>
-            ConfigError.InvalidData([key], ParseResult.TreeFormatter.formatIssueSync(issue)),
-          onRight: brand,
-        }),
-      ),
+/** A value under `key` that the config source holds but commy cannot use. */
+const invalid = (key: string, message: string): Config.ConfigError =>
+  new Config.ConfigError(
+    new Schema.SchemaError(
+      new SchemaIssue.Pointer([key], new SchemaIssue.InvalidValue({ message })),
     ),
   )
+
+/**
+ * A string the host was meant to substitute. An unexpanded host-env
+ * placeholder is a genuine misconfig, so it fails carrying the diagnostic
+ * wording into the `EnvConfigError`.
+ */
+const hostString = (key: string) =>
+  Schema.String.check(
+    Schema.makeFilter((value: string) => !placeholderShape.test(value) || placeholderMessage(key)),
+  )
+
+/** A host-substituted string that must not be blank when set. */
+const nonEmptyHostString = (key: string) =>
+  Schema.String.check(Schema.isNonEmpty({ message: `${key} must not be empty when set` })).pipe(
+    Schema.decodeTo(hostString(key)),
+  )
+
+/**
+ * Fails with "is not set" where the source holds nothing under `key`. Every
+ * environment value is a string, so without this an absent key would read as
+ * a value of the wrong type.
+ */
+const required =
+  (key: string) =>
+  <A>(self: Config.Config<A>): Config.Config<A> =>
+    Config.option(self).pipe(
+      Config.mapEffect(
+        Option.match({
+          onNone: () => Effect.fail(invalid(key, `${key} is not set`)),
+          onSome: Effect.succeed,
+        }),
+      ),
+    )
+
+const formatIssue = SchemaIssue.makeFormatterDefault()
+
+/** One line per failure, led by the key it concerns. */
+const renderConfigError = (error: Config.ConfigError): string => {
+  if (!Schema.isSchemaError(error.cause)) return error.cause.message
+  const issue = error.cause.issue
+  return issue._tag === 'Pointer'
+    ? `${issue.path.map(String).join('.')}: ${formatIssue(issue.issue)}`
+    : formatIssue(issue)
 }
 
 /**
- * Strict non-empty, non-placeholder string under `key`. A missing key is
- * `MissingData`; an empty or placeholder value is `InvalidData`.
+ * Required brand field: the host-substituted string under `key`, decoded
+ * through the foundation brand schema.
  */
+const requiredBrand = <A>(key: string, schema: Schema.Codec<A, string>): Config.Config<A> =>
+  Config.schema(hostString(key).pipe(Schema.decodeTo(schema)), key).pipe(required(key))
+
+/** Strict non-empty, non-placeholder string under `key`. */
 const nonEmptyString = (key: string): Config.Config<string> =>
-  Config.string(key).pipe(
-    Config.validate({
-      message: `${key} must not be empty when set`,
-      validation: (value: string) => value.length > 0,
-    }),
-    rejectPlaceholder(key),
-  )
+  Config.schema(nonEmptyHostString(key), key)
 
 /**
  * Optional value that, when present, must be non-empty and not a placeholder.
@@ -259,17 +258,22 @@ const optionalNonEmpty = (key: string): Config.Config<Option.Option<string>> =>
  * Genuine misconfigs — host-env placeholders like `${CLAUDE_CODE_SESSION_ID}`
  * that the host doesn't substitute — still reject.
  */
-const userConfigString = (key: string): Config.Config<string> =>
-  Config.string(key).pipe(
-    Config.mapOrFail((value) => {
-      if (value.length === 0 || userConfigPlaceholderShape.test(value)) {
-        return Either.left(ConfigError.MissingData([key], `${key} is unset`))
-      }
-      if (placeholderShape.test(value)) {
-        return Either.left(ConfigError.InvalidData([key], placeholderMessage(key, value)))
-      }
-      return Either.right(value)
-    }),
+const userConfigString = (key: string): Config.Config<Option.Option<string>> =>
+  Config.option(Config.String(key)).pipe(
+    Config.mapEffect(
+      Option.match({
+        onNone: () => Effect.succeedNone,
+        onSome: (value) => {
+          if (value.length === 0 || userConfigPlaceholderShape.test(value)) {
+            return Effect.succeedNone
+          }
+          if (placeholderShape.test(value)) {
+            return Effect.fail(invalid(key, placeholderMessage(key, value)))
+          }
+          return Effect.succeedSome(value)
+        },
+      }),
+    ),
   )
 
 /**
@@ -297,16 +301,17 @@ const USER_CONFIG_SUFFIX = '_USER_CONFIG'
  * from clobbering a bare `KEY` the operator set by other means (a pane env, a
  * systemd unit). A host that is not the plugin sets only the bare key and is
  * served by the fallback.
+ *
+ * Only "unset" falls through. A genuine misconfig under the suffixed key — an
+ * unsubstituted host-env placeholder — still fails loudly rather than being
+ * masked by whatever the bare name happens to hold.
  */
 const optionalUserConfig = (key: string): Config.Config<Option.Option<string>> =>
-  Config.option(
-    userConfigString(`${key}${USER_CONFIG_SUFFIX}`).pipe(
-      Config.orElseIf({
-        // Only "unset" falls through. A genuine misconfig under the suffixed
-        // key — an unsubstituted host-env placeholder — still fails loudly
-        // rather than being masked by whatever the bare name happens to hold.
-        if: ConfigError.isMissingDataOnly,
-        orElse: () => userConfigString(key),
+  userConfigString(`${key}${USER_CONFIG_SUFFIX}`).pipe(
+    Config.flatMap(
+      Option.match({
+        onNone: () => userConfigString(key),
+        onSome: (value) => Config.succeed(Option.some(value)),
       }),
     ),
   )
@@ -323,19 +328,14 @@ const QUEUE_IDLE_TIMEOUT_DEFAULT_SECS = 86400
  */
 const queueIdleTimeoutSecs = (key: string): Config.Config<number> =>
   optionalUserConfig(key).pipe(
-    Config.mapOrFail((option) =>
-      Option.match(option, {
-        onNone: () => Either.right(QUEUE_IDLE_TIMEOUT_DEFAULT_SECS),
+    Config.mapEffect(
+      Option.match({
+        onNone: () => Effect.succeed(QUEUE_IDLE_TIMEOUT_DEFAULT_SECS),
         onSome: (raw) => {
           const parsed = Number(raw)
           return Number.isInteger(parsed) && parsed > 0
-            ? Either.right(Math.min(parsed, MAX_QUEUE_TIMEOUT_SECS))
-            : Either.left(
-                ConfigError.InvalidData(
-                  [key],
-                  `${key} must be a positive integer — received: ${raw}`,
-                ),
-              )
+            ? Effect.succeed(Math.min(parsed, MAX_QUEUE_TIMEOUT_SECS))
+            : Effect.fail(invalid(key, `${key} must be a positive integer — received: ${raw}`))
         },
       }),
     ),
@@ -343,19 +343,14 @@ const queueIdleTimeoutSecs = (key: string): Config.Config<number> =>
 
 const optionalNonNegativeInt = (key: string): Config.Config<Option.Option<number>> =>
   optionalUserConfig(key).pipe(
-    Config.mapOrFail((option) =>
-      Option.match(option, {
-        onNone: () => Either.right(Option.none<number>()),
+    Config.mapEffect(
+      Option.match({
+        onNone: () => Effect.succeedNone,
         onSome: (raw) => {
           const parsed = Number(raw)
           return Number.isInteger(parsed) && parsed >= 0
-            ? Either.right(Option.some(parsed))
-            : Either.left(
-                ConfigError.InvalidData(
-                  [key],
-                  `${key} must be a non-negative integer — received: ${raw}`,
-                ),
-              )
+            ? Effect.succeedSome(parsed)
+            : Effect.fail(invalid(key, `${key} must be a non-negative integer — received: ${raw}`))
         },
       }),
     ),
@@ -368,61 +363,43 @@ const optionalNonNegativeInt = (key: string): Config.Config<Option.Option<number
  */
 const optionalBotName = (key: string): Config.Config<Option.Option<BotName>> =>
   optionalNonEmpty(key).pipe(
-    Config.mapOrFail((option) =>
-      Option.match(option, {
-        onNone: () => Either.right(Option.none<BotName>()),
+    Config.mapEffect(
+      Option.match({
+        onNone: () => Effect.succeedNone,
         onSome: (raw) =>
-          Either.fromOption(parseBotName(raw), () =>
-            ConfigError.InvalidData(
-              [key],
-              `${key} must be substrate-safe (lowercase ASCII, digits, dashes, underscores; starts with letter; max 40 chars) — received: ${raw}`,
-            ),
-          ).pipe(Either.map(Option.some)),
+          Option.match(parseBotName(raw), {
+            onNone: () =>
+              Effect.fail(
+                invalid(
+                  key,
+                  `${key} must be substrate-safe (lowercase ASCII, digits, dashes, underscores; starts with letter; max 40 chars) — received: ${raw}`,
+                ),
+              ),
+            onSome: Effect.succeedSome,
+          }),
       }),
     ),
   )
 
 /**
  * Optional, `Redacted`-wrapped api key under `key` (attach mode).
- * Missing ⇒ `None`; empty / placeholder / malformed ⇒ `InvalidData`, mirroring
+ * Missing ⇒ `None`; empty / placeholder / malformed ⇒ a failure, mirroring
  * `optionalBotName`. The supplied secret is masked the same way the minter key
  * is, so it never lands in a log line.
  */
-const optionalApiKey = (
-  key: string,
-): Config.Config<Option.Option<Redacted.Redacted<ApiKeyType>>> => {
-  const decode = ParseResult.decodeUnknownEither(apiKeySchema)
-  return optionalNonEmpty(key).pipe(
-    Config.mapOrFail((option) =>
-      Option.match(option, {
-        onNone: () => Either.right(Option.none<Redacted.Redacted<ApiKeyType>>()),
-        onSome: (raw) =>
-          decode(raw).pipe(
-            Either.mapBoth({
-              onLeft: (issue) =>
-                ConfigError.InvalidData([key], ParseResult.TreeFormatter.formatIssueSync(issue)),
-              onRight: (value) => Option.some(Redacted.make(value as ApiKeyType)),
-            }),
-          ),
-      }),
-    ),
-  )
-}
+const optionalApiKey = (key: string): Config.Config<Option.Option<Redacted.Redacted<ApiKeyType>>> =>
+  Config.option(
+    Config.schema(nonEmptyHostString(key).pipe(Schema.decodeTo(apiKeySchema)), key),
+  ).pipe(Config.map(Option.map(Redacted.make)))
 
 /** A pinned seat's bot name, or none for an ephemeral seat. */
 export const botNameConfig: Config.Config<Option.Option<BotName>> =
   optionalBotName('COMMY_BOT_NAME')
 
-const envConfig: Config.Config<ParsedEnv> = Config.all({
-  realmUrl: requiredBrand('ZULIP_SITE', realmUrlSchema, (v): RealmUrlType => v as RealmUrlType),
-  minterEmail: requiredBrand(
-    'ZULIP_MINTER_EMAIL',
-    botEmailSchema,
-    (v): BotEmailType => v as BotEmailType,
-  ),
-  minterApiKey: Config.redacted(
-    requiredBrand('ZULIP_MINTER_API_KEY', apiKeySchema, (v): ApiKeyType => v as ApiKeyType),
-  ),
+const envFields = {
+  realmUrl: requiredBrand('ZULIP_SITE', realmUrlSchema),
+  minterEmail: requiredBrand('ZULIP_MINTER_EMAIL', botEmailSchema),
+  minterApiKey: requiredBrand('ZULIP_MINTER_API_KEY', apiKeySchema).pipe(Config.map(Redacted.make)),
   botName: botNameConfig,
   botApiKey: optionalApiKey('COMMY_BOT_API_KEY'),
   subscribe: optionalUserConfig('COMMY_SUBSCRIBE'),
@@ -431,59 +408,81 @@ const envConfig: Config.Config<ParsedEnv> = Config.all({
   queueIdleTimeoutSecs: queueIdleTimeoutSecs('COMMY_QUEUE_IDLE_TIMEOUT_SECS'),
   downloadDir: optionalNonEmpty('COMMY_DOWNLOAD_DIR'),
   uploadDir: optionalNonEmpty('COMMY_UPLOAD_DIR'),
-}).pipe(
-  Config.mapOrFail((raw) => {
-    // Attach mode needs both halves: a key with no name has no identity to bind
-    // to, so reject it rather than silently ignore the supplied secret.
-    if (Option.isSome(raw.botApiKey) && Option.isNone(raw.botName)) {
-      return Either.left(
-        ConfigError.InvalidData(
-          ['COMMY_BOT_API_KEY'],
-          'COMMY_BOT_API_KEY requires COMMY_BOT_NAME — the key identifies which provisioned persona to attach to',
-        ),
-      )
-    }
-    const project = Option.flatMap(raw.project, sanitiseProjectSlug)
-    return Either.right({
-      realmUrl: raw.realmUrl,
-      minterEmail: raw.minterEmail,
-      minterApiKey: raw.minterApiKey,
-      queueIdleTimeoutSecs: raw.queueIdleTimeoutSecs,
-      ...Option.match(raw.botName, { onNone: () => ({}), onSome: (botName) => ({ botName }) }),
-      ...(Option.isSome(raw.botName) && Option.isSome(raw.botApiKey)
-        ? { attachIdentity: { name: raw.botName.value, apiKey: raw.botApiKey.value } }
-        : {}),
-      ...Option.match(raw.subscribe, {
-        onNone: () => ({}),
-        onSome: (subscribe) => ({ subscribe }),
-      }),
-      ...Option.match(project, { onNone: () => ({}), onSome: (slug) => ({ project: slug }) }),
-      ...Option.match(raw.catchupWindowSeconds, {
-        onNone: () => ({}),
-        onSome: (catchupWindowSeconds) => ({ catchupWindowSeconds }),
-      }),
-      ...Option.match(raw.downloadDir, {
-        onNone: () => ({}),
-        onSome: (downloadDir) => ({ downloadDir }),
-      }),
-      ...Option.match(raw.uploadDir, {
-        onNone: () => ({}),
-        onSome: (uploadDir) => ({ uploadDir }),
-      }),
-    })
-  }),
-)
+}
+
+type RawEnv = { readonly [K in keyof typeof envFields]: Config.Success<(typeof envFields)[K]> }
+
+const toParsedEnv = (raw: RawEnv): Effect.Effect<ParsedEnv, EnvConfigError> => {
+  // Attach mode needs both halves: a key with no name has no identity to bind
+  // to, so reject it rather than silently ignore the supplied secret.
+  if (Option.isSome(raw.botApiKey) && Option.isNone(raw.botName)) {
+    return Effect.fail(
+      envConfigError([
+        'COMMY_BOT_API_KEY: COMMY_BOT_API_KEY requires COMMY_BOT_NAME — the key identifies which provisioned persona to attach to',
+      ]),
+    )
+  }
+  const project = Option.flatMap(raw.project, sanitiseProjectSlug)
+  return Effect.succeed({
+    realmUrl: raw.realmUrl,
+    minterEmail: raw.minterEmail,
+    minterApiKey: raw.minterApiKey,
+    queueIdleTimeoutSecs: raw.queueIdleTimeoutSecs,
+    ...Option.match(raw.botName, { onNone: () => ({}), onSome: (botName) => ({ botName }) }),
+    ...(Option.isSome(raw.botName) && Option.isSome(raw.botApiKey)
+      ? { attachIdentity: { name: raw.botName.value, apiKey: raw.botApiKey.value } }
+      : {}),
+    ...Option.match(raw.subscribe, {
+      onNone: () => ({}),
+      onSome: (subscribe) => ({ subscribe }),
+    }),
+    ...Option.match(project, { onNone: () => ({}), onSome: (slug) => ({ project: slug }) }),
+    ...Option.match(raw.catchupWindowSeconds, {
+      onNone: () => ({}),
+      onSome: (catchupWindowSeconds) => ({ catchupWindowSeconds }),
+    }),
+    ...Option.match(raw.downloadDir, {
+      onNone: () => ({}),
+      onSome: (downloadDir) => ({ downloadDir }),
+    }),
+    ...Option.match(raw.uploadDir, {
+      onNone: () => ({}),
+      onSome: (uploadDir) => ({ uploadDir }),
+    }),
+  })
+}
+
+/**
+ * The plugin's config source: the process environment, or `env` in a test.
+ * An empty value stays a value, so a blank required or pinned var is reported
+ * as a misconfig rather than read as unset. Where blank means unset, the
+ * reader says so itself.
+ */
+export const envConfigProvider = (
+  env?: Record<string, string | undefined>,
+): ConfigProvider.ConfigProvider =>
+  env === undefined
+    ? ConfigProvider.fromEnv({ preserveEmptyStrings: true })
+    : ConfigProvider.fromEnvRecord(env, { preserveEmptyStrings: true })
 
 /**
  * Parse the plugin's env into `ParsedEnv`, reading the ambient
- * ConfigProvider set at the boot edge — `PlatformLive` in production
- * (`ConfigProvider.fromEnv()` over `process.env`), a fixture
- * `ConfigProvider.fromMap` layer in tests. A missing required var
- * surfaces as `MissingData`, a malformed one as `InvalidData`; both
- * render into the `EnvConfigError`.
+ * ConfigProvider set at the boot edge — {@link envConfigProvider} over
+ * `process.env` in production, over a fixture env in tests. Every field is read, so one
+ * `EnvConfigError` names every missing or malformed var at once.
  */
-export const parseEnv: Effect.Effect<ParsedEnv, EnvConfigError> = envConfig.pipe(
-  Effect.mapError((error) => envConfigError(renderConfigError(error))),
+export const parseEnv: Effect.Effect<ParsedEnv, EnvConfigError> = Effect.all(envFields, {
+  mode: 'result',
+}).pipe(
+  Effect.flatMap((results) =>
+    Result.match(Result.all(results), {
+      onSuccess: toParsedEnv,
+      onFailure: () =>
+        Effect.fail(
+          envConfigError(Arr.map(Arr.getFailures(Object.values(results)), renderConfigError)),
+        ),
+    }),
+  ),
 )
 
 /**
@@ -555,7 +554,7 @@ export interface DeriveProjectDeps {
   /**
    * Git-context probe. Injected in tests; defaults to a real `git` shell-out
    * at runtime. The default ({@link readGitContext}) requires a
-   * `CommandExecutor`; `server.ts` provides it once from context, so the
+   * `ChildProcessSpawner`; `server.ts` provides it once from context, so the
    * probe seen here is already executor-satisfied (`R = never`).
    */
   readonly readGitContext: (cwd: string) => Effect.Effect<GitContext>
@@ -606,40 +605,40 @@ export const deriveProject = (
 }
 
 /**
- * Trimmed stdout of `git -C <cwd> <args…>`, on the Effect-native command
- * executor. A non-zero git exit (e.g. not a repo, no origin remote) yields
- * empty stdout — git's diagnostics go to its piped, undrained stderr — and a
- * spawn failure (no `git` on PATH) is caught to the same empty string. So the
+ * Trimmed stdout of `git -C <cwd> <args…>`, on the Effect-native child-process
+ * spawner. A non-zero git exit (e.g. not a repo, no origin remote) yields
+ * empty stdout — the spawner reads and discards git's diagnostics on stderr —
+ * and a spawn failure (no `git` on PATH) is caught to the same empty string. So the
  * caller reads "no output" as the single failure signal.
  */
 const gitStdout = (
   cwd: string,
   args: ReadonlyArray<string>,
-): Effect.Effect<string, never, CommandExecutor.CommandExecutor> =>
-  Command.make('git', '-C', cwd, ...args).pipe(
-    Command.stderr('pipe'),
-    Command.string,
+): Effect.Effect<string, never, ChildProcessSpawner.ChildProcessSpawner> =>
+  Effect.flatMap(ChildProcessSpawner.ChildProcessSpawner, (spawner) =>
+    spawner.string(ChildProcess.make('git', ['-C', cwd, ...args])),
+  ).pipe(
     Effect.map((out) => out.trim()),
     Effect.orElseSucceed(() => ''),
   )
 
 /**
  * Default git-context probe — shells out to `git -C <cwd>` via the
- * `@effect/platform` command executor (`server.ts` provides the node
- * executor). Returns `NotInRepo` when `rev-parse --show-toplevel` produces no
+ * `effect/process` child-process spawner (`server.ts` provides the node
+ * spawner). Returns `NotInRepo` when `rev-parse --show-toplevel` produces no
  * toplevel; the remote basename is left `undefined` when `remote get-url
  * origin` produces no url.
  */
 export const readGitContext = (
   cwd: string,
-): Effect.Effect<GitContext, never, CommandExecutor.CommandExecutor> =>
+): Effect.Effect<GitContext, never, ChildProcessSpawner.ChildProcessSpawner> =>
   Effect.gen(function* () {
     const gitRoot = yield* gitStdout(cwd, ['rev-parse', '--show-toplevel'])
     if (gitRoot.length === 0) return NotInRepo()
     const url = yield* gitStdout(cwd, ['remote', 'get-url', 'origin'])
     const tail = url.split('/').pop()
     const remoteBasename = tail === undefined ? undefined : tail.replace(/\.git$/, '') || undefined
-    return InRepo({ gitRoot, remoteBasename: Option.fromNullable(remoteBasename) })
+    return InRepo({ gitRoot, remoteBasename: Option.fromNullishOr(remoteBasename) })
   })
 
 /**
@@ -650,10 +649,9 @@ export const readGitContext = (
  * `AgentComms` dependency via structural subtyping. Request-time DI
  * (methods carrying `R = HttpClient`) is deferred.
  */
-export class SubstrateAdapter extends Context.Tag('SubstrateAdapter')<
-  SubstrateAdapter,
-  ZulipAdapter
->() {}
+export class SubstrateAdapter extends Context.Service<SubstrateAdapter, ZulipAdapter>()(
+  'SubstrateAdapter',
+) {}
 
 /**
  * Wrap an adapter-construction Effect as the `SubstrateAdapter` layer,
@@ -664,7 +662,7 @@ export class SubstrateAdapter extends Context.Tag('SubstrateAdapter')<
 export const substrateAdapterLayer = <E, R>(
   make: Effect.Effect<ZulipAdapter, E, R>,
 ): Layer.Layer<SubstrateAdapter, E, R> =>
-  Layer.scoped(
+  Layer.effect(
     SubstrateAdapter,
     Effect.tap(make, (adapter) => Effect.addFinalizer(() => Effect.promise(() => adapter.close()))),
   )

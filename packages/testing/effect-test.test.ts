@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { captureLogger } from '@commy/core/logging'
-import { Context, Data, Effect, Layer, Ref, TestClock, TestContext } from 'effect'
+import { Context, Data, Effect, Layer, Ref } from 'effect'
+import { TestClock } from 'effect/testing'
 import { effectTest, runTestEffect } from './effect-test.ts'
 
 class Boom extends Data.TaggedError('Boom')<{ readonly detail: string }> {}
@@ -57,7 +58,7 @@ describe('runTestEffect', () => {
   })
 
   test('layer provision: a service from options.layer satisfies the body R', async () => {
-    class Greeting extends Context.Tag('test/Greeting')<Greeting, string>() {}
+    class Greeting extends Context.Service<Greeting, string>()('test/Greeting') {}
     const captured: Array<string> = []
     await runTestEffect(
       () =>
@@ -75,23 +76,23 @@ describe('runTestEffect', () => {
     expect(lines).toContain('diagnostic')
   })
 
-  test('layer provision: TestContext makes TestClock available to the body', async () => {
+  test('layer provision: the TestClock layer makes TestClock available to the body', async () => {
     const observed = await runTestEffect(
       () =>
         Effect.gen(function* () {
           yield* TestClock.setTime(5_000)
           const ref = yield* Ref.make(0)
-          yield* Effect.sleep('5 seconds').pipe(Effect.zipRight(Ref.set(ref, 1)), Effect.fork)
+          yield* Effect.sleep('5 seconds').pipe(Effect.andThen(Ref.set(ref, 1)), Effect.forkChild)
           yield* TestClock.adjust('5 seconds')
           return yield* Ref.get(ref)
         }),
-      { layer: TestContext.TestContext },
+      { layer: TestClock.layer() },
     )
     expect(observed).toBe(1)
   })
 
   test('layer build failure surfaces the raw layer error', async () => {
-    class Resource extends Context.Tag('test/Resource')<Resource, string>() {}
+    class Resource extends Context.Service<Resource, string>()('test/Resource') {}
     const failingLayer = Layer.effect(
       Resource,
       Effect.fail(new Boom({ detail: 'layer build failed' })),
@@ -112,7 +113,7 @@ describe('effectTest', () => {
     }),
   )
 
-  class Greeting extends Context.Tag('test/EffectTestGreeting')<Greeting, string>() {}
+  class Greeting extends Context.Service<Greeting, string>()('test/EffectTestGreeting') {}
 
   effectTest(
     'provides options.layer to the body',

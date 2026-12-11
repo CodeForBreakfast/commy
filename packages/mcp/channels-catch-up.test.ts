@@ -20,7 +20,8 @@ import {
   ThreadPermalinkSchema,
   userMentions,
 } from '@commy/core/ports'
-import { Effect, Option, TestClock, TestContext } from 'effect'
+import { Effect, Option } from 'effect'
+import { TestClock } from 'effect/testing'
 import { type ChannelsCatchUpDeps, catchUpChannels } from './channels-catch-up.ts'
 
 /** Fixed boot "now" the catch-up reads from the TestClock: 5000 epoch seconds. */
@@ -129,7 +130,7 @@ const runCatchUp = (deps: ChannelsCatchUpDeps): Promise<void> =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_SECONDS * 1000)
       yield* catchUpChannels(deps)
-    }).pipe(Effect.provide(TestContext.TestContext)),
+    }).pipe(Effect.provide(TestClock.layer())),
   )
 
 describe('catchUpChannels', () => {

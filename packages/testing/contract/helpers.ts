@@ -32,7 +32,7 @@ export const postSpaced = (
     bodies,
     (body, index) =>
       (index === 0 ? Effect.void : Effect.sleep(comms.capabilities.timestampGranularity)).pipe(
-        Effect.zipRight(comms.publisher.post(channel, body)),
+        Effect.andThen(comms.publisher.post(channel, body)),
       ),
     { discard: true },
   )
@@ -103,6 +103,7 @@ export const eventQueue = (
     const queue = yield* Queue.unbounded<InboundEvent>()
     yield* Effect.forkScoped(
       comms.inbox.events().pipe(Stream.runForEach((event) => Queue.offer(queue, event))),
+      { startImmediately: true },
     )
     return queue
   })

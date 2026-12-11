@@ -35,20 +35,8 @@ import {
 } from '@commy/core/ports'
 import { memoryAdapter } from '@commy/memory/adapter'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import {
-  Cause,
-  Deferred,
-  Duration,
-  Effect,
-  Exit,
-  Fiber,
-  Layer,
-  Option,
-  Ref,
-  Stream,
-  TestClock,
-  TestContext,
-} from 'effect'
+import { Cause, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Ref, Stream } from 'effect'
+import { TestClock } from 'effect/testing'
 import {
   EnvConfigError,
   InRepo,
@@ -89,7 +77,7 @@ import { createInMemoryQueueStateStore, testPlatformLayer } from './test-platfor
 const inMemoryCursorStore = (): CursorStore => {
   const store = new Map<string, TimestampType>()
   return {
-    read: (id: IdentityIdType) => Effect.sync(() => Option.fromNullable(store.get(id as string))),
+    read: (id: IdentityIdType) => Effect.sync(() => Option.fromNullishOr(store.get(id as string))),
     write: (id: IdentityIdType, ts: TimestampType) =>
       Effect.sync(() => {
         const prior = store.get(id as string)
@@ -371,14 +359,14 @@ const runProgramOnTestClock = (
   env: Record<string, string | undefined>,
   adapter: ZulipAdapter,
   params: ProgramParams,
-  elapsed: Duration.DurationInput,
+  elapsed: Duration.Input,
 ) =>
   Effect.runPromiseExit(
     Effect.gen(function* () {
-      const fiber = yield* Effect.fork(provideProgram(env, adapter, params))
+      const fiber = yield* Effect.forkChild(provideProgram(env, adapter, params))
       yield* TestClock.adjust(elapsed)
       return yield* Fiber.join(fiber)
-    }).pipe(Effect.provide(TestContext.TestContext)),
+    }).pipe(Effect.provide(TestClock.layer())),
   )
 
 test('boot retries an unreachable realm and comes up once it answers', async () => {
@@ -405,12 +393,12 @@ test('boot keeps retrying a realm that stays unreachable, long after the host st
   })
   const stillRunning = await Effect.runPromise(
     Effect.gen(function* () {
-      const fiber = yield* Effect.fork(provideProgram(validEnv, fake.adapter))
+      const fiber = yield* Effect.forkChild(provideProgram(validEnv, fake.adapter))
       yield* TestClock.adjust('10 minutes')
-      const exit = yield* Fiber.poll(fiber)
+      const exit = fiber.pollUnsafe()
       yield* Fiber.interrupt(fiber)
-      return Option.isNone(exit)
-    }).pipe(Effect.provide(TestContext.TestContext)),
+      return exit === undefined
+    }).pipe(Effect.provide(TestClock.layer())),
   )
   expect(stillRunning).toBe(true)
   expect(fake.calls.acquired.length).toBeGreaterThan(20)
@@ -754,7 +742,12 @@ test('boot completes for an ephemeral seat with COMMY_SUBSCRIBE and no resume ve
         },
         binderRef,
       ),
-    ).pipe(Effect.timeoutFail({ duration: '5 seconds', onTimeout: () => 'boot hung' as const })),
+    ).pipe(
+      Effect.timeoutOrElse({
+        duration: '5 seconds',
+        orElse: () => Effect.fail('boot hung' as const),
+      }),
+    ),
   )
   expect(Exit.isSuccess(exit)).toBe(true)
 })
@@ -821,7 +814,12 @@ test('an ephemeral seat that resumes with COMMY_SUBSCRIBE receives on its subscr
       },
       binderRef,
       queueStateStore,
-    ).pipe(Effect.timeoutFail({ duration: '3 seconds', onTimeout: () => 'boot hung' as const })),
+    ).pipe(
+      Effect.timeoutOrElse({
+        duration: '3 seconds',
+        orElse: () => Effect.fail('boot hung' as const),
+      }),
+    ),
   )
   expect(Exit.isSuccess(exit)).toBe(true)
   expect(delivered).toEqual(['after the resume'])
@@ -850,7 +848,7 @@ test('boot-time seeding stands down once a tool call has moved the seat to a new
             ...adapter.identity,
             acquire: (name) =>
               Effect.sync(() => acquired.push(name)).pipe(
-                Effect.zipRight(adapter.identity.acquire(name)),
+                Effect.andThen(adapter.identity.acquire(name)),
               ),
           },
           inbox: {
@@ -861,8 +859,8 @@ test('boot-time seeding stands down once a tool call has moved the seat to a new
               Effect.suspend(() =>
                 subscribes.count++ === 0
                   ? Deferred.succeed(bootSeeding, undefined).pipe(
-                      Effect.zipRight(Deferred.await(toolCallDone)),
-                      Effect.zipRight(adapter.inbox.subscribe(target)),
+                      Effect.andThen(Deferred.await(toolCallDone)),
+                      Effect.andThen(adapter.inbox.subscribe(target)),
                     )
                   : adapter.inbox.subscribe(target),
               ),
@@ -870,7 +868,7 @@ test('boot-time seeding stands down once a tool call has moved the seat to a new
         },
         { close: async () => {} },
       )
-      const boot = yield* Effect.fork(
+      const boot = yield* Effect.forkChild(
         provideProgram(
           { ...lazyEnv, COMMY_SUBSCRIBE: 'home' },
           substrate,
@@ -887,7 +885,12 @@ test('boot-time seeding stands down once a tool call has moved the seat to a new
       })
       yield* Deferred.succeed(toolCallDone, undefined)
       return yield* Fiber.join(boot)
-    }).pipe(Effect.timeoutFail({ duration: '5 seconds', onTimeout: () => 'boot hung' as const })),
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: '5 seconds',
+        orElse: () => Effect.fail('boot hung' as const),
+      }),
+    ),
   )
   expect(Exit.isSuccess(exit)).toBe(true)
   expect(acquired).toEqual(['cc-abcdef12', 'cc-bbbbbbbb'])
@@ -1022,7 +1025,7 @@ test('a seat that makes no tool call for hours keeps its identity and goes on re
         readGitContext: () => Effect.succeed(NotInRepo()),
       },
       binderRef,
-    ).pipe(Effect.provide(TestContext.TestContext)),
+    ).pipe(Effect.provide(TestClock.layer())),
   )
   expect(Exit.isSuccess(exit)).toBe(true)
   expect(lifecycle).toEqual(['acquire', 'delivered the answer', 'release'])

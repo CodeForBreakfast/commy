@@ -131,7 +131,7 @@ export const historyContract = (env: () => ContractEnv): void => {
           ? Effect.void
           : Effect.sleep(env().comms.capabilities.timestampGranularity)
         ).pipe(
-          Effect.zipRight(
+          Effect.andThen(
             env().comms.publisher.post(channel, decodeMessageBodySync(body), {
               thread: decodeThreadNameSync(thread),
             }),
@@ -480,7 +480,7 @@ const tsOf = <E>(read: Effect.Effect<ReadonlyArray<Message>, E>, body: string) =
     Effect.map((messages) => messages.find((m) => m.body === body)),
     Effect.flatMap((found) =>
       found === undefined
-        ? Effect.dieMessage(`expected '${body}' in history`)
+        ? Effect.die(new Error(`expected '${body}' in history`))
         : Effect.succeed(found.ts),
     ),
   )

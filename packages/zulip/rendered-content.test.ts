@@ -1,8 +1,8 @@
 import { expect } from 'bun:test'
 import { effectTest } from '@commy/testing/effect-test'
 import { makeStubHttpClient, type StubHttpClient } from '@commy/testing/stub-http-client'
-import { HttpClient } from '@effect/platform'
 import { Effect, Option } from 'effect'
+import { HttpClient } from 'effect/http'
 import { ApiKey, BotEmail, makeZulipHttp, RealmUrl, type ZulipHttp } from './http.ts'
 import {
   mayMention,

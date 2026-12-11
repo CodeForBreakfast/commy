@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
-import { HttpClient, HttpClientRequest } from '@effect/platform'
-import { Duration, Effect, Fiber, Option } from 'effect'
+import { Duration, Effect, Fiber } from 'effect'
+import { HttpClient, HttpClientRequest } from 'effect/http'
 import { makeStubHttpClient } from './stub-http-client.ts'
 
 const REALM = 'https://zulip.example.com/api/v1'
@@ -209,7 +209,7 @@ test('a hang response captures the request, then never resolves and stays interr
       // The long-poll hold: the stub answers instantly for everything else, so
       // a terminal hang is what stops an eager consumer draining the sequence.
       yield* stub.respondSequence('GET', '/api/v1/events', [{ hang: true }])
-      const fiber = yield* Effect.fork(
+      const fiber = yield* Effect.forkChild(
         stub.client.execute(HttpClientRequest.get(`${REALM}/events`)),
       )
       // Let the forked request issue and park on the hang.
@@ -218,9 +218,10 @@ test('a hang response captures the request, then never resolves and stays interr
       expect(captured).toHaveLength(1)
       expect(captured[0]?.url.pathname).toBe('/api/v1/events')
       // Still parked — a hang resolves to no Exit.
-      expect(Option.isNone(yield* fiber.poll)).toBe(true)
+      expect(fiber.pollUnsafe()).toBeUndefined()
       // Interrupting unwinds it cleanly (the scope-close path).
-      const exit = yield* Fiber.interrupt(fiber)
+      yield* Fiber.interrupt(fiber)
+      const exit = yield* Fiber.await(fiber)
       expect(exit._tag).toBe('Failure')
     }),
   ))
@@ -231,8 +232,8 @@ test('an unreachable response captures the request, then fails as a transport er
       const stub = yield* makeStubHttpClient
       yield* stub.respond('GET', '/api/v1/users', { unreachable: true })
       const error = yield* Effect.flip(stub.client.execute(HttpClientRequest.get(`${REALM}/users`)))
-      expect(error._tag).toBe('RequestError')
-      expect(error.reason).toBe('Transport')
+      expect(error._tag).toBe('HttpClientError')
+      expect(error.reason._tag).toBe('TransportError')
       expect(yield* stub.captured).toHaveLength(1)
     }),
   ))

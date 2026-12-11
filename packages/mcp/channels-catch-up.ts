@@ -78,7 +78,7 @@ const firstMessagePerTopic = (messages: ReadonlyArray<Message>): ReadonlyArray<M
   const out: Message[] = []
   const ordered = Arr.sort(
     messages,
-    Order.mapInput(Order.number, (m: Message) => m.ts),
+    Order.mapInput(Order.Number, (m: Message) => m.ts),
   )
   for (const m of ordered) {
     const thread = m.ref.thread
@@ -127,7 +127,7 @@ export const catchUpChannels = (deps: ChannelsCatchUpDeps): Effect.Effect<void, 
     // did not would hand them back to their author.
     const messages = Arr.sort(
       Arr.filter(Arr.flatten(batches), (m) => m.sender.id !== deps.botIdentityId),
-      Order.mapInput(Order.number, (m: Message) => m.ts),
+      Order.mapInput(Order.Number, (m: Message) => m.ts),
     )
     yield* Effect.forEach(
       messages,

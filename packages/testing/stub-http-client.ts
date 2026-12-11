@@ -17,14 +17,14 @@
  * Test-only — never imported by production code.
  */
 
+import { Effect, HashMap, Option, Predicate, Ref } from 'effect'
 import {
   type HttpBody,
   HttpClient,
   HttpClientError,
   type HttpClientRequest,
   HttpClientResponse,
-} from '@effect/platform'
-import { Data, Effect, HashMap, Option, Predicate, Ref } from 'effect'
+} from 'effect/http'
 
 /**
  * A response that never resolves — the request is captured, then the effect
@@ -86,9 +86,9 @@ export type StubHttpClient = {
   readonly captured: Effect.Effect<ReadonlyArray<CapturedHttpRequest>>
 }
 
-const routeKey = (method: string, path: string) => Data.struct({ method, path })
+type RouteKey = { readonly method: string; readonly path: string }
 
-type RouteKey = ReturnType<typeof routeKey>
+const routeKey = (method: string, path: string): RouteKey => ({ method, path })
 
 type RouteState = {
   readonly sticky: Option.Option<StubResponse>
@@ -185,18 +185,23 @@ export const makeStubHttpClient: Effect.Effect<StubHttpClient> = Effect.gen(func
       } satisfies CapturedHttpRequest
     }).pipe(Effect.flatMap((entry) => Ref.update(captured, (all) => [...all, entry])))
 
+  // Every answer goes through the scheduler, as a real round trip would. An
+  // in-memory answer otherwise resumes its caller on the microtask queue, so
+  // a consumer polling a sticky response would never let another fiber run.
   const client = HttpClient.make((request, url) =>
     capture(request, url).pipe(
-      Effect.zipRight(nextResponse(request.method, url.pathname)),
+      Effect.andThen(Effect.yieldNow),
+      Effect.andThen(nextResponse(request.method, url.pathname)),
       Effect.flatMap((response) =>
         Predicate.hasProperty(response, 'hang')
           ? Effect.never
           : Predicate.hasProperty(response, 'unreachable')
             ? Effect.fail(
-                new HttpClientError.RequestError({
-                  request,
-                  reason: 'Transport',
-                  cause: new Error(`connect EHOSTUNREACH ${url.host}`),
+                new HttpClientError.HttpClientError({
+                  reason: new HttpClientError.TransportError({
+                    request,
+                    cause: new Error(`connect EHOSTUNREACH ${url.host}`),
+                  }),
                 }),
               )
             : Effect.succeed(

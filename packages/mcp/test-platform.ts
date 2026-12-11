@@ -1,28 +1,22 @@
 import type { EventQueueCursor } from '@commy/core/ports'
-import type { CommandExecutor, FileSystem } from '@effect/platform'
-import { NodeContext } from '@effect/platform-node'
+import { NodeServices } from '@effect/platform-node'
+import type { FileSystem } from 'effect'
 import { ConfigProvider, Effect, Layer, Option } from 'effect'
+import type { ChildProcessSpawner } from 'effect/process'
+import { envConfigProvider } from './bootstrap.ts'
 import { type QueueStateStore, QueueStateStoreTag } from './queue-state-store.ts'
 import type { SessionIdValue } from './session-id.ts'
 
 /**
  * Fixture config source for the boot tests. `parseEnv` reads the ambient
  * ConfigProvider; production's `PlatformLive` sets it from
- * `ConfigProvider.fromEnv()`, the tests set it from a fixture env map —
+ * {@link envConfigProvider} over `process.env`, the tests over a fixture env —
  * overriding at the dependency boundary rather than mutating
- * `process.env`. `ConfigProvider.fromMap` wants a `Map<string, string>`,
- * so the `Record` fixture (which carries `undefined` slots) is narrowed
- * here.
+ * `process.env`.
  */
 export const testConfigProviderLayer = (
   env: Record<string, string | undefined>,
-): Layer.Layer<never> => {
-  const map = new Map<string, string>()
-  for (const [key, value] of Object.entries(env)) {
-    if (value !== undefined) map.set(key, value)
-  }
-  return Layer.setConfigProvider(ConfigProvider.fromMap(map))
-}
+): Layer.Layer<never> => ConfigProvider.layer(envConfigProvider(env))
 
 /**
  * Fixture platform bundle for the boot tests: the fixture config source
@@ -35,8 +29,8 @@ export const testConfigProviderLayer = (
  */
 export const testPlatformLayer = (
   env: Record<string, string | undefined>,
-): Layer.Layer<FileSystem.FileSystem | CommandExecutor.CommandExecutor> =>
-  Layer.merge(testConfigProviderLayer(env), NodeContext.layer)
+): Layer.Layer<FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner> =>
+  Layer.merge(testConfigProviderLayer(env), NodeServices.layer)
 
 /**
  * In-memory queue-state store for the boot tests — keeps the runner's homedir
@@ -48,7 +42,7 @@ export const createInMemoryQueueStateStore = (): QueueStateStore => {
   const states = new Map<string, EventQueueCursor>()
   return {
     read: (sessionId: SessionIdValue) =>
-      Effect.sync(() => Option.fromNullable(states.get(sessionId as string))),
+      Effect.sync(() => Option.fromNullishOr(states.get(sessionId as string))),
     write: (sessionId: SessionIdValue, state: EventQueueCursor) =>
       Effect.sync(() => {
         states.set(sessionId as string, state)

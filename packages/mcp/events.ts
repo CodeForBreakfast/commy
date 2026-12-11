@@ -1,6 +1,6 @@
 import type { IdentityId, InboundEvent, Timestamp } from '@commy/core/ports'
 import { Mention, mentionsIdentity } from '@commy/core/ports'
-import { Array as Arr, Option, Record as Rec, String as Str } from 'effect'
+import { Array as Arr, Option, Record as Rec, Result, String as Str } from 'effect'
 
 /**
  * Wire shape of a single inbound event after rendering. Drives the
@@ -45,7 +45,7 @@ const buildMeta = (
 ): Record<string, string> =>
   Rec.fromEntries(
     Arr.filterMap(entries, ([k, v]) =>
-      v === undefined ? Option.none() : Option.some([k, safeAttr(v)] as const),
+      v === undefined ? Result.failVoid : Result.succeed([k, safeAttr(v)] as const),
     ),
   )
 

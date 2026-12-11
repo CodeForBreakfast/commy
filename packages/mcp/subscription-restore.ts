@@ -1,6 +1,6 @@
 import type { BindError, ChannelName, InboxError, MessageInbox } from '@commy/core/ports'
-import type { PlatformError } from '@effect/platform/Error'
-import { Array as Arr, Effect, HashSet, Option, type ParseResult } from 'effect'
+import { Array as Arr, Effect, HashSet, Option, Result, type Schema } from 'effect'
+import type { PlatformError } from 'effect/PlatformError'
 import type { ProjectSlug } from './bootstrap.ts'
 import type { NarrowSet } from './narrow-set.ts'
 import { intentToTarget, type SubscribeIntent } from './subscribe-parser.ts'
@@ -49,7 +49,7 @@ export interface SubscriptionRestoreDeps {
  */
 export type PersistedTopicIntents = Effect.Effect<
   Option.Option<ReadonlyArray<SubscribeIntent>>,
-  PlatformError | ParseResult.ParseError
+  PlatformError | Schema.SchemaError
 >
 
 /** The intents a topic-level record holds: everything narrower than a channel. */
@@ -70,7 +70,7 @@ export const topicLevelIntents = (
 ): ReadonlyArray<SubscribeIntent> => {
   const heldWhole = HashSet.fromIterable(
     Arr.filterMap(intents, (intent) =>
-      isTopicLevel(intent) ? Option.none() : Option.some(intent.channelName),
+      isTopicLevel(intent) ? Result.failVoid : Result.succeed(intent.channelName),
     ),
   )
   return Arr.filter(
@@ -92,8 +92,8 @@ const combineWithRealm = (
   const narrowed = HashSet.fromIterable(deduped.map((intent) => intent.channelName))
   const channelIntents = Arr.filterMap(Arr.dedupe(realmChannels), (channelName) =>
     HashSet.has(narrowed, channelName)
-      ? Option.none()
-      : Option.some<SubscribeIntent>({ kind: 'channel', channelName }),
+      ? Result.failVoid
+      : Result.succeed<SubscribeIntent>({ kind: 'channel', channelName }),
   )
   return [...channelIntents, ...deduped]
 }
@@ -116,7 +116,7 @@ const applyRestored = (
       (intent) => !alreadyDeclared.some((declared) => sameIntent(declared, intent)),
     )
     return Effect.sync(() => deps.narrowSet.load(Option.some(intents))).pipe(
-      Effect.zipRight(
+      Effect.andThen(
         Effect.forEach(undeclared, (intent) => deps.inbox.subscribe(intentToTarget(intent)), {
           discard: true,
         }),
@@ -137,7 +137,7 @@ const applyRestored = (
 export const seedDefaultsIfFresh = (
   deps: Pick<SubscriptionRestoreDeps, 'subscriptionStore' | 'registerDefaults'>,
   project: ProjectSlug | undefined,
-): Effect.Effect<void, PlatformError | ParseResult.ParseError> =>
+): Effect.Effect<void, PlatformError | Schema.SchemaError> =>
   deps.subscriptionStore.read().pipe(
     Effect.flatMap(
       Option.match({
@@ -172,7 +172,7 @@ export const restoreSubscriptions = (
      */
     readonly isBound: () => boolean
   },
-): Effect.Effect<void, PlatformError | ParseResult.ParseError | BindError | InboxError> =>
+): Effect.Effect<void, PlatformError | Schema.SchemaError | BindError | InboxError> =>
   deps.persisted.pipe(
     Effect.flatMap((persisted) =>
       // Reading the realm needs this seat's credential, so it can only be asked

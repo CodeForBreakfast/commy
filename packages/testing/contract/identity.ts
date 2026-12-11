@@ -125,7 +125,7 @@ export const identityContract = (env: () => ContractEnv): void => {
         const exit = yield* Effect.exit(
           (yield* build()).identity.acquire(decodeBotNameSync('ALICE-PROBE')),
         )
-        expect(Exit.isFailure(exit) && Option.isSome(Cause.failureOption(exit.cause))).toBe(true)
+        expect(Exit.isFailure(exit) && Option.isSome(Cause.findErrorOption(exit.cause))).toBe(true)
         const agents = yield* env().comms.directory.listAgents()
         expect(
           agents.filter((a) => a.name.toLowerCase() === existing.name.toLowerCase()),
@@ -142,7 +142,7 @@ export const identityContract = (env: () => ContractEnv): void => {
         const exit = yield* Effect.exit(
           (yield* build()).identity.acquire(decodeBotNameSync(human.name)),
         )
-        expect(Exit.isFailure(exit) && Option.isSome(Cause.failureOption(exit.cause))).toBe(true)
+        expect(Exit.isFailure(exit) && Option.isSome(Cause.findErrorOption(exit.cause))).toBe(true)
         const agents = yield* env().comms.directory.listAgents()
         expect(agents.filter((a) => a.name === human.name)).toHaveLength(0)
       }),
@@ -187,7 +187,7 @@ export const identityContract = (env: () => ContractEnv): void => {
         if (build === undefined) return
         const fresh = yield* build()
         const exit = yield* Effect.exit(fresh.identity.currentIdentity())
-        expect(Exit.isFailure(exit) && Cause.isDie(exit.cause)).toBe(true)
+        expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true)
       }),
     ))
   test('identity.release clears the binding — currentIdentity then dies', () =>
@@ -195,7 +195,7 @@ export const identityContract = (env: () => ContractEnv): void => {
       Effect.gen(function* () {
         yield* env().comms.identity.release()
         const exit = yield* Effect.exit(env().comms.identity.currentIdentity())
-        expect(Exit.isFailure(exit) && Cause.isDie(exit.cause)).toBe(true)
+        expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true)
       }),
     ))
   test('identity.release({ persistent: true }) still clears the binding', () =>
@@ -203,7 +203,7 @@ export const identityContract = (env: () => ContractEnv): void => {
       Effect.gen(function* () {
         yield* env().comms.identity.release({ persistent: true })
         const exit = yield* Effect.exit(env().comms.identity.currentIdentity())
-        expect(Exit.isFailure(exit) && Cause.isDie(exit.cause)).toBe(true)
+        expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true)
       }),
     ))
   test('concurrent identity.acquire of different names on a fresh adapter binds exactly one', () =>

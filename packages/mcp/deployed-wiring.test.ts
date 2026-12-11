@@ -48,7 +48,7 @@ import { captureLogger } from '@commy/core/logging'
 import { memoryAdapter } from '@commy/memory/adapter'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { Deferred, Effect, FiberId, Layer, Option, Predicate, Ref, Stream } from 'effect'
+import { Deferred, Effect, Layer, Option, Predicate, Ref, Stream } from 'effect'
 import { parseEnv, substrateAdapterLayer } from './bootstrap.ts'
 import { CursorStoreTag } from './cursor-store.ts'
 import { completeAsSubstrate } from './memory-substrate.ts'
@@ -206,12 +206,12 @@ const bootDeployedSeat = async (
   // Unwinding the program means interrupting the pump's stream, exactly as a
   // SIGTERM does under runMain; the memory adapter's `events()` otherwise
   // parks forever, like production's long poll.
-  const killSwitch = Deferred.unsafeMake<void>(FiberId.none)
+  const killSwitch = Deferred.makeUnsafe<void>()
   const adapter = completeAsSubstrate({
     ...base,
     inbox: {
       ...base.inbox,
-      events: () => base.inbox.events().pipe(Stream.interruptWhenDeferred(killSwitch)),
+      events: () => base.inbox.events().pipe(Stream.interruptWhen(Deferred.await(killSwitch))),
     },
   })
 
@@ -224,9 +224,9 @@ const bootDeployedSeat = async (
   // The memory adapter never fires the resume-outcome hook, so the deferred the
   // ephemeral `onAcquire` awaits is pre-resolved; leaving it open would park the
   // first acquire rather than exercise it.
-  const resumeOutcome = Deferred.unsafeMake<boolean>(FiberId.none)
-  Deferred.unsafeDone(resumeOutcome, Effect.succeed(false))
-  const sessionIdDeferred = Deferred.unsafeMake<SessionIdValue>(FiberId.none)
+  const resumeOutcome = Deferred.makeUnsafe<boolean>()
+  Deferred.doneUnsafe(resumeOutcome, Effect.succeed(false))
+  const sessionIdDeferred = Deferred.makeUnsafe<SessionIdValue>()
   const inMemoryCursorStore = {
     read: () => Effect.succeedNone,
     write: () => Effect.void,
@@ -279,7 +279,7 @@ const bootDeployedSeat = async (
       return exit._tag === 'Success' ? (exit.value.name as string) : undefined
     },
     shutdown: async () => {
-      Deferred.unsafeDone(killSwitch, Effect.void)
+      Deferred.doneUnsafe(killSwitch, Effect.void)
       await client.close()
       await runExit
     },

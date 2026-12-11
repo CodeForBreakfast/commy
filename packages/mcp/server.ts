@@ -14,8 +14,7 @@ import {
   IdentityError,
   isBindError,
 } from '@commy/core/ports'
-import { CommandExecutor, FetchHttpClient, FileSystem, type HttpClient } from '@effect/platform'
-import { NodeContext, NodeRuntime } from '@effect/platform-node'
+import { NodeRuntime, NodeServices } from '@effect/platform-node'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import {
@@ -26,18 +25,22 @@ import {
   Duration,
   Effect,
   Fiber,
+  FileSystem,
   Layer,
   Option,
   Predicate,
   Ref,
   Schedule,
 } from 'effect'
+import { FetchHttpClient, type HttpClient } from 'effect/http'
+import { ChildProcessSpawner } from 'effect/process'
 import type { BotName, GitContext, ParsedEnv, ProjectSlug, SessionId } from './bootstrap.ts'
 import {
   readGitContext as defaultReadGitContext,
   deriveProject,
   type EnvConfigError,
   envConfigError,
+  envConfigProvider,
   parseEnv,
   readBootSessionId,
   SubstrateAdapter,
@@ -163,7 +166,7 @@ const createType2DefaultsOnAcquire = (
 ): ((project: ProjectSlug | undefined) => Effect.Effect<void>) => {
   const registerIntent = (intent: SubscribeIntent): Effect.Effect<void, BindError | InboxError> =>
     Effect.sync(() => narrowSet.add(intent)).pipe(
-      Effect.zipRight(inbox.subscribe(intentToTarget(intent))),
+      Effect.andThen(inbox.subscribe(intentToTarget(intent))),
     )
   return (project) =>
     (project !== undefined
@@ -174,7 +177,7 @@ const createType2DefaultsOnAcquire = (
         )
       : Effect.void
     ).pipe(
-      Effect.catchAll((err) =>
+      Effect.catch((err) =>
         Effect.logError(
           `commy plugin: Type-2 default narrow registration failed: ${Cause.pretty(Cause.fail(err))}`,
         ),
@@ -228,14 +231,14 @@ const registerType1DefaultsOnBoot = (
     Effect.flatMap((intents) =>
       Effect.forEach(intents, (intent) =>
         Effect.sync(() => narrowSet.add(intent)).pipe(
-          Effect.zipRight(inbox.subscribe(intentToTarget(intent))),
+          Effect.andThen(inbox.subscribe(intentToTarget(intent))),
         ),
       ).pipe(
         Effect.as(intents),
-        Effect.catchAll((err) => logType1Failure(err).pipe(Effect.as(intents))),
+        Effect.catch((err) => logType1Failure(err).pipe(Effect.as(intents))),
       ),
     ),
-    Effect.catchAll((err) =>
+    Effect.catch((err) =>
       logType1Failure(err).pipe(Effect.as([] as ReadonlyArray<SubscribeIntent>)),
     ),
   )
@@ -356,9 +359,10 @@ const buildIdentityCache = (
 const EDITING_PROBE_TIMEOUT = Duration.seconds(5)
 
 /** A seat with a bot name retries a realm it cannot reach for as long as it runs. */
-const signInRetrySchedule = Schedule.exponential(Duration.millis(250)).pipe(
-  Schedule.union(Schedule.spaced(Duration.seconds(30))),
-)
+const signInRetrySchedule = Schedule.min([
+  Schedule.exponential(Duration.millis(250)),
+  Schedule.spaced(Duration.seconds(30)),
+])
 
 const isTransientIdentityFailure = (err: EnsureBoundError): boolean =>
   err instanceof IdentityError && err.transient
@@ -446,7 +450,7 @@ export const makeProgram = (
   | ResumeOutcomeTag
   | SessionBinderTag
   | FileSystem.FileSystem
-  | CommandExecutor.CommandExecutor
+  | ChildProcessSpawner.ChildProcessSpawner
 > =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -533,7 +537,7 @@ export const makeProgram = (
       const feedSessionId = (sessionId: SessionId): Effect.Effect<void> =>
         Deferred.succeed(sessionIdDeferred, sessionId).pipe(Effect.asVoid)
       // The download/upload tool builders execute against this filesystem,
-      // captured once from context (NodeContext.layer, provided in the
+      // captured once from context (NodeServices.layer, provided in the
       // app layer) instead of self-providing a platform layer per call.
       const fs = yield* FileSystem.FileSystem
       // COMMY_DOWNLOAD_DIR, when set, roots download_file's per-download temp
@@ -560,15 +564,15 @@ export const makeProgram = (
       // pristine. onAcquire (cache edge) self-provides this same layer.
       const loggerLayer = params.loggerLayer ?? stderrLoggerLayer
       // The default git probe runs on the node command executor; capture it
-      // once from context (provided by NodeContext.layer) and provide it to
+      // once from context (provided by NodeServices.layer) and provide it to
       // the probe so the per-call resolver below stays `R = never` — the tool
       // boundary (`runEdge`) runs effects with no remaining requirements.
-      const commandExecutor = yield* CommandExecutor.CommandExecutor
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const readGitContext =
         params.readGitContext ??
         ((cwd: string) =>
           defaultReadGitContext(cwd).pipe(
-            Effect.provideService(CommandExecutor.CommandExecutor, commandExecutor),
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
           ))
       // Catch-up is non-fatal: a transient substrate hiccup — or a defect
       // such as the memory adapter's id-strict history throwing
@@ -601,7 +605,9 @@ export const makeProgram = (
       // its checkout or the host sent no cwd, still belongs to the project the
       // seat was launched in.
       const projectForCall = (cwd: string | undefined): Effect.Effect<Option.Option<ProjectSlug>> =>
-        projectForCwd(cwd).pipe(Effect.map(Option.orElse(() => Option.fromNullable(launchProject))))
+        projectForCwd(cwd).pipe(
+          Effect.map(Option.orElse(() => Option.fromNullishOr(launchProject))),
+        )
 
       // Sample the realm-wide editing switch once, before the tool list is
       // built, so a seat on a realm with editing off is never offered
@@ -618,7 +624,7 @@ export const makeProgram = (
       // way for the caller to discover why. Do not make this fatal.
       const canEditMessages = yield* adapter.publisher.editingAvailable().pipe(
         Effect.timeout(EDITING_PROBE_TIMEOUT),
-        Effect.catchAll((error) =>
+        Effect.catch((error) =>
           Effect.logWarning(
             `commy plugin: could not read the realm's message-editing setting (${error.message}); offering edit_message and letting the substrate refuse if it is off`,
           ).pipe(Effect.as(true)),
@@ -673,13 +679,13 @@ export const makeProgram = (
             },
           ),
         ),
-        Effect.catchAll((err) =>
+        Effect.catch((err) =>
           // Load anyway on failure, with no base: the narrow set is buffering
           // and something has to end that window, or a seat that could not
           // reach the realm journals deltas nothing ever replays.
           Effect.logError(
             `commy plugin: could not rebuild the subscription set: ${Predicate.isError(err) ? err.message : String(err)}`,
-          ).pipe(Effect.zipRight(Effect.sync(() => narrowSet.load(Option.none())))),
+          ).pipe(Effect.andThen(Effect.sync(() => narrowSet.load(Option.none())))),
         ),
         Effect.provide(loggerLayer),
         Effect.ensuring(Deferred.succeed(narrowSetRebuilt, undefined)),
@@ -699,10 +705,10 @@ export const makeProgram = (
               { subscriptionStore, registerDefaults: seedDefaults },
               project,
             ).pipe(
-              Effect.catchAll((err) =>
+              Effect.catch((err) =>
                 Effect.logError(
                   `commy plugin: subscription seed check failed for ${sessionId}: ${Predicate.isError(err) ? err.message : String(err)}`,
-                ).pipe(Effect.zipRight(seedDefaults(project))),
+                ).pipe(Effect.andThen(seedDefaults(project))),
               ),
               Effect.provide(loggerLayer),
             )
@@ -717,8 +723,8 @@ export const makeProgram = (
       ): Effect.Effect<void> => seedIfFresh(sessionId, project)
       // Persisting is best-effort. A disk hiccup logs but never fails the call.
       const writeTopicRecord: Effect.Effect<void> = Deferred.await(narrowSetRebuilt).pipe(
-        Effect.zipRight(persistSubscriptions(subscriptionStore, narrowSet)),
-        Effect.catchAll((err) =>
+        Effect.andThen(persistSubscriptions(subscriptionStore, narrowSet)),
+        Effect.catch((err) =>
           Effect.logError(
             `commy plugin: subscription persist failed: ${Predicate.isError(err) ? err.message : String(err)}`,
           ),
@@ -772,8 +778,8 @@ export const makeProgram = (
             identityId,
             notifier,
           }).pipe(
-            Effect.catchAllCause(logCatchUpFailure('ephemeral mentions')),
-            Effect.zipRight(
+            Effect.catchCause(logCatchUpFailure('ephemeral mentions')),
+            Effect.andThen(
               windowSeconds > 0 && catchUpIntents.length > 0
                 ? catchUpChannels({
                     intents: catchUpIntents,
@@ -781,7 +787,7 @@ export const makeProgram = (
                     notifier,
                     botIdentityId: identityId,
                     windowSeconds,
-                  }).pipe(Effect.catchAllCause(logCatchUpFailure('ephemeral channels')))
+                  }).pipe(Effect.catchCause(logCatchUpFailure('ephemeral channels')))
                 : Effect.void,
             ),
           )
@@ -792,7 +798,7 @@ export const makeProgram = (
       // catch-up may run: a re-mint while one waits would otherwise wake both
       // on the same verdict and deliver the history twice.
       const programScope = yield* Effect.scope
-      const waitingCatchUp = yield* Ref.make(Option.none<Fiber.RuntimeFiber<void>>())
+      const waitingCatchUp = yield* Ref.make(Option.none<Fiber.Fiber<void>>())
       const startCatchUp = (acquired: AcquiredIdentity): Effect.Effect<void> =>
         Ref.getAndSet(waitingCatchUp, Option.none()).pipe(
           Effect.flatMap(
@@ -801,7 +807,7 @@ export const makeProgram = (
               onSome: (fiber) => Effect.asVoid(Fiber.interrupt(fiber)),
             }),
           ),
-          Effect.zipRight(Deferred.poll(resumeOutcome)),
+          Effect.andThen(Deferred.poll(resumeOutcome)),
           Effect.flatMap(
             Option.match({
               onSome: (verdict) =>
@@ -844,14 +850,14 @@ export const makeProgram = (
               // tool call that happened to trigger the mint. It has to precede
               // the catch-up, which skims the narrow set this seeds.
               seedSubscriptionsOnMint(acquired, seedDeps).pipe(
-                Effect.catchAll((err) =>
+                Effect.catch((err) =>
                   Effect.logError(
                     `commy plugin: COMMY_SUBSCRIBE seeding failed at mint: ${Predicate.isError(err) ? err.message : String(err)}`,
                   ),
                 ),
                 Effect.provide(loggerLayer),
-                Effect.zipRight(ensureSessionSubscriptions(sessionId, project)),
-                Effect.zipRight(startCatchUp(acquired)),
+                Effect.andThen(ensureSessionSubscriptions(sessionId, project)),
+                Effect.andThen(startCatchUp(acquired)),
               )
           : undefined
 
@@ -1037,7 +1043,7 @@ export const makeProgram = (
             // `ensureBound()` is the acquire Effect (ensure-bound.ts). Squash the
             // whole Cause — typed acquire failure or an adapter defect — into the
             // BootError the operator must fix.
-            Effect.catchAllCause((cause) => {
+            Effect.catchCause((cause) => {
               const err = Cause.squash(cause)
               return Effect.fail(
                 new BootError({ message: Predicate.isError(err) ? err.message : String(err) }),
@@ -1065,7 +1071,7 @@ export const makeProgram = (
             inbox: adapter.inbox,
             identityId: persistentBotId,
             notifier,
-          }).pipe(Effect.catchAllCause(logCatchUpFailure('mentions')))
+          }).pipe(Effect.catchCause(logCatchUpFailure('mentions')))
 
           const windowSeconds = parsed.catchupWindowSeconds ?? DEFAULT_CATCHUP_WINDOW_SECONDS
           const catchUpIntents = [...type1Intents, ...subscribedIntents]
@@ -1076,7 +1082,7 @@ export const makeProgram = (
               notifier,
               botIdentityId: persistentBotId,
               windowSeconds,
-            }).pipe(Effect.catchAllCause(logCatchUpFailure('channels')))
+            }).pipe(Effect.catchCause(logCatchUpFailure('channels')))
           }
         })
 
@@ -1133,7 +1139,7 @@ export const makeProgram = (
           onMention: (ts) => {
             const id = getBotIdentityId()
             if (id === undefined) return Effect.void
-            return cursorStore.write(id, ts).pipe(Effect.catchAllCause(() => Effect.void))
+            return cursorStore.write(id, ts).pipe(Effect.ignoreCause)
           },
           // The boot-time `canEditMessages` sample above is only good until an
           // administrator moves it. Rebuild the tool list against the new value
@@ -1147,9 +1153,9 @@ export const makeProgram = (
           // fail-open path above where the boot probe never answered.
           onRealmSettings: (settings) =>
             Effect.sync(() => toolsCache.setEditingAvailable(settings.editingAvailable)).pipe(
-              Effect.zipRight(
+              Effect.andThen(
                 Effect.promise(() => mcp.sendToolListChanged()).pipe(
-                  Effect.catchAllCause(
+                  Effect.catchCause(
                     logSettingsFailure(
                       `tools/list_changed after editing=${settings.editingAvailable}`,
                     ),
@@ -1185,9 +1191,9 @@ export const makeProgram = (
       // scope then unwinds the finalizers (pump-cancel → release → close).
       yield* Effect.raceFirst(
         parsed.botName !== undefined
-          ? signInPersistentSeat(parsed.botName).pipe(Effect.zipRight(serve))
+          ? signInPersistentSeat(parsed.botName).pipe(Effect.andThen(serve))
           : parsed.subscribe !== undefined
-            ? signInEphemeralSeat.pipe(Effect.zipRight(serve))
+            ? signInEphemeralSeat.pipe(Effect.andThen(serve))
             : serve,
         params.shutdownSignal ?? Effect.never,
       )
@@ -1255,11 +1261,11 @@ const AppLayer: Layer.Layer<
  * composition.
  */
 export const PlatformLive: Layer.Layer<
-  HttpClient.HttpClient | FileSystem.FileSystem | CommandExecutor.CommandExecutor
+  HttpClient.HttpClient | FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
 > = Layer.mergeAll(
-  Layer.setConfigProvider(ConfigProvider.fromEnv()),
+  ConfigProvider.layer(envConfigProvider()),
   FetchHttpClient.layer,
-  NodeContext.layer,
+  NodeServices.layer,
 )
 
 /**
@@ -1281,7 +1287,7 @@ export const MainLive: Layer.Layer<
   | SessionBinderTag
   | HttpClient.HttpClient
   | FileSystem.FileSystem
-  | CommandExecutor.CommandExecutor,
+  | ChildProcessSpawner.ChildProcessSpawner,
   EnvConfigError
 > = Layer.provideMerge(AppLayer, PlatformLive)
 
@@ -1300,7 +1306,7 @@ interface CloseEmitter {
  * child exits instead of orphaning and accumulating across sessions.
  */
 export const clientDisconnect = (stdin: CloseEmitter): Effect.Effect<void> =>
-  Effect.async<void>((resume) => {
+  Effect.callback<void>((resume) => {
     let settled = false
     const onClose = () => {
       if (settled) return
@@ -1328,10 +1334,9 @@ export const clientDisconnect = (stdin: CloseEmitter): Effect.Effect<void> =>
  * scope finalizers fire (pump-cancel → release → close) and the Exit maps
  * to the process exit code via runMain's default teardown.
  *
- * `disablePrettyLogger` is required: runMain otherwise swaps in the
- * pretty logger, whose `console.group`/`groupEnd` write to STDOUT and
- * corrupt the MCP JSON-RPC channel. The stderr logger layer routes every
- * `Effect.log*` to STDERR regardless.
+ * The stderr logger layer routes every `Effect.log*` inside the program to
+ * STDERR, so nothing the program logs reaches the MCP JSON-RPC channel on
+ * STDOUT.
  */
 export const main = (): void =>
   NodeRuntime.runMain(
@@ -1340,7 +1345,6 @@ export const main = (): void =>
       shutdownSignal: clientDisconnect(process.stdin),
       launchCwd: process.cwd(),
     }).pipe(Effect.provide(MainLive)),
-    { disablePrettyLogger: true },
   )
 
 if (import.meta.main) {

@@ -4,10 +4,9 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { captureLogger } from '@commy/core/logging'
 import { decodeChannelNameSync, decodeThreadNameSync } from '@commy/core/ports'
-import { FileSystem } from '@effect/platform'
 import { NodeFileSystem } from '@effect/platform-node'
-import { ConfigProvider, Deferred, Effect, Layer, Option } from 'effect'
-import { parseSessionId, type SessionId } from './bootstrap.ts'
+import { ConfigProvider, Deferred, Effect, FileSystem, Layer, Option } from 'effect'
+import { envConfigProvider, parseSessionId, type SessionId } from './bootstrap.ts'
 import { SessionIdLive } from './session-id.ts'
 import type { SubscribeIntent } from './subscribe-parser.ts'
 import {
@@ -178,7 +177,7 @@ describe('createFileSubscriptionStore', () => {
       // Build the store against an UNfilled deferred, then start the read.
       // If the method resolved the id at build it would already have failed;
       // instead it parks on the await and completes only once the id arrives.
-      const session = Effect.runSync(Deferred.make<SessionId>())
+      const session = Deferred.makeUnsafe<SessionId>()
       const store = createFileSubscriptionStore({
         dir: tmp.path,
         fs,
@@ -196,25 +195,25 @@ describe('createFileSubscriptionStore', () => {
     }
   })
 
-  test('read surfaces a ParseError for a malformed subscription file (not silently absent)', async () => {
+  test('read surfaces a SchemaError for a malformed subscription file (not silently absent)', async () => {
     const tmp = buildTmpDir()
     try {
       const store = boundStore(tmp.path, sid(SID_A))
       writeFileSync(join(tmp.path, `${SID_A}.json`), 'not json at all')
       const err = await Effect.runPromise(Effect.flip(store.read()))
-      expect(err._tag).toBe('ParseError')
+      expect(err._tag).toBe('SchemaError')
     } finally {
       tmp.cleanup()
     }
   })
 
-  test('read surfaces a ParseError for a file with the wrong shape', async () => {
+  test('read surfaces a SchemaError for a file with the wrong shape', async () => {
     const tmp = buildTmpDir()
     try {
       const store = boundStore(tmp.path, sid(SID_A))
       writeFileSync(join(tmp.path, `${SID_A}.json`), JSON.stringify([{ kind: 'bogus' }]))
       const err = await Effect.runPromise(Effect.flip(store.read()))
-      expect(err._tag).toBe('ParseError')
+      expect(err._tag).toBe('SchemaError')
     } finally {
       tmp.cleanup()
     }
@@ -307,7 +306,7 @@ const launchStore = (env: Record<string, string>): SubscriptionStore =>
           Layer.provide(Layer.mergeAll(NodeFileSystem.layer, SessionIdLive)),
         ),
       ),
-      Effect.withConfigProvider(ConfigProvider.fromMap(new Map(Object.entries(env)))),
+      Effect.provideService(ConfigProvider.ConfigProvider, envConfigProvider(env)),
     ),
   )
 
@@ -345,7 +344,7 @@ describe('FileSubscriptionStoreLive', () => {
 const resolveSubscriptionDir = (env: Record<string, string>): string =>
   Effect.runSync(
     subscriptionDirConfig.pipe(
-      Effect.withConfigProvider(ConfigProvider.fromMap(new Map(Object.entries(env)))),
+      Effect.provideService(ConfigProvider.ConfigProvider, envConfigProvider(env)),
     ),
   )
 

@@ -35,7 +35,6 @@ import { requireLiveChannel } from '@commy/testing/live-channel'
 import type { ZulipAdapter } from '@commy/zulip/adapter'
 import { zulipAdapter } from '@commy/zulip/adapter'
 import { ApiKey, BotEmail, makeZulipHttp, RealmUrl } from '@commy/zulip/http'
-import { FetchHttpClient, HttpClient } from '@effect/platform'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import {
@@ -51,6 +50,7 @@ import {
   type Scope,
   Stream,
 } from 'effect'
+import { FetchHttpClient, HttpClient } from 'effect/http'
 import { parseEnv, substrateAdapterLayer } from './bootstrap.ts'
 import { FileCursorStoreLive } from './cursor-store.ts'
 import { buildQueueStateHooks } from './queue-state-hooks.ts'
@@ -183,9 +183,9 @@ const withKillSwitch = (
   ...adapter,
   inbox: {
     ...adapter.inbox,
-    events: () => adapter.inbox.events().pipe(Stream.interruptWhenDeferred(killSwitch)),
+    events: () => adapter.inbox.events().pipe(Stream.interruptWhen(Deferred.await(killSwitch))),
     settingsChanges: () =>
-      adapter.inbox.settingsChanges().pipe(Stream.interruptWhenDeferred(killSwitch)),
+      adapter.inbox.settingsChanges().pipe(Stream.interruptWhen(Deferred.await(killSwitch))),
   },
 })
 
@@ -389,7 +389,7 @@ describeLive('commy plugin live integration — zulip.example.com', () => {
             }),
             // The release runs as a scope finalizer, so the bot's status is
             // only settled once the scope above has closed.
-          ).pipe(Effect.zipRight(fetchActiveStatus(PERSISTENT_BOT_NAME)))
+          ).pipe(Effect.andThen(fetchActiveStatus(PERSISTENT_BOT_NAME)))
 
           // A persistent COMMY_BOT_NAME release skips
           // deactivation so the next acquire stays on the owner-permitted
@@ -553,8 +553,8 @@ describeLive('commy plugin live integration — zulip.example.com', () => {
               // Poll the captured frames for the reaction — delivered with no
               // tool call on this boot. The outer timeout is the fail signal.
               return yield* Effect.suspend(() =>
-                Option.match(
-                  Option.fromNullable(
+                Effect.fromOption(
+                  Option.fromNullishOr(
                     frames.find(
                       (f) =>
                         f.meta['reaction_action'] === 'add' &&
@@ -562,14 +562,11 @@ describeLive('commy plugin live integration — zulip.example.com', () => {
                         f.meta['target_thread'] === verifyTopic,
                     ),
                   ),
-                  {
-                    onNone: () => Effect.fail('not-yet' as const),
-                    onSome: (f) => Effect.succeed(f),
-                  },
+                  () => 'not-yet' as const,
                 ),
               ).pipe(
                 // Retries the `not-yet` failure on a fixed cadence; the timeout
-                // is the fail signal (a `TimeoutException`) if the reaction never
+                // is the fail signal (a `TimeoutError`) if the reaction never
                 // lands, meaning restore did not re-wire the subscription.
                 Effect.retry(Schedule.spaced(Duration.millis(500))),
                 Effect.timeout(Duration.seconds(30)),
@@ -740,8 +737,8 @@ describeLive('commy plugin live integration — zulip.example.com', () => {
               // survive/resume, or restore did not re-wire the narrow before the
               // replay flowed.
               return yield* Effect.suspend(() =>
-                Option.match(
-                  Option.fromNullable(
+                Effect.fromOption(
+                  Option.fromNullishOr(
                     frames.find(
                       (f) =>
                         f.meta['reaction_action'] === 'add' &&
@@ -749,10 +746,7 @@ describeLive('commy plugin live integration — zulip.example.com', () => {
                         f.meta['target_thread'] === verifyTopic,
                     ),
                   ),
-                  {
-                    onNone: () => Effect.fail('not-yet' as const),
-                    onSome: (f) => Effect.succeed(f),
-                  },
+                  () => 'not-yet' as const,
                 ),
               ).pipe(
                 Effect.retry(Schedule.spaced(Duration.millis(500))),
@@ -849,12 +843,9 @@ describeLive('commy plugin live integration — zulip.example.com', () => {
               const messageId = posted['message_id'] as string
 
               return yield* Effect.suspend(() =>
-                Option.match(
-                  Option.fromNullable(frames.find((f) => f.meta['message_id'] === messageId)),
-                  {
-                    onNone: () => Effect.fail('not-yet' as const),
-                    onSome: (f) => Effect.succeed(f),
-                  },
+                Effect.fromOption(
+                  Option.fromNullishOr(frames.find((f) => f.meta['message_id'] === messageId)),
+                  () => 'not-yet' as const,
                 ),
               ).pipe(
                 Effect.retry(Schedule.spaced(Duration.millis(500))),

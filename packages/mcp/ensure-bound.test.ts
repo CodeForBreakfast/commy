@@ -74,13 +74,13 @@ test('concurrent first-call race resolves to a single acquire invocation', () =>
         Effect.sync(() => {
           calls += 1
         }).pipe(
-          Effect.zipRight(Deferred.succeed(started, undefined)),
-          Effect.zipRight(Deferred.await(gate)),
+          Effect.andThen(Deferred.succeed(started, undefined)),
+          Effect.andThen(Deferred.await(gate)),
         )
       const ensureBound = yield* createEnsureBound({ acquire, name: decodeBotNameSync('racer') })
-      const a = yield* Effect.fork(ensureBound())
-      const b = yield* Effect.fork(ensureBound())
-      const c = yield* Effect.fork(ensureBound())
+      const a = yield* Effect.forkChild(ensureBound())
+      const b = yield* Effect.forkChild(ensureBound())
+      const c = yield* Effect.forkChild(ensureBound())
       // The single winner enters acquire exactly once; the others await its Deferred.
       yield* Deferred.await(started)
       expect(calls).toBe(1)
@@ -123,7 +123,7 @@ test('concurrent callers all fail when acquire fails, then a fresh call retries'
       const acquire = (name: BotName): Effect.Effect<AcquiredIdentity, AcquireFailure> => {
         calls += 1
         if (calls === 1) {
-          return Deferred.succeed(started, undefined).pipe(Effect.zipRight(Deferred.await(gate)))
+          return Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(gate)))
         }
         return Effect.succeed(buildAcquired(name))
       }
@@ -131,8 +131,9 @@ test('concurrent callers all fail when acquire fails, then a fresh call retries'
         acquire,
         name: decodeBotNameSync('concurrent-fail'),
       })
-      const a = yield* Effect.fork(ensureBound())
-      const b = yield* Effect.fork(ensureBound())
+      // Both callers must be parked on the in-flight acquire before it fails.
+      const a = yield* Effect.forkChild(ensureBound(), { startImmediately: true })
+      const b = yield* Effect.forkChild(ensureBound(), { startImmediately: true })
       yield* Deferred.await(started)
       yield* Deferred.fail(gate, new AcquireFailure({ message: 'substrate rejected' }))
       const aErr = yield* Effect.flip(Fiber.join(a))
@@ -164,9 +165,9 @@ test('current() stays undefined while acquire is in flight', () =>
       const started = yield* Deferred.make<void>()
       const gate = yield* Deferred.make<AcquiredIdentity>()
       const acquire = (_name: BotName): Effect.Effect<AcquiredIdentity> =>
-        Deferred.succeed(started, undefined).pipe(Effect.zipRight(Deferred.await(gate)))
+        Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(gate)))
       const ensureBound = yield* createEnsureBound({ acquire, name: decodeBotNameSync('pending') })
-      const fiber = yield* Effect.fork(ensureBound())
+      const fiber = yield* Effect.forkChild(ensureBound())
       yield* Deferred.await(started)
       expect(ensureBound.current()).toBeUndefined()
       yield* Deferred.succeed(gate, buildAcquired('pending'))

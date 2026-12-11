@@ -89,17 +89,17 @@ export const readWindow = <Row extends PagedRow, Out, E, R>(options: {
     return options.fetchPage(query).pipe(
       Effect.flatMap((rows): Effect.Effect<Walk<Out>, E, R> => {
         const exhausted: Walk<Out> = { ...state, more: false }
-        if (!Arr.isNonEmptyReadonlyArray(rows)) return Effect.succeed(exhausted)
+        if (!Arr.isReadonlyArrayNonEmpty(rows)) return Effect.succeed(exhausted)
         const fresh = rows.filter((r) => !HashSet.has(state.seen, r.id))
-        if (!Arr.isNonEmptyReadonlyArray(fresh)) return Effect.succeed(exhausted)
+        if (!Arr.isReadonlyArrayNonEmpty(fresh)) return Effect.succeed(exhausted)
         const kept = fresh.filter(keep)
-        const oldestId = Arr.min(Order.number)(Arr.map(rows, (r) => r.id))
-        const oldestTs = Arr.min(Order.number)(Arr.map(rows, (r) => r.timestamp))
+        const oldestId = Arr.min(Order.Number)(Arr.map(rows, (r) => r.id))
+        const oldestTs = Arr.min(Order.Number)(Arr.map(rows, (r) => r.timestamp))
         const crossedLowerBound =
           options.window.since !== undefined && oldestTs < options.window.since
         // A page holding nothing in the window is not mapped, and for the
         // rendered-content read that means no request.
-        const mapped = Arr.isEmptyReadonlyArray(kept)
+        const mapped = Arr.isReadonlyArrayEmpty(kept)
           ? Effect.succeed<ReadonlyArray<Out>>([])
           : options.onPage(query, kept)
         return mapped.pipe(
@@ -129,7 +129,10 @@ export const readWindow = <Row extends PagedRow, Out, E, R>(options: {
     more: options.maxPages > 0,
   }
 
-  return Effect.iterate(start, { while: (state) => state.more, body: step }).pipe(
+  const walk = (state: Walk<Out>): Effect.Effect<Walk<Out>, E, R> =>
+    state.more ? Effect.flatMap(step(state), walk) : Effect.succeed(state)
+
+  return walk(start).pipe(
     Effect.map((state) => {
       const all = Arr.flatten(Arr.reverse(state.byPage))
       return options.cap === undefined ? all : Arr.takeRight(all, options.cap)

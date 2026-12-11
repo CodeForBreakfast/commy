@@ -92,13 +92,11 @@ export const buildQueueStateHooks = (deps: {
                 ),
             }),
           ),
-          Effect.catchAllCause(() => Effect.void),
+          Effect.ignoreCause,
         ),
       ),
     onQueueAdvance: (lastEventId) =>
-      withSession((id) =>
-        store.advance(id, lastEventId).pipe(Effect.catchAllCause(() => Effect.void)),
-      ),
+      withSession((id) => store.advance(id, lastEventId).pipe(Effect.ignoreCause)),
     resumeQueue: () =>
       Deferred.poll(session).pipe(
         Effect.flatMap(
@@ -106,7 +104,7 @@ export const buildQueueStateHooks = (deps: {
             onNone: () => Effect.succeedNone,
             onSome: (awaitId) =>
               Effect.flatMap(awaitId, (id) =>
-                store.read(id).pipe(Effect.catchAllCause(() => Effect.succeedNone)),
+                store.read(id).pipe(Effect.catchCause(() => Effect.succeedNone)),
               ),
           }),
         ),

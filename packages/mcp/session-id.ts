@@ -25,10 +25,9 @@ export type { SessionIdValue }
  * A `Deferred`, not a `Latch`: a Latch is a valueless gate, whereas the id must
  * be carried through.
  */
-export class SessionId extends Context.Tag('commy/mcp/SessionId')<
-  SessionId,
-  Deferred.Deferred<SessionIdValue>
->() {}
+export class SessionId extends Context.Service<SessionId, Deferred.Deferred<SessionIdValue>>()(
+  'commy/mcp/SessionId',
+) {}
 
 /**
  * Provide the ONE shared `Deferred` for {@link SessionId}, built once at the

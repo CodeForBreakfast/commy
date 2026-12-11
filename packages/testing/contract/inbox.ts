@@ -12,7 +12,7 @@ import {
   Mention,
   mentionedIdentities,
 } from '@commy/core/ports'
-import { Chunk, Duration, Effect, Option, Queue, Stream } from 'effect'
+import { Duration, Effect, Option, Queue, Stream } from 'effect'
 import type { ContractEnv } from '../contract.ts'
 import { awaitEvent, eventQueue, postSpaced } from './helpers.ts'
 
@@ -31,8 +31,8 @@ const eventsThroughPost = (
       return event.kind === 'message-posted'
     })
     yield* Effect.sleep(Duration.millis(100))
-    const after = yield* Queue.takeAll(queue)
-    return [...before, ...Chunk.toReadonlyArray(after)]
+    const after = yield* Queue.clear(queue)
+    return [...before, ...after]
   })
 
 export const inboxContract = (env: () => ContractEnv): void => {

@@ -8,7 +8,8 @@ import {
   IdentityError,
   UnboundEphemeralSession,
 } from '@commy/core/ports'
-import { Cause, Deferred, Effect, Exit, Fiber, Option, TestContext } from 'effect'
+import { Cause, Deferred, Effect, Exit, Fiber, Option } from 'effect'
+import { TestClock } from 'effect/testing'
 import type { ProjectSlug, SessionId } from './bootstrap.ts'
 import { parseSessionId, sanitiseProjectSlug } from './bootstrap.ts'
 import { createEnsureBound } from './ensure-bound.ts'
@@ -97,7 +98,7 @@ const buildAdapterSpy = (): AdapterSpy => {
 }
 
 const runTest = <A, E>(self: Effect.Effect<A, E>): Promise<A> =>
-  Effect.runPromise(self.pipe(Effect.provide(TestContext.TestContext)))
+  Effect.runPromise(self.pipe(Effect.provide(TestClock.layer())))
 
 describe('createSingleIdentityCache (persistent mode)', () => {
   test('ensureBoundFor returns the singleton regardless of session_id', () =>
@@ -209,18 +210,18 @@ describe('createEphemeralIdentityCache (ephemeral mode)', () => {
         const cache = yield* createEphemeralIdentityCache({
           acquire: (name) =>
             name === 'cc-aaaaaaaa'
-              ? Deferred.await(gate).pipe(Effect.zipRight(spy.acquire(name)))
+              ? Deferred.await(gate).pipe(Effect.andThen(spy.acquire(name)))
               : spy.acquire(name),
           release: spy.release,
         })
-        const mintingA = yield* Effect.fork(
+        const mintingA = yield* Effect.forkChild(
           Effect.flatMap(cache.ensureBoundFor(sid('aaaaaaaa')), (eb) => eb()),
         )
-        yield* Effect.yieldNow()
-        const switchingToB = yield* Effect.fork(
+        yield* Effect.yieldNow
+        const switchingToB = yield* Effect.forkChild(
           Effect.flatMap(cache.ensureBoundFor(sid('bbbbbbbb')), (eb) => eb()),
         )
-        yield* Effect.yieldNow()
+        yield* Effect.yieldNow
         expect(spy.acquireCalls).toEqual([])
         yield* Deferred.succeed(gate, undefined)
         yield* Fiber.join(mintingA)
@@ -239,18 +240,20 @@ describe('createEphemeralIdentityCache (ephemeral mode)', () => {
         const cache = yield* createEphemeralIdentityCache({
           acquire: (name) =>
             name === 'cc-aaaaaaaa'
-              ? Deferred.await(gate).pipe(Effect.zipRight(spy.acquire(name)))
+              ? Deferred.await(gate).pipe(Effect.andThen(spy.acquire(name)))
               : spy.acquire(name),
           release: spy.release,
         })
         const bindAs = (hex8: string) =>
-          Effect.fork(Effect.exit(Effect.flatMap(cache.ensureBoundFor(sid(hex8)), (eb) => eb())))
+          Effect.forkChild(
+            Effect.exit(Effect.flatMap(cache.ensureBoundFor(sid(hex8)), (eb) => eb())),
+          )
         const mintingA = yield* bindAs('aaaaaaaa')
-        yield* Effect.yieldNow()
+        yield* Effect.yieldNow
         const switchingToB = yield* bindAs('bbbbbbbb')
-        yield* Effect.yieldNow()
+        yield* Effect.yieldNow
         const switchingToC = yield* bindAs('cccccccc')
-        yield* Effect.yieldNow()
+        yield* Effect.yieldNow
         yield* Deferred.succeed(gate, undefined)
         yield* Fiber.join(mintingA)
         yield* Fiber.join(switchingToB)
@@ -285,7 +288,7 @@ describe('createEphemeralIdentityCache (ephemeral mode)', () => {
           acquire: (name) =>
             name === 'cc-aaaaaaaa'
               ? spy.acquire(name).pipe(
-                  Effect.zipRight(
+                  Effect.andThen(
                     Effect.fail(
                       new IdentityError({
                         operation: 'acquire',
@@ -628,14 +631,14 @@ describe('createEphemeralIdentityCache (ephemeral mode)', () => {
           acquire: spy.acquire,
           release: spy.release,
           onAcquire: () =>
-            Deferred.succeed(reached, undefined).pipe(Effect.zipRight(Deferred.await(gate))),
+            Deferred.succeed(reached, undefined).pipe(Effect.andThen(Deferred.await(gate))),
         })
         const eb = yield* cache.ensureBoundFor(sid('a7a17a17'))
-        const fiber = yield* Effect.fork(eb())
+        const fiber = yield* Effect.forkChild(eb())
         // onAcquire has begun but is parked on the gate — acquire must not have
         // returned yet.
         yield* Deferred.await(reached)
-        expect(Option.isNone(yield* fiber.poll)).toBe(true)
+        expect(fiber.pollUnsafe()).toBeUndefined()
         yield* Deferred.succeed(gate, undefined)
         const acquired = yield* Fiber.join(fiber)
         expect(acquired.identity.name).toBe(decodeDisplayNameSync('cc-a7a17a17'))
@@ -849,13 +852,13 @@ describe('ensureBoundIfUnclaimed', () => {
         const spy = buildAdapterSpy()
         const gate = yield* Deferred.make<void>()
         const cache = yield* createEphemeralIdentityCache({
-          acquire: (name) => Deferred.await(gate).pipe(Effect.zipRight(spy.acquire(name))),
+          acquire: (name) => Deferred.await(gate).pipe(Effect.andThen(spy.acquire(name))),
           release: spy.release,
         })
-        const minting = yield* Effect.fork(
+        const minting = yield* Effect.forkChild(
           Effect.flatMap(cache.ensureBoundFor(sid('bbbbbbbb')), (eb) => eb()),
         )
-        yield* Effect.yieldNow()
+        yield* Effect.yieldNow
         expect(yield* cache.ensureBoundIfUnclaimed(sid('aaaaaaaa'))).toEqual(Option.none())
         yield* Deferred.succeed(gate, undefined)
         yield* Fiber.join(minting)

@@ -13,7 +13,8 @@ import {
   type Timestamp,
   userMentions,
 } from '@commy/core/ports'
-import { Effect, Option, TestClock, TestContext } from 'effect'
+import { Effect, Option } from 'effect'
+import { TestClock } from 'effect/testing'
 import type { CursorStore } from './cursor-store.ts'
 import type { ChannelEventPayload } from './events.ts'
 import { catchUpMentions, type MentionsCatchUpDeps } from './mentions-catch-up.ts'
@@ -26,7 +27,7 @@ const runCatchUp = (deps: MentionsCatchUpDeps): Promise<void> =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_SECONDS * 1000)
       yield* catchUpMentions(deps)
-    }).pipe(Effect.provide(TestContext.TestContext)),
+    }).pipe(Effect.provide(TestClock.layer())),
   )
 
 const botIdentity: Identity = {

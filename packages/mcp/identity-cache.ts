@@ -6,7 +6,7 @@ import type {
   UnknownIdentity,
 } from '@commy/core/ports'
 import { UnboundEphemeralSession } from '@commy/core/ports'
-import { Effect, Option, Ref, SynchronizedRef } from 'effect'
+import { Effect, Option, Ref, Semaphore, SynchronizedRef } from 'effect'
 import type { ProjectSlug, SessionId } from './bootstrap.ts'
 import { composeBotName } from './bootstrap.ts'
 import type { EnsureBound } from './ensure-bound.ts'
@@ -205,7 +205,7 @@ export const createEphemeralIdentityCache = (
   Effect.map(
     Effect.all([
       SynchronizedRef.make<Slot | undefined>(undefined),
-      Effect.makeSemaphore(1),
+      Semaphore.make(1),
       Ref.make<Option.Option<BotName>>(Option.none()),
     ]),
     ([slotRef, adapterTurn, adapterHolds]): IdentityCache => {
@@ -238,17 +238,22 @@ export const createEphemeralIdentityCache = (
         name: BotName,
       ): Effect.Effect<AcquiredIdentity, EnsureBoundError> =>
         adapterTurn.withPermits(1)(
-          Effect.if(Ref.get(superseded), {
-            onTrue: () => Effect.fail(seatMoved()),
-            onFalse: () =>
-              Effect.whenEffect(
-                deps.release(),
-                Ref.get(adapterHolds).pipe(Effect.map(Option.exists((held) => held !== name))),
-              ).pipe(
-                Effect.zipRight(Ref.set(adapterHolds, Option.some(name))),
-                Effect.zipRight(deps.acquire(name)),
-              ),
-          }),
+          Ref.get(superseded).pipe(
+            Effect.flatMap(
+              (moved): Effect.Effect<AcquiredIdentity, EnsureBoundError> =>
+                moved
+                  ? Effect.fail(seatMoved())
+                  : Effect.when(
+                      deps.release(),
+                      Ref.get(adapterHolds).pipe(
+                        Effect.map(Option.exists((held) => held !== name)),
+                      ),
+                    ).pipe(
+                      Effect.andThen(Ref.set(adapterHolds, Option.some(name))),
+                      Effect.andThen(deps.acquire(name)),
+                    ),
+            ),
+          ),
         )
 
       // Called inside the slot's serialised region. Marking the prior slot
@@ -277,7 +282,7 @@ export const createEphemeralIdentityCache = (
       const releaseBoundSlot: Effect.Effect<void> = SynchronizedRef.updateEffect(slotRef, (slot) =>
         Effect.as(
           slot !== undefined && slot.ensureBound.current() !== undefined
-            ? deps.release().pipe(Effect.zipRight(Ref.set(adapterHolds, Option.none())))
+            ? deps.release().pipe(Effect.andThen(Ref.set(adapterHolds, Option.none())))
             : Effect.void,
           undefined,
         ),

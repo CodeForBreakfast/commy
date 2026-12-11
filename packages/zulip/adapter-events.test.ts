@@ -41,18 +41,10 @@ import {
   makeStubHttpClient,
   type StubHttpClient,
 } from '@commy/testing/stub-http-client'
-import { HttpClient } from '@effect/platform'
-import {
-  Duration,
-  Effect,
-  type Option,
-  Queue,
-  Redacted,
-  type Scope,
-  Stream,
-  TestClock,
-  TestContext,
-} from 'effect'
+import { settleUnderTestClock } from '@commy/testing/test-clock'
+import { Duration, Effect, type Option, Queue, Redacted, type Scope, Stream } from 'effect'
+import { HttpClient } from 'effect/http'
+import { TestClock } from 'effect/testing'
 import type { ZulipAdapter } from './adapter.ts'
 import { zulipAdapter } from './adapter.ts'
 import { ApiKey, BotEmail, RealmUrl } from './http.ts'
@@ -235,8 +227,8 @@ const registerPosts = (stub: StubHttpClient): Effect.Effect<ReadonlyArray<Captur
 // for a long-poll "to get into flight" — here the drain parks on a stub hang,
 // and we wait for that poll to have been captured before unwinding the scope.
 const awaitEventPolls = (stub: StubHttpClient, n: number): Effect.Effect<void> =>
-  Effect.yieldNow().pipe(
-    Effect.zipRight(eventPolls(stub)),
+  Effect.yieldNow.pipe(
+    Effect.andThen(eventPolls(stub)),
     Effect.map((polls) => polls.length),
     Effect.repeat({ until: (count) => count >= n }),
     Effect.asVoid,
@@ -339,7 +331,7 @@ effectTest(
       expect(polls[0]?.url.searchParams.get('last_event_id')).toBe('0')
       expect(polls[1]?.url.searchParams.get('last_event_id')).toBe('5')
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 // comms-g5zh.2. An event queue is a capability handle bound to its owner:
@@ -376,7 +368,7 @@ effectTest(
         expect(decodeBasicAuth(req.headers.get('Authorization'))).toEqual(seatAuth)
       }
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 // comms-9iro, dissolved rather than mitigated. That bug was a ONE-SHOT: the
@@ -429,7 +421,7 @@ effectTest(
       yield* Queue.take(queue)
       expect(yield* eventPolls(stub)).not.toHaveLength(0)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 // The reads a batch needs — rendered content, reaction targets — stay on the
@@ -462,7 +454,7 @@ effectTest(
         expect(decodeBasicAuth(req.headers.get('Authorization'))).toEqual(minterAuth)
       }
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest(
@@ -484,7 +476,7 @@ effectTest(
       // The eager register persisted the queue — the queueId a resume recovers.
       expect(registered).toEqual([{ queueId: 'queue-1', lastEventId: 0 }])
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 // Read half of long-idle queue resume: a resumed seat hands its persisted
@@ -532,7 +524,7 @@ effectTest(
       expect(first.kind).toBe('message-posted')
       expect(second.kind).toBe('reaction-added')
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 // resumeQueue yielding None is the fresh-session signal: nothing persisted, so
@@ -562,7 +554,7 @@ effectTest(
       const polls = yield* eventPolls(stub)
       expect(polls[0]?.url.searchParams.get('queue_id')).toBe('queue-1')
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 // Resume-verdict wiring (the ephemeral history-catch-up fallback's rendezvous).
@@ -587,7 +579,7 @@ effectTest(
       yield* Queue.take(queue)
       expect(outcomes).toEqual([true])
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 // A persisted queue that Zulip has since dropped (idle timeout exceeded) fails
@@ -623,7 +615,7 @@ effectTest(
       yield* Queue.take(queue)
       expect(outcomes).toEqual([false])
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 // No persisted resume-state (fresh seat / nothing on disk): report `false`
@@ -655,7 +647,7 @@ effectTest(
       yield* Queue.take(queue)
       expect(outcomes).toEqual([false])
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 // A session attached to a persona via a supplied stable key wakes on `@persona`
@@ -714,7 +706,7 @@ effectTest(
       const reqs = yield* stub.captured
       expect(reqs.find((r) => r.url.pathname.endsWith('/api_key/regenerate'))).toBeUndefined()
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 // Zulip serves GET /users from a realm-wide cache that a concurrent user
@@ -770,7 +762,7 @@ effectTest(
         expect(posted.message.sender.kind).toBe('agent')
       }
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest(
@@ -810,7 +802,7 @@ effectTest(
       )
       expect(mention.kind).toBe('mention-received')
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest(
@@ -832,7 +824,7 @@ effectTest(
       expect(polls.length).toBeGreaterThanOrEqual(2)
       expect(polls[1]?.url.searchParams.get('last_event_id')).toBe('17')
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest(
@@ -856,7 +848,7 @@ effectTest(
       // First poll's dead queue forces a fresh /register before the retry.
       expect(yield* registerPosts(stub)).toHaveLength(2)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest(
@@ -918,7 +910,7 @@ effectTest(
       }
       expect(yield* registerPosts(stub)).toHaveLength(2)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest(
@@ -1001,7 +993,7 @@ effectTest(
         }),
       )
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest(
@@ -1028,12 +1020,11 @@ effectTest(
       ])
       const queue = yield* eventQueue(adapter)
       // The rate-limit backoff (min 100ms) sleeps on the virtual clock.
-      yield* TestClock.adjust(Duration.millis(100))
-      const event = yield* Queue.take(queue)
+      const event = yield* settleUnderTestClock(Queue.take(queue), Duration.millis(100), 10)
       expect(event.kind).toBe('message-posted')
       expect((yield* eventPolls(stub)).length).toBeGreaterThanOrEqual(2)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest(
@@ -1059,12 +1050,11 @@ effectTest(
         { hang: true },
       ])
       const queue = yield* eventQueue(adapter)
-      yield* TestClock.adjust(Duration.millis(100))
-      const event = yield* Queue.take(queue)
+      const event = yield* settleUnderTestClock(Queue.take(queue), Duration.millis(100), 10)
       expect(event.kind).toBe('message-posted')
       expect(yield* registerPosts(stub)).toHaveLength(2)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest(
@@ -1089,7 +1079,7 @@ effectTest(
       )
       expect((yield* eventPolls(stub)).length).toBeGreaterThanOrEqual(1)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 // A seat that has subscribed to nothing when the pump starts has no registered
@@ -1134,5 +1124,5 @@ effectTest(
       expect(afterSubscribe.length).toBeGreaterThan(0)
       expect([...new Set(afterSubscribe)]).toEqual(['queue-inbox'])
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )

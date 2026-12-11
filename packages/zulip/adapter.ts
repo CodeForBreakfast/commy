@@ -58,13 +58,13 @@ import {
   MessageEditRefused,
   MessageRejected,
   mentionsIdentity,
+  NonNegativeFiniteSchema,
   notifiesIdentity,
   PublisherError,
   UnboundEphemeralSession,
   UnknownChannel,
   UnresolvedMention,
 } from '@commy/core/ports'
-import { HttpClient } from '@effect/platform'
 import {
   Array as Arr,
   Cause,
@@ -77,7 +77,6 @@ import {
   HashSet,
   Option,
   Order,
-  type ParseResult,
   Predicate,
   PubSub,
   Redacted,
@@ -86,6 +85,7 @@ import {
   Stream,
   SynchronizedRef,
 } from 'effect'
+import { HttpClient } from 'effect/http'
 import type { BotHttp, RecipientDirectory } from './bot-dm-guard.ts'
 import { wrapBotHttp } from './bot-dm-guard.ts'
 import { fromWireDescription, rejectionFor, toWireDescription } from './channel-description.ts'
@@ -249,7 +249,7 @@ const identityError = (operation: IdentityError['operation'], cause: unknown): I
     operation,
     cause,
     transient:
-      Cause.isTimeoutException(cause) ||
+      Cause.isTimeoutError(cause) ||
       (cause instanceof ZulipApiError && isTransientZulipError(cause)),
   })
 
@@ -310,7 +310,7 @@ const userSchema = Schema.Struct({
   is_active: Schema.Boolean,
 })
 
-type ZulipUser = Schema.Schema.Type<typeof userSchema>
+type ZulipUser = typeof userSchema.Type
 
 const usersSchema = Schema.Struct({
   result: Schema.Literal('success'),
@@ -406,17 +406,18 @@ const historicalMessageRawSchema = Schema.Struct({
   sender_full_name: Schema.String,
   subject: Schema.NonEmptyString,
   content: Schema.String,
-  timestamp: Schema.NonNegative,
+  timestamp: NonNegativeFiniteSchema,
   reactions: Schema.optional(Schema.Array(historicalReactionSchema)),
 })
 
-const toHistoricalReaction = (
-  r: Schema.Schema.Type<typeof historicalReactionSchema>,
-): HistoricalReaction => ({ userId: ZulipUserRef(r.user_id), emojiName: r.emoji_name })
+const toHistoricalReaction = (r: typeof historicalReactionSchema.Type): HistoricalReaction => ({
+  userId: ZulipUserRef(r.user_id),
+  emojiName: r.emoji_name,
+})
 
 const toHistoricalMessage = (
-  m: Schema.Schema.Type<typeof historicalMessageRawSchema>,
-): Effect.Effect<HistoricalMessage, ParseResult.ParseError> => {
+  m: typeof historicalMessageRawSchema.Type,
+): Effect.Effect<HistoricalMessage, Schema.SchemaError> => {
   // A resolved topic reaches us as a ✔-prefixed subject; split the marker off
   // here so the port only ever sees the clean name plus the resolved flag.
   const { name, resolved } = splitTopic(m.subject)
@@ -453,7 +454,7 @@ const senderMessageSchema = Schema.Struct({
   subject: Schema.NonEmptyString,
   display_recipient: Schema.String,
   content: Schema.String,
-  timestamp: Schema.NonNegative,
+  timestamp: NonNegativeFiniteSchema,
 })
 
 const senderMessagesResponseSchema = Schema.Struct({
@@ -487,8 +488,8 @@ const realmEditingStateSchema = Schema.Struct({
   realm_allow_message_editing: Schema.Boolean,
 })
 
-const presenceStatusSchema = Schema.Literal('active', 'idle', 'offline')
-type ZulipPresenceStatus = Schema.Schema.Type<typeof presenceStatusSchema>
+const presenceStatusSchema = Schema.Literals(['active', 'idle', 'offline'])
+type ZulipPresenceStatus = typeof presenceStatusSchema.Type
 
 const presenceResponseSchema = Schema.Struct({
   result: Schema.Literal('success'),
@@ -510,7 +511,7 @@ type NarrowFilter =
   // port-facing ThreadName.
   | { readonly operator: 'topic'; readonly operand: string }
 
-const toIdentity = (u: ZulipUser): Effect.Effect<Identity, ParseResult.ParseError> =>
+const toIdentity = (u: ZulipUser): Effect.Effect<Identity, Schema.SchemaError> =>
   Effect.all({
     id: decodeIdentityId(String(u.user_id)),
     name: decodeDisplayName(u.full_name),
@@ -558,8 +559,8 @@ interface InboxState {
 // them is dropped.
 const heldNarrowOf = (target: ChannelName | ThreadSubscription) =>
   Predicate.isString(target)
-    ? Data.struct({ channel: target, thread: Option.none<ThreadName>() })
-    : Data.struct({ channel: target.channel, thread: Option.some(target.thread) })
+    ? { channel: target, thread: Option.none<ThreadName>() }
+    : { channel: target.channel, thread: Option.some(target.thread) }
 type HeldNarrow = ReturnType<typeof heldNarrowOf>
 
 const holdsChannel = (state: InboxState, channelName: ChannelName): boolean =>
@@ -735,13 +736,13 @@ export const zulipAdapter = (
         // Re-read `boundRef` rather than building a client from the returned
         // credentials, so the write goes out through the bot-dm-guard-wrapped
         // client `acquire` installed.
-        Effect.zipRight(requireBound()),
+        Effect.andThen(requireBound()),
         Effect.map((b) => b.http),
       )
 
     const fetchMembers = (): Effect.Effect<
       ReadonlyArray<ZulipUser>,
-      ZulipApiError | ParseResult.ParseError
+      ZulipApiError | Schema.SchemaError
     > => minterHttp.get('/users', usersSchema).pipe(Effect.map((res) => res.members))
 
     // The unfiltered GET /users above is served from Zulip's realm-wide user
@@ -750,7 +751,7 @@ export const zulipAdapter = (
     // reads the database instead.
     const fetchMembersById = (
       userIds: ReadonlyArray<number>,
-    ): Effect.Effect<ReadonlyArray<ZulipUser>, ZulipApiError | ParseResult.ParseError> =>
+    ): Effect.Effect<ReadonlyArray<ZulipUser>, ZulipApiError | Schema.SchemaError> =>
       minterHttp
         .get('/users', usersSchema, { user_ids: JSON.stringify(userIds) })
         .pipe(Effect.map((res) => res.members))
@@ -762,12 +763,12 @@ export const zulipAdapter = (
       readonly active: ReadonlySet<IdentityId>
       readonly cover: (
         userIds: ReadonlyArray<number>,
-      ) => Effect.Effect<DirectoryLookup, ZulipApiError | ParseResult.ParseError>
+      ) => Effect.Effect<DirectoryLookup, ZulipApiError | Schema.SchemaError>
     }
 
     const directoryOf = (
       members: ReadonlyArray<ZulipUser>,
-    ): Effect.Effect<DirectoryLookup, ParseResult.ParseError> =>
+    ): Effect.Effect<DirectoryLookup, Schema.SchemaError> =>
       Effect.gen(function* () {
         const byId = new Map<ZulipUserRef, Identity>()
         const byName = new Map<string, Identity>()
@@ -789,7 +790,7 @@ export const zulipAdapter = (
           active,
           cover: (userIds) => {
             const missing = Arr.dedupe(userIds.filter((id) => !byId.has(ZulipUserRef(id))))
-            return Arr.isEmptyReadonlyArray(missing)
+            return Arr.isReadonlyArrayEmpty(missing)
               ? Effect.succeed(lookup)
               : fetchMembersById(missing).pipe(
                   Effect.flatMap((found) => directoryOf([...members, ...found])),
@@ -801,7 +802,7 @@ export const zulipAdapter = (
 
     const buildDirectoryLookup = (): Effect.Effect<
       DirectoryLookup,
-      ZulipApiError | ParseResult.ParseError
+      ZulipApiError | Schema.SchemaError
     > => fetchMembers().pipe(Effect.flatMap(directoryOf))
 
     // Outbound mention checks run on a third of all posts, so they read the
@@ -818,7 +819,7 @@ export const zulipAdapter = (
     // the full DirectoryLookup so the wrapping helper stays decoupled.
     const recipientDirectory = (): Effect.Effect<
       RecipientDirectory,
-      ZulipApiError | ParseResult.ParseError
+      ZulipApiError | Schema.SchemaError
     > =>
       buildDirectoryLookup().pipe(
         Effect.map((lookup) => ({
@@ -832,7 +833,7 @@ export const zulipAdapter = (
     // still knows a user the cached GET /users list has lost.
     const renderedMentionIds = (
       content: string,
-    ): Effect.Effect<ReadonlyArray<number>, ZulipApiError | ParseResult.ParseError> =>
+    ): Effect.Effect<ReadonlyArray<number>, ZulipApiError | Schema.SchemaError> =>
       minterHttp
         .post('/messages/render', renderedSchema, { content })
         .pipe(Effect.map((res) => mentionedUserIds(res.rendered)))
@@ -900,7 +901,7 @@ export const zulipAdapter = (
     const refuseOverlongBody = (
       operation: 'post' | 'edit',
       body: MessageBody,
-    ): Effect.Effect<void, MessageRejected | ZulipApiError | ParseResult.ParseError> =>
+    ): Effect.Effect<void, MessageRejected | ZulipApiError | Schema.SchemaError> =>
       messageLimit.pipe(
         Effect.flatMap((limit) =>
           Option.match(overlongBodyRejection(operation, body, limit), {
@@ -914,7 +915,7 @@ export const zulipAdapter = (
       buildDirectoryLookup().pipe(
         Effect.flatMap((directory) => {
           const dead = unresolvedMentions(body, notifiableMentionDirectory(directory))
-          return Arr.isEmptyReadonlyArray(dead)
+          return Arr.isReadonlyArrayEmpty(dead)
             ? Effect.succeed(dead)
             : renderedMentionIds(body).pipe(
                 Effect.flatMap(directory.cover),
@@ -928,7 +929,7 @@ export const zulipAdapter = (
     const validateOutboundMentions = (
       operation: 'post' | 'edit',
       body: string,
-    ): Effect.Effect<void, UnresolvedMention | ZulipApiError | ParseResult.ParseError> =>
+    ): Effect.Effect<void, UnresolvedMention | ZulipApiError | Schema.SchemaError> =>
       !mentionTokens(body).some(MentionToken.$is('UserToken'))
         ? Effect.void
         : cachedDirectoryLookup.pipe(
@@ -937,11 +938,11 @@ export const zulipAdapter = (
             ),
             // A mention the copy cannot place may name someone who joined,
             // was renamed or was reactivated since it was taken.
-            Effect.filterOrElse(Arr.isEmptyReadonlyArray, () =>
-              forgetDirectoryLookup.pipe(Effect.zipRight(deadMentionsAfterFreshRead(body))),
+            Effect.filterOrElse(Arr.isReadonlyArrayEmpty, () =>
+              forgetDirectoryLookup.pipe(Effect.andThen(deadMentionsAfterFreshRead(body))),
             ),
             Effect.flatMap((dead) =>
-              Arr.isEmptyReadonlyArray(dead)
+              Arr.isReadonlyArrayEmpty(dead)
                 ? Effect.void
                 : Effect.fail(
                     new UnresolvedMention({ operation, tokens: dead, substrate: 'zulip' }),
@@ -952,7 +953,7 @@ export const zulipAdapter = (
     const mapHistoricalReactions = (
       raw: ReadonlyArray<HistoricalReaction>,
       directory: DirectoryLookup,
-    ): Effect.Effect<ReadonlyArray<Reaction>, ParseResult.ParseError> =>
+    ): Effect.Effect<ReadonlyArray<Reaction>, Schema.SchemaError> =>
       Effect.gen(function* () {
         const byEmoji = new Map<string, Identity[]>()
         for (const r of raw) {
@@ -978,7 +979,7 @@ export const zulipAdapter = (
       m: HistoricalMessage,
       directory: DirectoryLookup,
       renderedFor: RenderedContentLookup,
-    ): Effect.Effect<Message, ZulipApiError | ParseResult.ParseError> =>
+    ): Effect.Effect<Message, ZulipApiError | Schema.SchemaError> =>
       Effect.gen(function* () {
         const channel = decorateChannel({ id: m.channelId, name: m.channelName })
         const cached = directory.byId.get(m.senderId)
@@ -1007,14 +1008,14 @@ export const zulipAdapter = (
     const readMessages = (
       range: Range,
       narrow: ReadonlyArray<NarrowFilter>,
-    ): Effect.Effect<ReadonlyArray<Message>, ZulipApiError | ParseResult.ParseError> =>
+    ): Effect.Effect<ReadonlyArray<Message>, ZulipApiError | Schema.SchemaError> =>
       Effect.gen(function* () {
         const cap = range.limit ?? HISTORY_DEFAULT_LIMIT
         const bounded = range.since !== undefined || range.until !== undefined
         // The directory read is independent of the walk, so it runs alongside
         // the first page rather than in front of it. Joined on the first page
         // that has anything to map.
-        const directoryFiber = yield* Effect.fork(buildDirectoryLookup())
+        const directoryFiber = yield* Effect.forkChild(buildDirectoryLookup())
         const messages = yield* readWindow({
           query: { narrow: JSON.stringify(narrow), apply_markdown: false },
           window: { since: range.since, until: range.until },
@@ -1076,14 +1077,12 @@ export const zulipAdapter = (
       thread: { readonly name: ThreadName; readonly resolved: boolean } | undefined,
     ): MessageRef => buildMessageRef(base, id, channel, thread)
 
-    const buildBotEmail = (
-      shortName: string,
-    ): Effect.Effect<BotEmailType, ParseResult.ParseError> =>
+    const buildBotEmail = (shortName: string): Effect.Effect<BotEmailType, Schema.SchemaError> =>
       BotEmail(`${shortName}-bot@${realmHost}`)
 
     const findAnyBotByName = (
       name: BotName,
-    ): Effect.Effect<Option.Option<ZulipUser>, ZulipApiError | ParseResult.ParseError> =>
+    ): Effect.Effect<Option.Option<ZulipUser>, ZulipApiError | Schema.SchemaError> =>
       // GET /users returns active AND inactive users. We need both to
       // implement reactivation: a deactivated bot's email is still
       // reserved (Zulip blocks mint with EmailAlreadyInUseError), so the
@@ -1092,7 +1091,7 @@ export const zulipAdapter = (
         .get('/users', usersSchema)
         .pipe(
           Effect.map((res) =>
-            Option.fromNullable(res.members.find((u) => u.full_name === name && u.is_bot)),
+            Option.fromNullishOr(res.members.find((u) => u.full_name === name && u.is_bot)),
           ),
         )
 
@@ -1111,7 +1110,7 @@ export const zulipAdapter = (
 
     const mintBot = (
       name: BotName,
-    ): Effect.Effect<BoundBot, ZulipApiError | ParseResult.ParseError> => {
+    ): Effect.Effect<BoundBot, ZulipApiError | Schema.SchemaError> => {
       const shortName = sanitiseShortName(name)
       return minterHttp
         .post('/bots', newBotSchema, {
@@ -1140,14 +1139,14 @@ export const zulipAdapter = (
 
     const reactivateBot = (
       existing: ZulipUser,
-    ): Effect.Effect<void, ZulipApiError | ParseResult.ParseError> =>
+    ): Effect.Effect<void, ZulipApiError | Schema.SchemaError> =>
       minterHttp
         .post(`/users/${existing.user_id}/reactivate`, successSchema, {})
         .pipe(Effect.asVoid)
 
     const regenerateBotKey = (
       existing: ZulipUser,
-    ): Effect.Effect<BoundBot, ZulipApiError | ParseResult.ParseError> =>
+    ): Effect.Effect<BoundBot, ZulipApiError | Schema.SchemaError> =>
       minterHttp.post(`/bots/${existing.user_id}/api_key/regenerate`, regenerateKeySchema, {}).pipe(
         Effect.flatMap((res) =>
           Effect.all({
@@ -1170,7 +1169,7 @@ export const zulipAdapter = (
     // MAX_MINT_ROUND_TRIP_CALLS, or the mint ceiling cuts its rate-limit wait short.
     const acquireBot = (
       name: BotName,
-    ): Effect.Effect<BoundBot, ZulipApiError | ParseResult.ParseError> =>
+    ): Effect.Effect<BoundBot, ZulipApiError | Schema.SchemaError> =>
       findAnyBotByName(name).pipe(
         Effect.flatMap(
           Option.match({
@@ -1190,15 +1189,15 @@ export const zulipAdapter = (
     const attachBot = (
       name: BotName,
       apiKey: ApiKeyType,
-    ): Effect.Effect<BoundBot, ZulipApiError | AttachIdentityNotFound | ParseResult.ParseError> =>
+    ): Effect.Effect<BoundBot, ZulipApiError | AttachIdentityNotFound | Schema.SchemaError> =>
       findAnyBotByName(name).pipe(
         Effect.flatMap(
           Option.match({
-            onNone: (): Effect.Effect<BoundBot, AttachIdentityNotFound | ParseResult.ParseError> =>
+            onNone: (): Effect.Effect<BoundBot, AttachIdentityNotFound | Schema.SchemaError> =>
               Effect.fail(new AttachIdentityNotFound({ botName: name })),
             onSome: (
               existing,
-            ): Effect.Effect<BoundBot, AttachIdentityNotFound | ParseResult.ParseError> =>
+            ): Effect.Effect<BoundBot, AttachIdentityNotFound | Schema.SchemaError> =>
               BotEmail(existing.email).pipe(
                 Effect.map(
                   // Attach binds a persona the operator provisioned out of
@@ -1220,7 +1219,7 @@ export const zulipAdapter = (
     // configured attach persona, else the self-service mint/regenerate.
     const provideMintedFor = (
       name: BotName,
-    ): Effect.Effect<BoundBot, ZulipApiError | AttachIdentityNotFound | ParseResult.ParseError> => {
+    ): Effect.Effect<BoundBot, ZulipApiError | AttachIdentityNotFound | Schema.SchemaError> => {
       const attach = config.attachIdentity
       return attach !== undefined && attach.name === name
         ? attachBot(name, Redacted.value(attach.apiKey))
@@ -1318,10 +1317,7 @@ export const zulipAdapter = (
             onSome: (existing) =>
               (opts?.persistent === true
                 ? Effect.void
-                : minterHttp.delete(`/bots/${existing.userId}`, successSchema).pipe(
-                    Effect.asVoid,
-                    Effect.catchAll(() => Effect.void),
-                  )
+                : minterHttp.delete(`/bots/${existing.userId}`, successSchema).pipe(Effect.ignore)
               ).pipe(Effect.as([undefined, Option.none<BoundState>()] as const)),
           }),
         ).pipe(Effect.asVoid),
@@ -1335,7 +1331,7 @@ export const zulipAdapter = (
               onNone: () =>
                 renderedMentionIds(`@**${name}**`).pipe(
                   Effect.flatMap((userIds) =>
-                    Arr.isEmptyReadonlyArray(userIds)
+                    Arr.isReadonlyArrayEmpty(userIds)
                       ? Effect.succeed([])
                       : fetchMembersById(userIds),
                   ),
@@ -1442,7 +1438,7 @@ export const zulipAdapter = (
     // The channels whose subscription rows name the client's own user.
     const readSubscribedChannels = (
       http: BotHttp,
-    ): Effect.Effect<ReadonlyArray<ChannelName>, ZulipApiError | ParseResult.ParseError> =>
+    ): Effect.Effect<ReadonlyArray<ChannelName>, ZulipApiError | Schema.SchemaError> =>
       http
         .get('/users/me/subscriptions', mySubscriptionsResponseSchema)
         .pipe(
@@ -1489,7 +1485,7 @@ export const zulipAdapter = (
     const knownStreamsRef = yield* Ref.make<Option.Option<Map<string, ChannelRef>>>(Option.none())
     const fetchKnownStreams = (): Effect.Effect<
       Map<string, ChannelRef>,
-      ZulipApiError | ParseResult.ParseError
+      ZulipApiError | Schema.SchemaError
     > =>
       minterHttp
         .get('/streams', streamsListResponseSchema, {
@@ -1517,7 +1513,7 @@ export const zulipAdapter = (
     // Refetch from the realm and overwrite the cache; returns the fresh map.
     const refreshKnownStreams = (): Effect.Effect<
       Map<string, ChannelRef>,
-      ZulipApiError | ParseResult.ParseError
+      ZulipApiError | Schema.SchemaError
     > => fetchKnownStreams().pipe(Effect.tap((map) => Ref.set(knownStreamsRef, Option.some(map))))
 
     // Resolve to the cache that should answer the lookup: a cold cache is
@@ -1528,7 +1524,7 @@ export const zulipAdapter = (
     // exists.
     const lookupChannel = (
       name: string,
-    ): Effect.Effect<Option.Option<ChannelRef>, ZulipApiError | ParseResult.ParseError> =>
+    ): Effect.Effect<Option.Option<ChannelRef>, ZulipApiError | Schema.SchemaError> =>
       Ref.get(knownStreamsRef).pipe(
         Effect.flatMap(
           Option.match({
@@ -1540,7 +1536,7 @@ export const zulipAdapter = (
           (map) => map.has(name),
           () => refreshKnownStreams(),
         ),
-        Effect.map((map) => Option.fromNullable(map.get(name))),
+        Effect.map((map) => Option.fromNullishOr(map.get(name))),
       )
 
     // Confirm the requested channel exists so an unknown channel surfaces as
@@ -1548,7 +1544,7 @@ export const zulipAdapter = (
     // Bot DMs.
     const resolvePublishChannel = (
       requested: ChannelName,
-    ): Effect.Effect<ChannelRef, UnknownChannel | ZulipApiError | ParseResult.ParseError> =>
+    ): Effect.Effect<ChannelRef, UnknownChannel | ZulipApiError | Schema.SchemaError> =>
       lookupChannel(requested).pipe(
         Effect.flatMap(
           Option.match({
@@ -1564,7 +1560,7 @@ export const zulipAdapter = (
     // because a caller reading one wants the realm's current answer.
     const fetchChannelDescription = (
       channel: ChannelRef,
-    ): Effect.Effect<Option.Option<ChannelDescription>, ZulipApiError | ParseResult.ParseError> =>
+    ): Effect.Effect<Option.Option<ChannelDescription>, ZulipApiError | Schema.SchemaError> =>
       minterHttp.get(`/streams/${encodeURIComponent(channel.id)}`, streamResponseSchema).pipe(
         Effect.flatMap((res) =>
           Option.match(fromWireDescription(res.stream.description), {
@@ -1600,7 +1596,7 @@ export const zulipAdapter = (
             channelRef,
           ): Effect.Effect<
             void,
-            BindError | ChannelDescriptionRejected | ZulipApiError | ParseResult.ParseError
+            BindError | ChannelDescriptionRejected | ZulipApiError | Schema.SchemaError
           > =>
             Option.match(
               Option.flatMap(description, (text) => rejectionFor(channelRef.name, text)),
@@ -1609,7 +1605,7 @@ export const zulipAdapter = (
                 onNone: () =>
                   fetchChannelDescription(channelRef).pipe(
                     Effect.flatMap((current) =>
-                      Option.getEquivalence(Equivalence.string)(current, description)
+                      Option.makeEquivalence(Equivalence.String)(current, description)
                         ? Effect.void
                         : boundHttp().pipe(
                             Effect.flatMap((http) =>
@@ -1644,7 +1640,7 @@ export const zulipAdapter = (
     // also working from the latest data.
     const listKnownChannels = (): Effect.Effect<
       ReadonlyArray<ChannelRef>,
-      ZulipApiError | ParseResult.ParseError
+      ZulipApiError | Schema.SchemaError
     > => refreshKnownStreams().pipe(Effect.map((map) => [...map.values()]))
 
     // The newest message id in a raw topic, or None when the topic holds no
@@ -1653,7 +1649,7 @@ export const zulipAdapter = (
     const findNewestInTopic = (
       channel: ChannelName,
       topic: string,
-    ): Effect.Effect<Option.Option<MessageId>, ZulipApiError | ParseResult.ParseError> =>
+    ): Effect.Effect<Option.Option<MessageId>, ZulipApiError | Schema.SchemaError> =>
       minterHttp
         .get('/messages', messagesResponseSchema, {
           anchor: 'newest',
@@ -1774,7 +1770,7 @@ export const zulipAdapter = (
       thread: ThreadName,
     ): Effect.Effect<
       { readonly topic: string; readonly resolved: boolean },
-      ZulipApiError | ParseResult.ParseError
+      ZulipApiError | Schema.SchemaError
     > => {
       const resolvedTopic = applyResolvedPrefix(thread, true)
       return findNewestInTopic(channel, thread).pipe(
@@ -1807,8 +1803,8 @@ export const zulipAdapter = (
         return boundHttp().pipe(
           Effect.flatMap((http) =>
             refuseOverlongBody('post', body).pipe(
-              Effect.zipRight(validateOutboundMentions('post', body)),
-              Effect.zipRight(resolvePublishChannel(channel)),
+              Effect.andThen(validateOutboundMentions('post', body)),
+              Effect.andThen(resolvePublishChannel(channel)),
               Effect.flatMap((effective) =>
                 // Zulip rejects stream messages without a topic on realms with
                 // `mandatory_topics: true` (a common realm default). Default to
@@ -1836,23 +1832,25 @@ export const zulipAdapter = (
                             // truncates one over its length limit, so the stored
                             // name is read back from the message itself. Its
                             // resolution state comes from the same read.
-                            stored: Effect.transposeMapOption(Option.fromNullable(thread), () =>
-                              http
-                                .get(
-                                  `/messages/${encodeURIComponent(sent.id)}`,
-                                  storedMessageSchema,
-                                )
-                                .pipe(
-                                  Effect.flatMap(({ message }) => {
-                                    const { name, resolved } = splitTopic(message.subject)
-                                    return decodeThreadName(name).pipe(
-                                      Effect.map((storedName) => ({
-                                        name: storedName,
-                                        resolved,
-                                      })),
-                                    )
-                                  }),
-                                ),
+                            stored: Effect.transposeOption(
+                              Option.map(Option.fromNullishOr(thread), () =>
+                                http
+                                  .get(
+                                    `/messages/${encodeURIComponent(sent.id)}`,
+                                    storedMessageSchema,
+                                  )
+                                  .pipe(
+                                    Effect.flatMap(({ message }) => {
+                                      const { name, resolved } = splitTopic(message.subject)
+                                      return decodeThreadName(name).pipe(
+                                        Effect.map((storedName) => ({
+                                          name: storedName,
+                                          resolved,
+                                        })),
+                                      )
+                                    }),
+                                  ),
+                              ),
                             ),
                           }).pipe(
                             Effect.map(({ id, stored }) =>
@@ -1883,8 +1881,8 @@ export const zulipAdapter = (
         boundHttp().pipe(
           Effect.flatMap((http) =>
             refuseOverlongBody('edit', body).pipe(
-              Effect.zipRight(validateOutboundMentions('edit', body)),
-              Effect.zipRight(
+              Effect.andThen(validateOutboundMentions('edit', body)),
+              Effect.andThen(
                 http.patch(`/messages/${encodeURIComponent(message.id)}`, successSchema, {
                   content: body,
                 }),
@@ -2055,7 +2053,7 @@ export const zulipAdapter = (
     // network call.
     const ensureQueueRegistered = (
       http: BotHttp,
-    ): Effect.Effect<void, ZulipApiError | ParseResult.ParseError> =>
+    ): Effect.Effect<void, ZulipApiError | Schema.SchemaError> =>
       // Atomic read-decide-register-write: the lock is held across registerQueue
       // so two concurrent subscribe() calls can't both read registration=None
       // and double-register the events queue. The snapshot is
@@ -2285,7 +2283,7 @@ export const zulipAdapter = (
         const replayNarrow = JSON.stringify([{ negated: true, operator: 'is', operand: 'dm' }])
         return Effect.gen(function* () {
           const [directoryFiber, current] = yield* Effect.all([
-            Effect.fork(buildDirectoryLookup()),
+            Effect.forkChild(buildDirectoryLookup()),
             SynchronizedRef.get(boundRef),
           ])
           // History is read as the minter, so the seat's subscriptions come
@@ -2407,8 +2405,10 @@ export const zulipAdapter = (
               .pipe(
                 Effect.flatMap((res) =>
                   Effect.gen(function* () {
-                    const threadKey = (channel: ChannelName, thread: ThreadName) =>
-                      Data.struct({ channel, thread })
+                    const threadKey = (channel: ChannelName, thread: ThreadName) => ({
+                      channel,
+                      thread,
+                    })
                     let seen = HashMap.empty<ReturnType<typeof threadKey>, RecentThread>()
                     // Zulip returns the page oldest-first; walk it newest-first so
                     // the first post seen per thread is its latest.
@@ -2432,9 +2432,7 @@ export const zulipAdapter = (
                     const threads = [...HashMap.values(seen)]
                     return Arr.sort(
                       threads,
-                      Order.reverse(
-                        Order.mapInput(Order.number, (t: RecentThread) => t.lastPostTs),
-                      ),
+                      Order.flip(Order.mapInput(Order.Number, (t: RecentThread) => t.lastPostTs)),
                     )
                   }),
                 ),
@@ -2507,7 +2505,7 @@ export const zulipAdapter = (
             minterHttp.downloadRaw(urlPath).pipe(
               Effect.catchIf(isAccessRefused, (refused) =>
                 ownerHttp().pipe(
-                  Effect.orElseFail(() => refused),
+                  Effect.mapError(() => refused),
                   Effect.flatMap((http) => http.downloadRaw(urlPath)),
                 ),
               ),

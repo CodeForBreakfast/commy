@@ -52,8 +52,9 @@ import {
   decodeThreadNameSync,
 } from '@commy/core/ports'
 import { requireLiveChannel } from '@commy/testing/live-channel'
-import { FetchHttpClient, HttpClient, HttpClientRequest } from '@effect/platform'
-import { Duration, Effect, Encoding, Option, Redacted, Schema, Stream } from 'effect'
+import { Duration, Effect, Option, Redacted, Schema, Stream } from 'effect'
+import { Base64 } from 'effect/encoding'
+import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
 import type { ZulipAdapter } from './adapter.ts'
 import { zulipAdapter } from './adapter.ts'
 import { ApiKey, BotEmail, makeZulipHttp, RealmUrl, ZulipApiError, type ZulipHttp } from './http.ts'
@@ -127,13 +128,13 @@ const pacedAcquire = (
   adapter: ZulipAdapter,
   name: BotName,
 ): ReturnType<ZulipAdapter['identity']['acquire']> =>
-  Effect.sleep(MINTER_PACE).pipe(Effect.zipRight(adapter.identity.acquire(name)))
+  Effect.sleep(MINTER_PACE).pipe(Effect.andThen(adapter.identity.acquire(name)))
 
 const pacedRelease = (
   adapter: ZulipAdapter,
   opts?: ReleaseOpts,
 ): ReturnType<ZulipAdapter['identity']['release']> =>
-  Effect.sleep(MINTER_PACE).pipe(Effect.zipRight(adapter.identity.release(opts)))
+  Effect.sleep(MINTER_PACE).pipe(Effect.andThen(adapter.identity.release(opts)))
 
 const botHttp = (e: LiveEnv, creds: { email: string; apiKey: string }): Effect.Effect<ZulipHttp> =>
   Effect.gen(function* () {
@@ -250,7 +251,7 @@ const rawErrorMessageInLanguage = (e: LiveEnv, language: string): Effect.Effect<
       client.execute(
         HttpClientRequest.get(`${e.site.replace(/\/+$/, '')}${MISSING_MESSAGE_PATH}`).pipe(
           HttpClientRequest.setHeaders({
-            authorization: `Basic ${Encoding.encodeBase64(`${e.minterEmail}:${e.minterApiKey}`)}`,
+            authorization: `Basic ${Base64.encode(`${e.minterEmail}:${e.minterApiKey}`)}`,
             'accept-language': language,
           }),
         ),

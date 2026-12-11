@@ -16,10 +16,9 @@ import { Context, Deferred, Layer } from 'effect'
  * report can never both fire on the same boot (they are the None and Some arms
  * of the same match), but the latch is the honest primitive regardless.
  */
-export class ResumeOutcome extends Context.Tag('commy/mcp/ResumeOutcome')<
-  ResumeOutcome,
-  Deferred.Deferred<boolean>
->() {}
+export class ResumeOutcome extends Context.Service<ResumeOutcome, Deferred.Deferred<boolean>>()(
+  'commy/mcp/ResumeOutcome',
+) {}
 
 /**
  * Provide the ONE shared `Deferred` for {@link ResumeOutcome}, built once at the

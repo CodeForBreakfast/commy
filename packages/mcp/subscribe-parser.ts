@@ -58,7 +58,7 @@ const RETIRED_FORMS = [
  * Non-emptiness is the only thing the name brands validate, so a decode
  * failure here means the slice was empty — re-surfaced as the grammar-level
  * `SubscribeTokenError` the caller already handles, never as a raw
- * `ParseError`.
+ * `SchemaError`.
  */
 const asTokenError = (token: string, reason: string) =>
   Effect.mapError(() => new SubscribeTokenError({ token, reason }))

@@ -17,27 +17,27 @@ import { messageOf } from './messageOf.ts'
 /** Opaque stable handle for a realm user (bot or human). */
 export const IdentityIdSchema = Schema.NonEmptyString.pipe(Schema.brand('IdentityId'))
 export type IdentityId = typeof IdentityIdSchema.Type
-export const decodeIdentityId = Schema.decodeUnknown(IdentityIdSchema)
+export const decodeIdentityId = Schema.decodeUnknownEffect(IdentityIdSchema)
 
 /** Opaque stable handle for a channel-shaped substrate object. */
 export const ChannelIdSchema = Schema.NonEmptyString.pipe(Schema.brand('ChannelId'))
 export type ChannelId = typeof ChannelIdSchema.Type
-export const decodeChannelId = Schema.decodeUnknown(ChannelIdSchema)
+export const decodeChannelId = Schema.decodeUnknownEffect(ChannelIdSchema)
 
 /** Substrate-facing channel label. Used in narrows / send-to addressing. */
 export const ChannelNameSchema = Schema.NonEmptyString.pipe(Schema.brand('ChannelName'))
 export type ChannelName = typeof ChannelNameSchema.Type
-export const decodeChannelName = Schema.decodeUnknown(ChannelNameSchema)
+export const decodeChannelName = Schema.decodeUnknownEffect(ChannelNameSchema)
 
 /** Opaque stable handle for a single posted message. */
 export const MessageIdSchema = Schema.NonEmptyString.pipe(Schema.brand('MessageId'))
 export type MessageId = typeof MessageIdSchema.Type
-export const decodeMessageId = Schema.decodeUnknown(MessageIdSchema)
+export const decodeMessageId = Schema.decodeUnknownEffect(MessageIdSchema)
 
 /** Topic / thread label. Threads have no separate id on substrates like Zulip. */
 export const ThreadNameSchema = Schema.NonEmptyString.pipe(Schema.brand('ThreadName'))
 export type ThreadName = typeof ThreadNameSchema.Type
-export const decodeThreadName = Schema.decodeUnknown(ThreadNameSchema)
+export const decodeThreadName = Schema.decodeUnknownEffect(ThreadNameSchema)
 
 /**
  * Ready-to-click substrate permalinks, one brand per ref granularity so a
@@ -54,10 +54,13 @@ export type ThreadPermalink = typeof ThreadPermalinkSchema.Type
 export const MessagePermalinkSchema = Schema.NonEmptyString.pipe(Schema.brand('MessagePermalink'))
 export type MessagePermalink = typeof MessagePermalinkSchema.Type
 
+/** A finite number of zero or more, such as a count of seconds. */
+export const NonNegativeFiniteSchema = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
+
 /** Wall-clock timestamp in epoch seconds. Branded to keep counts/ids out. */
-export const TimestampSchema = Schema.NonNegative.pipe(Schema.brand('Timestamp'))
+export const TimestampSchema = NonNegativeFiniteSchema.pipe(Schema.brand('Timestamp'))
 export type Timestamp = typeof TimestampSchema.Type
-export const decodeTimestamp = Schema.decodeUnknown(TimestampSchema)
+export const decodeTimestamp = Schema.decodeUnknownEffect(TimestampSchema)
 
 /**
  * Message body text. Non-empty. Adapters mint via `decodeMessageBody` at the
@@ -65,7 +68,7 @@ export const decodeTimestamp = Schema.decodeUnknown(TimestampSchema)
  */
 export const MessageBodySchema = Schema.NonEmptyString.pipe(Schema.brand('MessageBody'))
 export type MessageBody = typeof MessageBodySchema.Type
-export const decodeMessageBody = Schema.decodeUnknown(MessageBodySchema)
+export const decodeMessageBody = Schema.decodeUnknownEffect(MessageBodySchema)
 
 /**
  * A channel's standing self-description — the text a stranger reads to learn
@@ -88,7 +91,7 @@ export const ChannelDescriptionSchema = Schema.NonEmptyString.pipe(
   Schema.brand('ChannelDescription'),
 )
 export type ChannelDescription = typeof ChannelDescriptionSchema.Type
-export const decodeChannelDescription = Schema.decodeUnknown(ChannelDescriptionSchema)
+export const decodeChannelDescription = Schema.decodeUnknownEffect(ChannelDescriptionSchema)
 
 /**
  * User-surface display name for an identity (bot or human). Non-empty.
@@ -96,12 +99,12 @@ export const decodeChannelDescription = Schema.decodeUnknown(ChannelDescriptionS
  */
 export const DisplayNameSchema = Schema.NonEmptyString.pipe(Schema.brand('DisplayName'))
 export type DisplayName = typeof DisplayNameSchema.Type
-export const decodeDisplayName = Schema.decodeUnknown(DisplayNameSchema)
+export const decodeDisplayName = Schema.decodeUnknownEffect(DisplayNameSchema)
 
 /** Substrate-facing name of a named group of identities. */
 export const GroupNameSchema = Schema.NonEmptyString.pipe(Schema.brand('GroupName'))
 export type GroupName = typeof GroupNameSchema.Type
-export const decodeGroupName = Schema.decodeUnknown(GroupNameSchema)
+export const decodeGroupName = Schema.decodeUnknownEffect(GroupNameSchema)
 
 /**
  * Identity name to acquire on the substrate. Brand carries the invariant
@@ -116,7 +119,7 @@ export const decodeGroupName = Schema.decodeUnknown(GroupNameSchema)
  */
 export const BotNameSchema = Schema.NonEmptyString.pipe(Schema.brand('BotName'))
 export type BotName = typeof BotNameSchema.Type
-export const decodeBotName = Schema.decodeUnknown(BotNameSchema)
+export const decodeBotName = Schema.decodeUnknownEffect(BotNameSchema)
 
 /**
  * Emoji shortcode as the substrate accepts it (no surrounding colons —
@@ -129,12 +132,11 @@ export const decodeBotName = Schema.decodeUnknown(BotNameSchema)
  * the shortcode downstream. `[\s\S]` (not `.`) so the "no trailing colon"
  * tail anchors past embedded newlines.
  */
-export const EmojiSchema = Schema.NonEmptyString.pipe(
-  Schema.pattern(/^[^:](?:[\s\S]*[^:])?$/),
-  Schema.brand('Emoji'),
-)
+export const EmojiSchema = Schema.NonEmptyString.check(
+  Schema.isPattern(/^[^:](?:[\s\S]*[^:])?$/),
+).pipe(Schema.brand('Emoji'))
 export type Emoji = typeof EmojiSchema.Type
-export const decodeEmoji = Schema.decodeUnknown(EmojiSchema)
+export const decodeEmoji = Schema.decodeUnknownEffect(EmojiSchema)
 
 /**
  * Opaque handle to a file the realm holds. Issued by
@@ -152,14 +154,14 @@ export const decodeEmoji = Schema.decodeUnknown(EmojiSchema)
  */
 export const AttachmentRefSchema = Schema.NonEmptyString.pipe(Schema.brand('AttachmentRef'))
 export type AttachmentRef = typeof AttachmentRefSchema.Type
-export const decodeAttachmentRef = Schema.decodeUnknown(AttachmentRefSchema)
+export const decodeAttachmentRef = Schema.decodeUnknownEffect(AttachmentRefSchema)
 
 /**
  * Synchronous brand decoders for test fixtures.
  *
  * In test setup a fixed literal that fails to decode is a programmer
  * error, so `Schema.decodeSync`'s throw is the legitimate fatal case —
- * fixtures need not thread a ParseError through Effect. Production code
+ * fixtures need not thread a SchemaError through Effect. Production code
  * uses the Effect-returning `decode*` decoders above, not these.
  */
 export const decodeIdentityIdSync = Schema.decodeSync(IdentityIdSchema)
@@ -238,7 +240,7 @@ export type ObservedThread = typeof ObservedThreadSchema.Type
 export const MessageRefSchema = Schema.Struct({
   id: MessageIdSchema,
   channel: ChannelRefSchema,
-  thread: Schema.OptionFromSelf(ObservedThreadSchema),
+  thread: Schema.Option(ObservedThreadSchema),
   permalink: MessagePermalinkSchema,
 })
 export type MessageRef = typeof MessageRefSchema.Type

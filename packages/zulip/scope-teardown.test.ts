@@ -26,8 +26,8 @@
  */
 
 import { effectTest } from '@commy/testing/effect-test'
-import { FetchHttpClient, HttpClient } from '@effect/platform'
 import { Data, Duration, Effect } from 'effect'
+import { FetchHttpClient, HttpClient } from 'effect/http'
 
 class ConnectionNotTornDown extends Data.TaggedError('ConnectionNotTornDown')<{
   readonly message: string
@@ -95,12 +95,14 @@ effectTest(
       // failed to abort the socket would leave this parked, and the timeout
       // fails the test loudly.
       yield* Effect.promise(() => server.clientDisconnected).pipe(
-        Effect.timeoutFail({
+        Effect.timeoutOrElse({
           duration: Duration.seconds(3),
-          onTimeout: () =>
-            new ConnectionNotTornDown({
-              message: 'scope close did not tear down the in-flight long-poll connection',
-            }),
+          orElse: () =>
+            Effect.fail(
+              new ConnectionNotTornDown({
+                message: 'scope close did not tear down the in-flight long-poll connection',
+              }),
+            ),
         }),
       )
     }),
