@@ -1,7 +1,7 @@
 export const meta = {
   name: 'effect-model-audit',
   description:
-    'Model-level type audit — the JUDGMENT sibling to effect-native-audit (the anchored regression net). Every effect-native-audit finder is anchor-driven (starts from a grep pattern), so it structurally CANNOT catch a defect with no lexical anchor — the address/observation role-conflation fixed by comms-ro14 (ChannelRef/ThreadRef/MessageRef conflating two directions via optionality) had none: every field was honest in isolation, the illegality was RELATIONAL. This skill keeps the catalogue\'s coverage-by-decomposition discipline (one bounded agent per enumerated cell, deterministic coverage) but CHANGES THE CELL from pattern to UNIT×LENS. A cheap DISCOVERY pre-pass enumerates every exported domain type and groups them into type-FAMILIES bundled with their full producer/consumer census (a verified PARTITION — every exported type in exactly one unit, checked as an equation, not trusted). Each unit is then run against four orthogonal value-space LENSES: L1 illegal-representable, L2 under-expressive, L3 role-coherence (census-driven — the ro14 catch), L4 boundary-honesty. The agent holds one unit + one lens and REASONS; it does not scan for a token. One adversarial refuter per finding, DEFAULT-SURFACED and EVIDENCE-GATED (refute anything lacking a named illegal value / missing state / disagreeing producer-consumer pair / specific boundary). Deterministic confidence partition, then synthesis writes a report for gated bead filing.',
+    'Model-level type audit — the JUDGMENT sibling to effect-native-audit (the anchored regression net). Every effect-native-audit finder is anchor-driven (starts from a grep pattern), so it structurally CANNOT catch a defect with no lexical anchor — an address/observation role-conflation (one thread type serving as both the address a caller supplies and the observation the substrate hands back, now split out as ObservedThread) had none: every field was honest in isolation, the illegality was RELATIONAL. This skill keeps the catalogue\'s coverage-by-decomposition discipline (one bounded agent per enumerated cell, deterministic coverage) but CHANGES THE CELL from pattern to UNIT×LENS. A cheap DISCOVERY pre-pass enumerates every exported domain type and groups them into type-FAMILIES bundled with their full producer/consumer census (a verified PARTITION — every exported type in exactly one unit, checked as an equation, not trusted). Each unit is then run against four orthogonal value-space LENSES: L1 illegal-representable, L2 under-expressive, L3 role-coherence (census-driven — the address/observation catch), L4 boundary-honesty. The agent holds one unit + one lens and REASONS; it does not scan for a token. One adversarial refuter per finding, DEFAULT-SURFACED and EVIDENCE-GATED (refute anything lacking a named illegal value / missing state / disagreeing producer-consumer pair / specific boundary). Deterministic confidence partition, then synthesis writes a report for gated bead filing.',
   phases: [
     { title: 'Discover', detail: 'enumerate exported domain types -> type-families w/ full producer/consumer census; verified PARTITION against the raw export list (assertPartition)' },
     { title: 'Reason', detail: 'one bounded agent per unit×lens cell — L1 illegal-representable, L2 under-expressive, L3 role-coherence, L4 boundary-honesty; reasons, does not grep' },
@@ -24,15 +24,15 @@ const AUDIT_SCOPE = `The domain surface under audit (v1) is the port/domain type
   ${PORT_SURFACE.join('\n  ')}
 Their producer/consumer census spans every construction + read site across ${CENSUS_ROOTS.join(', ')}
 (adapters CONSTRUCT refs, application/mcp READ them), excluding *.test.ts and any */node_modules/*.
-Report every finding by its repo-relative path (e.g. packages/core/ports.ts, packages/zulip/refs.ts).`
+Report every finding by its repo-relative path (e.g. packages/core/ports.ts, packages/zulip/adapter.ts).`
 
 // Read-only Effect source + docs clones — SUPPLEMENTARY grounding (data-types / code-style design
 // docs). Unlike the sibling, the lenses are grounded in MODELLING PRINCIPLES first (the local
 // strengthening-types skill + DDD make-illegal-states-unrepresentable), with Effect's data types as
 // the vocabulary for the honest representation — not an export inventory to match against.
 const STRENGTHENING_TYPES = '~/.claude/skills/strengthening-types/SKILL.md'
-const DOCS_CLONE = '~/Development/references/effect-website/content/src/content/docs/docs'
-const MODELLING_DOCS = `${DOCS_CLONE}/{data-types,code-style}` // Option, Either, Data, branded-types, pattern-matching...
+const DOCS_CLONE = '~/Development/references/effect-website/apps/web/src/content/docs/v4'
+const MODELLING_DOCS = `${DOCS_CLONE}/{data-types,code-style}` // Option, Result, Data, branded-types, pattern-matching...
 
 // ---------------------------------------------------------------------------
 // LENSES — AUTHORITATIVE copy. domains.md (child B) mirrors this for humans.
@@ -40,7 +40,7 @@ const MODELLING_DOCS = `${DOCS_CLONE}/{data-types,code-style}` // Option, Either
 // NOT a grep — that is the whole divergence from the anchor-driven sibling. Grounded in modelling
 // principles (strengthening-types, Effect data-types/* + code-style/* docs, DDD illegal-states).
 // L1/L3 overlap BY DESIGN (same defect, isolation path vs census path — isolation is exactly what
-// missed ro14, so the census path earns its own seat); L4 borders the sibling's behaviour/structural
+// misses an address/observation conflation, so the census path earns its own seat); L4 borders the sibling's behaviour/structural
 // boundary smells. The bordering lenses state their boundary so synthesis does not double-count
 // (dedup is still by file:line). prompt text is self-contained (no external interpolation) so the
 // structure test can extract and evaluate this block in isolation.
@@ -85,14 +85,14 @@ substrate hands back); a REQUEST vs a RESPONSE; a TRUSTED assembled form vs an U
 The tell is a PRODUCER that can legally construct a value which is ILLEGAL for some CONSUMER's role —
 e.g. an optional field a consumer in one role must always have, or a producer that fills a field the
 other role must leave empty. This is precisely the reasoning that isolation (L1, single type in a
-vacuum) skips — and it is exactly what let the comms-ro14 conflation through: every field was honest
+vacuum) skips — and it is exactly what lets an address/observation conflation through: every field was honest
 alone, the illegality was RELATIONAL across the census. Run this lens even when L1 found nothing.
 EVIDENCE REQUIRED: a SPECIFIC disagreeing producer/consumer PAIR (name both sites) and the concrete
 value one makes that the other cannot accept.`,
     boundary: `OVERLAPS L1 by design — the same defect can be reached by the isolation path (L1) or
 the census path (L3). Do NOT suppress an L3 finding because L1 might also see it, and do NOT suppress
 an L1 finding because "L3 is the census lens": surface both; synthesis dedups by file:line. The census
-path exists as a separate seat precisely because isolation-reasoning is what missed ro14.`,
+path exists as a separate seat precisely because isolation-reasoning misses an address/observation conflation.`,
   },
   {
     id: 'L4',
@@ -108,7 +108,7 @@ unchecked. Judge the TYPE'S ROLE, not whether a decode call happens to be presen
 EVIDENCE REQUIRED: name the SPECIFIC boundary and why the role there demands the stronger type (which
 required fields / brands / refinement, and what defends the gap today).`,
     boundary: `BORDERS the sibling effect-native-audit's behaviour smell unvalidated-boundary (a
-MISSING Schema.decodeUnknown call at a trust edge) and its structural smell internal-bridge (a
+MISSING Schema.decodeUnknownEffect call at a trust edge) and its structural smell internal-bridge (a
 decodeUnknownSync bridge that DOES exist at a seam). L4 is MODEL-LEVEL: the TYPE'S ROLE demands a
 strong parsed representation, independent of whether any decode call exists. If your finding is really
 "a decode call is missing here" or "there is a *Sync bridge here", that is the sibling's territory —
@@ -297,7 +297,7 @@ function lensFinderPrompt(unit, lens) {
   return `You are auditing ONE type-family — **${unit.key}** — through ONE value-space LENS —
 **${lens.id} ${lens.title}**. You hold the family's full producer/consumer census. You REASON about
 the value space; you do NOT scan for a token (that is the anchored sibling's job, and it structurally
-misses relational defects like the comms-ro14 address/observation conflation — which is why this skill
+misses relational defects like an address/observation conflation — which is why this skill
 exists).
 
 THE FAMILY (unit "${unit.key}"):
@@ -315,10 +315,10 @@ GROUND your reasoning in MODELLING PRINCIPLES, not an Effect export inventory:
   strengthen never weaken; parse at boundaries, trust inside; finite set -> union; domain-constrained
   value -> brand; optional-always-present-in-some-states -> discriminated union).
 - DDD make-illegal-states-unrepresentable.
-- Effect's data types as the VOCABULARY for the honest representation (Option, Either, Data.taggedEnum,
+- Effect's data types as the VOCABULARY for the honest representation (Option, Result, Data.taggedEnum,
   branded/refined Schema, Schema.Struct with required fields). Supplementary design docs:
   ${MODELLING_DOCS} — read the relevant data-types/* + code-style/* page for the *why* when you cite
-  one. If that clone is absent (cloud/CI), WebFetch the matching effect.website/docs page.
+  one. If that clone is absent (cloud/CI), WebFetch the matching effect.website/docs/v4/<slug> page.
 
 READ the actual type definitions and the census sites in:
 ${AUDIT_SCOPE}
@@ -359,7 +359,7 @@ REFUTE (refuted=true) only when one of these holds:
 - MISREAD: the type does not actually have the claimed shape (the optional is genuinely optional in
   every role; the "two roles" are one role; the primitive has no domain constraint; the boundary is
   internal/already-parsed upstream), OR the finding is really the SIBLING's (L4 that is actually a
-  missing decodeUnknown call or a *Sync bridge — note the reclassification and refute here).
+  missing decodeUnknownEffect call or a *Sync bridge — note the reclassification and refute here).
 
 Do NOT refute for any of these — they are HUMAN-GATE concerns, NEVER refutation grounds:
 - "Is the remodelling worth the blast radius?" — WORTH is the gate's call. A real illegal state stays a

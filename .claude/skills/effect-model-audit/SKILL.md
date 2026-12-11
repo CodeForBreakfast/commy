@@ -30,9 +30,10 @@ Four orthogonal **value-space lenses**, each run against each type-family:
   it two roles in a trenchcoat — an **address** (what a caller supplies to target
   something) vs an **observation** (what the substrate hands back)? The tell is a
   producer that can legally build a value that is *illegal for some consumer's
-  role*. **This is the reasoning that isolation skips** — and exactly what let the
-  comms-ro14 `ChannelRef`/`ThreadRef`/`MessageRef` conflation through: every field
-  was honest alone, the illegality was *relational* across the census.
+  role*. **This is the reasoning that isolation skips**: a type serving both roles
+  can have every field honest alone while the illegality is *relational* across
+  the census. The port surface keeps the roles apart, with `ObservedThread`
+  for the thread the substrate hands back.
 - **L4 Boundary honesty** — at a substrate/trust boundary, does the type's *role*
   demand a parsed-once strong representation (a `Schema.Struct` with required
   fields, branded members, a decoded-once refinement) that it does not have — a
@@ -46,7 +47,7 @@ of its ~41 finders is **anchor-driven** — it starts from a `grep:` pattern and
 confirms a shape at the hit. That is exactly what makes it cheap to re-run and
 deterministic to reason about, and it is also a **structural blind spot**: a
 finder can only find a defect that has a *lexical anchor*. Role-conflation has
-none. The comms-ro14 address/observation defect — a `ThreadRef` whose optional
+none. An address/observation defect — a thread type whose optional
 narrow was honest for the *address* role but illegal for the *observation* role —
 was **not** caught by any effect-native-audit sweep. It was noticed by hand while
 building `resolve_thread`, because **you cannot grep for a concept**: every field
@@ -195,9 +196,9 @@ as a batch — a type change ripples through its whole census.
   design docs as the vocabulary for the fix. See `domains.md`.
 - **Local clones, GitHub fallback.** `strengthening-types` at
   `~/.claude/skills/strengthening-types/SKILL.md`; Effect docs at
-  `~/Development/references/effect-website` (the URL `…/docs/<slug>/` maps to
-  `…/content/src/content/docs/docs/<slug>.mdx`). Both are workstation-local; a
-  cloud/CI agent falls back to `WebFetch` on effect.website, just slower.
+  `~/Development/references/effect-website` (the URL `…/docs/v4/<slug>` maps to
+  `…/apps/web/src/content/docs/v4/<slug>.mdx`). Both are workstation-local; a
+  cloud/CI agent falls back to `WebFetch` on effect.website/docs/v4, just slower.
 - **Scope v1 is the port/domain surface.** `packages/core/ports.ts` (the branded
   schemas, the address/observation refs, the port interfaces, the tagged errors),
   with the producer/consumer census spanning every construction + read site across

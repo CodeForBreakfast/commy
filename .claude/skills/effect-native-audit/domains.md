@@ -21,7 +21,7 @@ The fourth is **dynamic** — it catches native-but-misused / policy code.
 - **Modelling axis** (`MODELLING_SMELLS`) — one finder per representation
   anti-pattern; each reads the `code-style/*` + `data-types/*` design docs and
   greps for data/state whose *type* throws away a guarantee an Effect data type
-  would give for free (null over `Option`, sentinels over `Either`, flags +
+  would give for free (null over `Option`, sentinels over `Result`, flags +
   optional fields over a tagged union, bare primitives over branded types,
   in-place mutation over immutable structures, hand-rolled equality over `Equal`,
   data-first helpers that block clean `pipe` composition). *Is the representation
@@ -42,17 +42,17 @@ The fourth is **dynamic** — it catches native-but-misused / policy code.
   Non-negotiable for substitution; grep-then-guess misses the copy-of-behaviour
   cases that matter most.
 - **Docs** (`~/Development/references/effect-website`, fallback effect.website via
-  `WebFetch`) — the *when & why*. Astro/Starlight: the URL `…/docs/<slug>/` maps
-  exactly to `…/content/docs/docs/<slug>.mdx`, and a multi-page section (Stream,
-  Schedule, requirements-management) is a **directory** the finder reads in full,
-  not just the intro. For substitution this separates a real swap from a false
-  twin; for structural, modelling, and behaviour the design docs ARE the ground,
+  `WebFetch`) — the *when & why*. Astro/Starlight: the URL `…/docs/v4/<slug>`
+  maps exactly to `…/apps/web/src/content/docs/v4/<slug>.mdx`, and a multi-page
+  section (Stream, Schedule, Schema) is a **directory** the
+  finder reads in full, not just the intro. For substitution this separates a
+  real swap from a false twin; for structural, modelling, and behaviour the design docs ARE the ground,
   since the smell is a shape, a representation, or a dynamic policy, not an export.
 
 ## Substitution domains
 
-`Docs` is a slug under the docs clone (`…/content/docs/docs/<slug>` — a page or a
-section directory). `null` = API-reference only, no prose page (lean on source).
+`Docs` is a slug, or several, under the docs clone (`…/apps/web/src/content/docs/v4/<slug>` —
+a page or a section directory). `null` = API-reference only, no prose page (lean on source).
 
 | Domain | Source module(s) | Docs slug |
 |---|---|---|
@@ -60,41 +60,39 @@ section directory). `null` = API-reference only, no prose page (lean on source).
 | `Record` | `Record.ts`, `Struct.ts` | — (API-ref only) |
 | `Chunk` | `Chunk.ts` | data-types/chunk |
 | `Option` | `Option.ts` | data-types/option |
-| `Either` | `Either.ts` | data-types/either |
-| `Predicate` | `Predicate.ts`, `Function.ts` | getting-started/building-pipelines |
+| `Result` | `Result.ts` | data-types/result |
+| `Predicate` | `Predicate.ts`, `Function.ts` | getting-started/building-pipelines, code-style/dual |
 | `String` | `String.ts` | — (API-ref only) |
 | `Number` | `Number.ts` | — (API-ref only) |
-| `Effect` | `Effect.ts` | getting-started/control-flow |
+| `Effect` | `Effect.ts` | code-style/control-flow |
 | `Config` | `Config.ts` | configuration |
 | `Schema` | `Schema.ts` | schema/ (section) |
 | `Schedule` | `Schedule.ts` | scheduling/ (section) |
 | `Stream` | `Stream.ts` | stream/ (section) |
-| `HttpClient` | `platform/HttpClient.ts` + request/response | platform/ (section; HttpClient is API-ref) |
-| `Layer` | `Layer.ts`, `Context.ts` | requirements-management/ (section) |
+| `HttpClient` | `http/HttpClient.ts` + request/response | — (API-ref only) |
+| `Layer` | `Layer.ts`, `Context.ts` | requirements-management/services, requirements-management/layers |
 | `Match` | `Match.ts` | code-style/pattern-matching |
-| `Equal` | `Equal.ts`, `Order.ts`, `Hash.ts`, `Data.ts` | trait/ (section) |
-| `Ref` | `Ref.ts`, `SynchronizedRef.ts`, `STM.ts` | state-management/ (section) |
-| `Duration` | `Duration.ts`, `Clock.ts`, `DateTime.ts` | data-types/duration |
-| `Cause` | `Cause.ts`, `Exit.ts` | error-management/two-error-types |
-| `Queue` | `Queue.ts`, `PubSub.ts`, `Mailbox.ts` | concurrency/ (section) |
-| `Scope` | `Scope.ts` | resource-management/ (section) |
+| `Equal` | `Equal.ts`, `Order.ts`, `Hash.ts`, `Data.ts` | trait/equal, trait/hash, behaviour/order, data-types/data |
+| `Ref` | `Ref.ts`, `SynchronizedRef.ts`, `TxRef.ts` | state-management/ref, state-management/synchronizedref |
+| `Duration` | `Duration.ts`, `Clock.ts`, `DateTime.ts` | data-types/duration, data-types/datetime, requirements-management/default-services |
+| `Cause` | `Cause.ts`, `Exit.ts` | data-types/cause, data-types/exit, error-management/two-error-types |
+| `Queue` | `Queue.ts`, `PubSub.ts` | concurrency/queue, concurrency/pubsub |
+| `Scope` | `Scope.ts` | resource-management/scope |
 | `Cron` | `Cron.ts` | scheduling/cron |
 
 ## Structural smells
 
 Each finder greps an anchor pattern, reads the design doc for the native shape
-and its justified exceptions, then confirms each candidate by reading it. The
-canonical misses that motivated this axis are `ZulipHttp` (comms-0m8) and the
-adapter's manual-DI config (comms-ui2).
+and its justified exceptions, then confirms each candidate by reading it.
 
 | Smell | What it is | Native shape | Docs slug |
 |---|---|---|---|
-| `oop-construction` | `new`-able class deriving state, methods return Effect | `make` Effect, or `Context.Tag`+`Layer`/`Effect.Service` | requirements-management/ |
-| `manual-di` | dependency as constructor arg / config field / **threaded param** (incl. a `ConfigProvider`/env/clock/client source parameterised so prod & tests share one path) | declare in `R` via `yield* Tag`; **provide a real Layer in prod and a fixture Layer at the test boundary** — `ConfigProvider.fromEnv`-in-prod / `fromMap`-in-tests, never threaded | requirements-management/ |
-| `throw-in-effect` | `throw` / throwing brand / `*Sync` inside an Effect-returning fn | `Effect.fail` / `Data.TaggedError` / `Schema.decodeUnknown` | error-management/expected-errors |
+| `oop-construction` | `new`-able class deriving state, methods return Effect | `make` Effect, or `Context.Service`+`Layer` | requirements-management/services, requirements-management/layers |
+| `manual-di` | dependency as constructor arg / config field / **threaded param** (incl. a `ConfigProvider`/env/clock/client source parameterised so prod & tests share one path) | declare in `R` via `yield* Service`; **provide a real Layer in prod and a fixture Layer at the test boundary** — `ConfigProvider.fromEnv`-in-prod / `fromEnvRecord`-in-tests through `ConfigProvider.layer` or `Effect.provideService`, never threaded | requirements-management/services, requirements-management/layers, configuration |
+| `throw-in-effect` | `throw` / throwing brand / `*Sync` inside an Effect-returning fn | `Effect.fail` / `Data.TaggedError` / `Schema.decodeUnknownEffect` | error-management/expected-errors, error-management/yieldable-errors |
 | `internal-bridge` | `run*`/`tryPromise`/`decodeUnknownSync` at an internal seam | run only at the app edge; `HttpClient` at the network edge | getting-started/running-effects |
-| `mutable-state` | reassigned `let`/field as state across an Effect boundary | `Ref` / `SynchronizedRef` | state-management/ |
-| `imperative-lifecycle` | `try/finally` or explicit `.close()` for cleanup | `acquireRelease` / `Scope` / Layer finalizer | resource-management/ |
+| `mutable-state` | reassigned `let`/field as state across an Effect boundary | `Ref` / `SynchronizedRef` | state-management/ref, state-management/synchronizedref |
+| `imperative-lifecycle` | `try/finally` or explicit `.close()` for cleanup | `acquireRelease` / `Scope` / Layer finalizer | resource-management/introduction, resource-management/scope |
 
 The framing doc for the whole axis is `getting-started/the-effect-type` — effects
 are lazy *descriptions*, not eagerly-executed state-deriving constructors.
@@ -110,12 +108,12 @@ at the gate; a refuted true smell is invisible. Each finding carries `blastRadiu
 
 | Smell | What it is | Native representation | Docs slug |
 |---|---|---|---|
-| `nullable-return` | `T \| null` / `\| undefined` as "maybe absent" | `Option<T>` (`Option.fromNullable` + combinators) | data-types/option |
-| `sentinel-or-throw` | sentinel (`-1`/`''`/`null`) or `throw` for expected absence in a **pure/sync** fn | `Option` / `Either` | data-types/either |
-| `flag-stringly-state` | booleans + optional fields, or ad-hoc string tags, allowing illegal states | `Data.taggedEnum` + `Match.exhaustive` | data-types/data |
-| `bare-primitive` | domain value as bare `string`/`number`, constraints enforced ad hoc | branded / refined type (`Schema.brand`, `Brand`, `Schema.NonEmptyString`…) | code-style/branded-types |
-| `in-place-mutation` | `push`/`splice`/`sort`/property writes building **pure data** | immutable build / persistent `Chunk`/`HashMap` / `Data.struct` / `readonly` | data-types/chunk |
-| `hand-equality` | field-by-field or `JSON.stringify` equality / stringified dedup | `Equal.equals` + `Data.struct`/`case` (value equality + `Hash`) | trait/equal |
+| `nullable-return` | `T \| null` / `\| undefined` as "maybe absent" | `Option<T>` (`Option.fromNullishOr` + combinators) | data-types/option |
+| `sentinel-or-throw` | sentinel (`-1`/`''`/`null`) or `throw` for expected absence in a **pure/sync** fn | `Option` / `Result` | data-types/result |
+| `flag-stringly-state` | booleans + optional fields, or ad-hoc string tags, allowing illegal states | `Data.taggedEnum` + `Match.exhaustive` | data-types/data, code-style/pattern-matching |
+| `bare-primitive` | domain value as bare `string`/`number`, constraints enforced ad hoc | branded / refined type (`Schema.brand`, `Brand.nominal`, `Schema.NonEmptyString`…) | code-style/branded-types, schema/filters |
+| `in-place-mutation` | `push`/`splice`/`sort`/property writes building **pure data** | immutable build / persistent `Chunk`/`HashMap` / plain `readonly` objects | data-types/chunk, data-types/hash-set |
+| `hand-equality` | field-by-field or `JSON.stringify` equality / stringified dedup | `Equal.equals` over plain objects, which Effect 4 compares by value, or `Data.Class` (value equality + `Hash`) | trait/equal, trait/hash, data-types/hash-set |
 | `data-first-helper` | helper wrapped in `(x) => f(cfg, x)` inside `pipe` because its signature is data-first | data-last (curried) signature / `dual` — clean `pipe` composition | code-style/dual |
 
 Three smells deliberately border an existing axis; each finder states its boundary
@@ -148,10 +146,10 @@ question and must be checked before flagging.
 | Smell | What it is | Native behaviour | Docs slug |
 |---|---|---|---|
 | `sequential-not-concurrent` | independent effects run one-after-another (latency = sum, not max) | `Effect.all`/`forEach` with `{ concurrency }` — *only* when genuinely independent | concurrency/basic-concurrency |
-| `unbounded-fanout` | `concurrency:"unbounded"` / fork-per-item over an externally-sized collection on a shared service | a **bounded** `{ concurrency: n }` / `Semaphore` (Zulip rate-limit hazard) | concurrency/basic-concurrency |
-| `unsupervised-fork` | bare `Effect.fork` — fiber not scoped/joined, failures + interruption lost | `forkScoped` / `forkDaemon` with failures observed; often `Effect.all`/`race` | concurrency/fibers |
-| `unvalidated-boundary` | untrusted external data via `as`/`JSON.parse` with **no** decode | `Schema.decodeUnknown` at the edge | schema/getting-started |
-| `untyped-error-channel` | `E` is `Error`/`unknown`/string, or `catchAll`/`orDie`/`ignore` swallows a recoverable typed failure | tagged `Data.TaggedError` union + `catchTag`/`Match`; handle, don't downgrade | error-management/two-error-types |
+| `unbounded-fanout` | `concurrency:"unbounded"` / fork-per-item over an externally-sized collection on a shared service | a **bounded** `{ concurrency: n }` / `Semaphore` (Zulip rate-limit hazard) | concurrency/basic-concurrency, concurrency/semaphore |
+| `unsupervised-fork` | forked fiber never joined/awaited, so failures are lost; a `forkChild` cut off when its short-lived parent ends; a `forkDetach` with no handle, which leaks | `forkScoped` / `forkIn` / `FiberSet` with failures observed; `forkDetach` only for work that must outlive its parent, handle held; often `Effect.all`/`race` | concurrency/fibers |
+| `unvalidated-boundary` | untrusted external data via `as`/`JSON.parse` with **no** decode | `Schema.decodeUnknownEffect` at the edge | schema/getting-started |
+| `untyped-error-channel` | `E` is `Error`/`unknown`/string, or `Effect.catch`/`orDie`/`ignore` swallows a recoverable typed failure | tagged `Data.TaggedError` union + `catchTag`/`Match`; handle, don't downgrade | error-management/two-error-types, error-management/expected-errors |
 
 Three smells border an existing axis; each finder states its boundary so they don't
 double-count (synthesis still dedups same `file:line`):
@@ -177,19 +175,20 @@ double-count (synthesis still dedups same `file:line`):
   when it sits on a present anchor (an untrusted value being cast, a typed `E` being
   swallowed). A dedicated resilience/observability audit would be a sibling skill.
 - Test files (`*.test.ts`) and `node_modules`. The sweep targets the non-test
-  source files under `packages/` (the `core`, `testing`, `zulip`, `memory`,
-  `mcp`, `plugin` workspace packages).
+  source files under `packages/` (the `core`, `testing`, `zulip`, `memory`
+  and `mcp` workspace packages).
   (Test-idiom quality — `@effect/vitest`, `TestClock`, layer-swapped doubles — is a
   real blind spot this audit does not cover.)
 
 ## Refresh when bumping Effect
 
-When the `effect` / `@effect/platform` dependency version changes:
+When the `effect` dependency version changes:
 
 1. Re-check each source path still exists (modules get split/renamed across
    majors).
 2. Re-check each docs slug still resolves under the docs clone (effect.website
-   restructures; refresh the clone with `git -C ~/Development/references/effect-website pull`).
+   keeps each major's docs under `apps/web/src/content/docs/v<major>/`; refresh
+   the clone with `git -C ~/Development/references/effect-website pull`).
 3. Add rows for newly-significant modules or smells; the lists are a seed, not a
    cage.
 4. Edit the `DOMAINS` / `STRUCTURAL_SMELLS` / `MODELLING_SMELLS` / `BEHAVIOUR_SMELLS`
