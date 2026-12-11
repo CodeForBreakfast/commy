@@ -14,8 +14,8 @@ import {
   type Identity,
 } from '@commy/core/ports'
 import type { AttachmentContractFactory } from '@commy/testing/contract'
-import { HttpClient } from '@effect/platform'
 import { Array as Arr, Effect, Option, Redacted } from 'effect'
+import { HttpClient } from 'effect/http'
 import { type ZulipAdapter, zulipAdapter } from './adapter.ts'
 import {
   CHANNEL_DESCRIPTION_LIMIT,
@@ -45,7 +45,7 @@ export const inProcessContractFactory: AttachmentContractFactory = async () => {
 
   const seedAgent = (name: string): Effect.Effect<Identity> =>
     realm.addUser(name, 'bot').pipe(
-      Effect.zipRight(adapter.identity.resolve(decodeBotNameSync(name))),
+      Effect.andThen(adapter.identity.resolve(decodeBotNameSync(name))),
       Effect.flatMap(
         Option.match({
           onNone: () => Effect.die(new Error(`seedAgent: ${name} is not resolvable`)),

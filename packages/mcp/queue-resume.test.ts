@@ -20,9 +20,10 @@ import { effectTest } from '@commy/testing/effect-test'
 import { makeStubHttpClient, type StubHttpClient } from '@commy/testing/stub-http-client'
 import { zulipAdapter } from '@commy/zulip/adapter'
 import { ApiKey, BotEmail, RealmUrl } from '@commy/zulip/http'
-import { FileSystem, HttpClient } from '@effect/platform'
 import { NodeFileSystem } from '@effect/platform-node'
-import { Deferred, Effect, Option, Queue, Redacted, type Scope, Stream, TestContext } from 'effect'
+import { Deferred, Effect, FileSystem, Option, Queue, Redacted, type Scope, Stream } from 'effect'
+import { HttpClient } from 'effect/http'
+import { TestClock } from 'effect/testing'
 import { parseSessionId, type SessionId } from './bootstrap.ts'
 import { buildQueueStateHooks } from './queue-state-hooks.ts'
 import { createFileQueueStateStore, type QueueStateStore } from './queue-state-store.ts'
@@ -177,7 +178,7 @@ effectTest(
         Option.some({ queueId: 'queue-1', lastEventId: 7 }),
       )
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest(
@@ -203,7 +204,7 @@ effectTest(
       expect(Option.isSome(outcome)).toBe(true)
       expect(Option.isNone(yield* store.read(sid(SID)))).toBe(true)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 // ─── Queue-resume READ half ──────────────────────────────────────
@@ -284,7 +285,7 @@ effectTest(
       expect(first.kind).toBe('message-posted')
       expect(second.kind).toBe('reaction-added')
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 // ─── The COMMY_SUBSCRIBE clobber regression (comms-us7t) ──────────
@@ -370,7 +371,7 @@ effectTest(
       // Resume verdict TRUE → the seat's REST catch-up stands down (no double-delivery).
       expect(yield* Deferred.await(resumeOutcome)).toBe(true)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 // The other side of the guard: preserving the surviving candidate must NOT
@@ -426,7 +427,7 @@ effectTest(
       // Resume verdict FALSE → the seat's REST catch-up fallback engages (no .3 regression).
       expect(yield* Deferred.await(resumeOutcome)).toBe(false)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest(
@@ -448,7 +449,7 @@ effectTest(
         Option.some({ queueId: 'resumed-q', lastEventId: 41 }),
       )
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest(
@@ -467,7 +468,7 @@ effectTest(
 
       expect(Option.isNone(yield* hooks.resumeQueue())).toBe(true)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest(
@@ -492,5 +493,5 @@ effectTest(
       expect(Option.isSome(outcome)).toBe(true)
       expect(Option.isNone(Option.getOrThrow(outcome))).toBe(true)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )

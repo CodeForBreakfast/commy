@@ -1,4 +1,4 @@
-import { Effect, FiberRef } from 'effect'
+import { Context, Effect } from 'effect'
 import type { ProjectSlug, SessionId } from './bootstrap.ts'
 
 /**
@@ -28,25 +28,29 @@ const empty: SessionContext = { sessionId: undefined, project: undefined, mayTak
 /**
  * The calling session's context, for the duration of one tool call.
  *
- * A `FiberRef` rather than a `Context.Tag` because the reader is the adapter's
- * bind-on-demand closure, which is handed to the adapter as a plain
- * `Effect<AcquiredIdentity, BindError>` at construction. A tag would surface in
- * that Effect's `R`, and from there in the port signatures every write flows
- * through — pushing an MCP-layer concern onto the shared port and onto the
- * in-memory adapter, which has no session to speak of. A `FiberRef` reads with
- * `R = never`, so the requirement stays where the dependency actually is.
+ * A `Context.Reference` rather than a `Context.Service` because the reader is
+ * the adapter's bind-on-demand closure, which is handed to the adapter as a
+ * plain `Effect<AcquiredIdentity, BindError>` at construction. A service would
+ * surface in that Effect's `R`, and from there in the port signatures every
+ * write flows through — pushing an MCP-layer concern onto the shared port and
+ * onto the in-memory adapter, which has no session to speak of. A reference
+ * has a default, so it reads with `R = never` and the requirement stays where
+ * the dependency actually is.
  *
  * Every tool call supplies this, uniformly. Which calls go on to need an
  * identity is not decided here and not decided by any list — a caller reaching
  * for a bound credential is the decision, and that happens at the port.
  */
-export const CurrentSessionContext = FiberRef.unsafeMake<SessionContext>(empty)
+export const CurrentSessionContext = Context.Reference<SessionContext>(
+  'commy/CurrentSessionContext',
+  { defaultValue: () => empty },
+)
 
 export const currentSessionContext: Effect.Effect<SessionContext> =
-  FiberRef.get(CurrentSessionContext)
+  Effect.service(CurrentSessionContext)
 
 /** Run `effect` with `context` as the calling session's context. */
 export const withSessionContext = <A, E, R>(
   effect: Effect.Effect<A, E, R>,
   context: SessionContext,
-): Effect.Effect<A, E, R> => Effect.locally(effect, CurrentSessionContext, context)
+): Effect.Effect<A, E, R> => Effect.provideService(effect, CurrentSessionContext, context)

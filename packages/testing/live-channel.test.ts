@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { ChannelRef } from '@commy/core/ports'
-import { Effect, Either } from 'effect'
+import { Effect, Result } from 'effect'
 import { LiveChannelMissing, requireLiveChannel } from './live-channel.ts'
 
 const directoryListing = (...names: ReadonlyArray<string>) => ({
@@ -11,19 +11,19 @@ const directoryListing = (...names: ReadonlyArray<string>) => ({
 describe('requireLiveChannel', () => {
   test('passes when the realm lists the channel', async () => {
     const result = await Effect.runPromise(
-      Effect.either(requireLiveChannel(directoryListing('test', 'sandbox'), 'test')),
+      Effect.result(requireLiveChannel(directoryListing('test', 'sandbox'), 'test')),
     )
-    expect(Either.isRight(result)).toBe(true)
+    expect(Result.isSuccess(result)).toBe(true)
   })
 
   test('fails naming the channel when the realm does not list it', async () => {
     const result = await Effect.runPromise(
-      Effect.either(requireLiveChannel(directoryListing('test'), 'agent-comms-test')),
+      Effect.result(requireLiveChannel(directoryListing('test'), 'agent-comms-test')),
     )
-    expect(Either.isLeft(result)).toBe(true)
-    if (Either.isLeft(result)) {
-      expect(result.left).toBeInstanceOf(LiveChannelMissing)
-      expect(result.left.message).toContain('"agent-comms-test"')
+    expect(Result.isFailure(result)).toBe(true)
+    if (Result.isFailure(result)) {
+      expect(result.failure).toBeInstanceOf(LiveChannelMissing)
+      expect(result.failure.message).toContain('"agent-comms-test"')
     }
   })
 })

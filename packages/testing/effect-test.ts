@@ -10,7 +10,7 @@
  *    when the test ends, on both the success and failure paths.
  * 2. **Per-test layer provision** — `options.layer` is how a test threads its
  *    requirements (`R`) without a global: pass `captureLogger(lines)`,
- *    `TestContext.TestContext` (for `TestClock`), or the stub HttpClient layer,
+ *    `TestClock.layer()` (for `TestClock`), or the stub HttpClient layer,
  *    merged into one layer. The base harness stays on the live clock; TestClock
  *    is opt-in via that layer, so live-clock tests are unaffected.
  * 3. **Real error surfacing** — `Effect.runPromise` rejects with a

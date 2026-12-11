@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, Option, type ParseResult, Schema } from 'effect'
+import { Array as Arr, Effect, Option, Schema } from 'effect'
 import type { ZulipApiError, ZulipHttp, ZulipParams } from './http.ts'
 import { mentionTokens } from './mentions.ts'
 
@@ -15,7 +15,7 @@ import { mentionTokens } from './mentions.ts'
  */
 export type RenderedContentLookup = (
   messageId: number,
-) => Effect.Effect<Option.Option<string>, ZulipApiError | ParseResult.ParseError>
+) => Effect.Effect<Option.Option<string>, ZulipApiError | Schema.SchemaError>
 
 const renderedMessagesSchema = Schema.Struct({
   result: Schema.Literal('success'),
@@ -30,7 +30,7 @@ const renderedMessagesSchema = Schema.Struct({
  * belonging to no one), which is exactly what the rendered read then settles.
  */
 export const mayMention = (content: string): boolean =>
-  !Arr.isEmptyReadonlyArray(mentionTokens(content))
+  !Arr.isReadonlyArrayEmpty(mentionTokens(content))
 
 const NEVER_RENDERED: RenderedContentLookup = () => Effect.succeedNone
 
@@ -89,12 +89,12 @@ export const renderedContentForBatch = (
   http: ZulipHttp,
   query: ZulipParams,
   messages: ReadonlyArray<{ readonly content: string }>,
-): Effect.Effect<RenderedContentLookup, ZulipApiError | ParseResult.ParseError> =>
+): Effect.Effect<RenderedContentLookup, ZulipApiError | Schema.SchemaError> =>
   messages.some((m) => mayMention(m.content))
     ? http.get('/messages', renderedMessagesSchema, { ...query, apply_markdown: true }).pipe(
         Effect.map((res) => {
           const byId = new Map(res.messages.map((m) => [m.id, m.content]))
-          return (messageId: number) => Effect.succeed(Option.fromNullable(byId.get(messageId)))
+          return (messageId: number) => Effect.succeed(Option.fromNullishOr(byId.get(messageId)))
         }),
       )
     : Effect.succeed(NEVER_RENDERED)

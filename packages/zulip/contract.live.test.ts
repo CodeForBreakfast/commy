@@ -65,8 +65,8 @@ import {
   runAgentCommsContract,
   runAttachmentStoreContract,
 } from '@commy/testing/contract'
-import { FetchHttpClient, HttpClient } from '@effect/platform'
 import { Clock, Duration, Effect, Option, Redacted, Schema } from 'effect'
+import { FetchHttpClient, HttpClient } from 'effect/http'
 import type { ZulipAdapter } from './adapter.ts'
 import { zulipAdapter } from './adapter.ts'
 import { ApiKey, BotEmail, makeZulipHttp, RealmUrl, type ZulipHttp } from './http.ts'
@@ -199,7 +199,7 @@ if (env === undefined) {
       const peerAdapter = yield* buildAdapter()
       builtAdapters.push(peerAdapter)
       yield* Effect.sleep(MINTER_PACE).pipe(
-        Effect.zipRight(peerAdapter.identity.acquire(decodeBotNameSync(realName))),
+        Effect.andThen(peerAdapter.identity.acquire(decodeBotNameSync(realName))),
       )
       peerAdapterCache.set(realName, peerAdapter)
       return peerAdapter
@@ -234,7 +234,7 @@ if (env === undefined) {
           fetch_event_types: JSON.stringify(['realm']),
         })
         yield* minter.delete('/events', successSchema, { queue_id: realm.queue_id })
-        return Option.fromNullable(realm.realm_move_messages_between_streams_limit_seconds)
+        return Option.fromNullishOr(realm.realm_move_messages_between_streams_limit_seconds)
       }),
     ),
   )
@@ -365,7 +365,7 @@ if (env === undefined) {
     builtAdapters.push(adapter)
     const minter = await Effect.runPromise(buildMinterHttp())
     await Effect.runPromise(
-      Effect.sleep(MINTER_PACE).pipe(Effect.zipRight(adapter.identity.acquire(SELF_NAME))),
+      Effect.sleep(MINTER_PACE).pipe(Effect.andThen(adapter.identity.acquire(SELF_NAME))),
     )
     const self = await Effect.runPromise(adapter.identity.currentIdentity())
 
@@ -410,7 +410,7 @@ if (env === undefined) {
           Effect.orDie,
           Effect.ensuring(
             Effect.sleep(MINTER_PACE).pipe(
-              Effect.zipRight(adapter.identity.release({ persistent: true })),
+              Effect.andThen(adapter.identity.release({ persistent: true })),
             ),
           ),
         ),

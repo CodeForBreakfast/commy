@@ -11,7 +11,7 @@ import {
   InboxError,
 } from '@commy/core/ports'
 import { ApiKey, BotEmail, RealmUrl } from '@commy/zulip/http'
-import { NodeContext } from '@effect/platform-node'
+import { NodeServices } from '@effect/platform-node'
 import { Effect, Option, Redacted, Stream } from 'effect'
 import type { ParsedEnv, ProjectSlug, SessionId } from './bootstrap.ts'
 import {
@@ -1080,12 +1080,12 @@ test('subscribeFromEnv returns an empty array when COMMY_SUBSCRIBE is unset', ()
 // Deliberate node-runtime pass: the default `readGitContext`
 // now shells out via the `@effect/platform` command executor instead of
 // `Bun.spawnSync`. CI runs the suite under bun, so exercise the real probe
-// against a temp git repo while providing the node `CommandExecutor`
-// (NodeContext.layer) — the production runtime path — rather than the
+// against a temp git repo while providing the node `ChildProcessSpawner`
+// (NodeServices.layer) — the production runtime path — rather than the
 // injected fakes the deriveProject tests use.
 describe('readGitContext on the node command executor', () => {
   const runProbe = (cwd: string) =>
-    Effect.runPromise(readGitContext(cwd).pipe(Effect.provide(NodeContext.layer)))
+    Effect.runPromise(readGitContext(cwd).pipe(Effect.provide(NodeServices.layer)))
 
   const withTempDir = async (run: (dir: string) => Promise<void>): Promise<void> => {
     const dir = mkdtempSync(join(tmpdir(), 'commy-gitctx-'))

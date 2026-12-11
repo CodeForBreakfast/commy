@@ -1,7 +1,9 @@
 import { expect } from 'bun:test'
 import { effectTest } from '@commy/testing/effect-test'
-import { HttpClient } from '@effect/platform'
-import { Chunk, Duration, Effect, Fiber, Schema, TestClock, TestContext } from 'effect'
+import { settleUnderTestClock } from '@commy/testing/test-clock'
+import { Duration, Effect, Schema } from 'effect'
+import { HttpClient } from 'effect/http'
+import { TestClock } from 'effect/testing'
 import { ApiKey, BotEmail, makeZulipHttp, ZulipApiError } from './http.ts'
 import { makeInProcessRealm } from './in-process-realm.ts'
 
@@ -66,22 +68,17 @@ effectTest(
       const queue = yield* http.post('/register', registered, {
         event_types: JSON.stringify(['message']),
       })
-      const poll = yield* Effect.fork(
+      const res = yield* settleUnderTestClock(
         http.get('/events', polled, {
           queue_id: queue.queue_id,
           last_event_id: queue.last_event_id,
         }),
+        Duration.seconds(1),
+        60,
       )
-      // Advance the clock only once the poll is parked on its hold.
-      yield* TestClock.sleeps().pipe(
-        Effect.zipLeft(Effect.yieldNow()),
-        Effect.repeat({ until: Chunk.isNonEmpty }),
-      )
-      yield* TestClock.adjust(Duration.minutes(1))
-      const res = yield* Fiber.join(poll)
       expect(res.events).toEqual([{ id: queue.last_event_id + 1, type: 'heartbeat' }])
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 const rendered = Schema.Struct({ rendered: Schema.String })

@@ -340,19 +340,19 @@ export const startEventPump = (deps: EventPumpDeps): Effect.Effect<EventPumpHand
 
         if (recordMessageDelivery(event, seenDelivered) === 'duplicate') {
           return Effect.logInfo(`${DROP_PREFIX} (duplicate) ${describeEvent(event)}`).pipe(
-            Effect.zipRight(advance),
+            Effect.andThen(advance),
           )
         }
 
         return advance.pipe(
-          Effect.zipRight(renderEvent(event, botIdentityId)),
+          Effect.andThen(renderEvent(event, botIdentityId)),
           Effect.flatMap((payload) =>
             Effect.tryPromise({
               try: () => deps.notifier(payload),
               catch: (cause) => new DispatchFailure({ cause }),
             }),
           ),
-          Effect.zipRight(
+          Effect.andThen(
             Effect.logInfo(`commy plugin: event-pump delivered ${describeEvent(event)}`),
           ),
         )
@@ -365,14 +365,14 @@ export const startEventPump = (deps: EventPumpDeps): Effect.Effect<EventPumpHand
         // full `Cause.pretty` dump.
         const message = Predicate.isError(cause) ? cause.message : String(cause)
         return Effect.logError(`commy plugin: event-pump error: ${message}`).pipe(
-          Effect.zipRight(
+          Effect.andThen(
             Effect.tryPromise({
               try: () => deps.notifier(formatError('event-pump', message)),
               catch: () => undefined,
             }),
           ),
           Effect.ignore,
-          Effect.zipRight(Effect.never),
+          Effect.andThen(Effect.never),
         )
       })
 
@@ -391,7 +391,7 @@ export const startEventPump = (deps: EventPumpDeps): Effect.Effect<EventPumpHand
         ? Effect.void
         : Stream.runForEach(deps.inbox.settingsChanges(), onRealmSettings)
 
-    const fiber = yield* Effect.forkDaemon(
+    const fiber = yield* Effect.forkDetach(
       Effect.all([program, settingsProgram], { concurrency: 2 }),
     )
 

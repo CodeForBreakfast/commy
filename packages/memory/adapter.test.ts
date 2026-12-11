@@ -10,7 +10,8 @@ import {
   MessagePermalinkSchema,
   ThreadPermalinkSchema,
 } from '@commy/core/ports'
-import { Array as Arr, Duration, Effect, Option, TestClock, TestContext } from 'effect'
+import { Array as Arr, Duration, Effect, Option } from 'effect'
+import { TestClock } from 'effect/testing'
 import { memoryAdapter } from './adapter.ts'
 
 const acquired = async () => {
@@ -60,7 +61,7 @@ test("the timestamp seed reads from Effect's Clock (first post ts = floor(clockM
       const [message] = yield* adapter.history.readChannel(channel.name, {})
       expect(message?.ref.id).toBe(ref.id)
       expect(message?.ts).toBe(decodeTimestampSync(1_700_000_000))
-    }).pipe(Effect.provide(TestContext.TestContext)),
+    }).pipe(Effect.provide(TestClock.layer())),
   ))
 
 // The memory adapter synthesises stable permalinks so the MCP tools rig

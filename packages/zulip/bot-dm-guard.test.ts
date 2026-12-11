@@ -14,8 +14,8 @@
 import { expect } from 'bun:test'
 import { effectTest } from '@commy/testing/effect-test'
 import { makeStubHttpClient, type StubHttpClient } from '@commy/testing/stub-http-client'
-import { HttpClient } from '@effect/platform'
-import { Cause, Effect, Exit, Option, Schema } from 'effect'
+import { Cause, Effect, Exit, Result, Schema } from 'effect'
+import { HttpClient } from 'effect/http'
 import { BotToBotDirectMessageError, type RecipientDirectory, wrapBotHttp } from './bot-dm-guard.ts'
 import { ApiKey, BotEmail, makeZulipHttp, RealmUrl, type ZulipHttp } from './http.ts'
 import { ZulipUserRef } from './user-ref.ts'
@@ -74,9 +74,9 @@ const expectBotDirectMessageDefect = <A>(eff: Effect.Effect<A, unknown>): Effect
     const exit = yield* Effect.exit(eff)
     expect(Exit.isFailure(exit)).toBe(true)
     if (Exit.isFailure(exit)) {
-      const defect = Cause.dieOption(exit.cause)
-      expect(Option.isSome(defect)).toBe(true)
-      expect(Option.getOrThrow(defect)).toBeInstanceOf(BotToBotDirectMessageError)
+      const defect = Cause.findDefect(exit.cause)
+      expect(Result.isSuccess(defect)).toBe(true)
+      expect(Result.getOrThrow(defect)).toBeInstanceOf(BotToBotDirectMessageError)
     }
   })
 

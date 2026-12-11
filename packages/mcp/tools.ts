@@ -31,7 +31,6 @@ import {
   MessagePermalinkSchema,
   ObservedThreadSchema,
 } from '@commy/core/ports'
-import type { PlatformError } from '@effect/platform/Error'
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import {
@@ -43,11 +42,12 @@ import {
   HashSet,
   Match,
   Option,
-  type ParseResult,
   Predicate,
   Record,
+  Result,
   Schema,
 } from 'effect'
+import type { PlatformError } from 'effect/PlatformError'
 import type { ProjectSlug, SessionId } from './bootstrap.ts'
 import { parseSessionId } from './bootstrap.ts'
 import type { IdentityCache } from './identity-cache.ts'
@@ -354,7 +354,7 @@ const reconstructMessageRef = (
   cache: InternalCache,
   rawId: string,
   channelNameArg: string | undefined,
-): Effect.Effect<MessageRef, UnknownMessageError | ParseResult.ParseError> =>
+): Effect.Effect<MessageRef, UnknownMessageError | Schema.SchemaError> =>
   Effect.gen(function* () {
     const id = yield* decodeMessageId(rawId)
     const cached = cache.messageById.get(id)
@@ -366,13 +366,13 @@ const reconstructMessageRef = (
     return { id, channel, thread: Option.none(), permalink: yield* decodeMessagePermalink(id) }
   })
 
-const encodeThreadFacet = Schema.encode(Schema.OptionFromNullOr(ObservedThreadSchema))
-const encodeChannel = Schema.encode(ChannelRefSchema)
-const encodeMessagePermalink = Schema.encode(MessagePermalinkSchema)
-const decodeChannelPermalink = Schema.decode(ChannelPermalinkSchema)
-const decodeMessagePermalink = Schema.decode(MessagePermalinkSchema)
+const encodeThreadFacet = Schema.encodeEffect(Schema.OptionFromNullOr(ObservedThreadSchema))
+const encodeChannel = Schema.encodeEffect(ChannelRefSchema)
+const encodeMessagePermalink = Schema.encodeEffect(MessagePermalinkSchema)
+const decodeChannelPermalink = Schema.decodeEffect(ChannelPermalinkSchema)
+const decodeMessagePermalink = Schema.decodeEffect(MessagePermalinkSchema)
 
-const messageShape = (m: Message): Effect.Effect<Record<string, unknown>, ParseResult.ParseError> =>
+const messageShape = (m: Message): Effect.Effect<Record<string, unknown>, Schema.SchemaError> =>
   Effect.all({
     channel: encodeChannel(m.ref.channel),
     thread: encodeThreadFacet(m.ref.thread),
@@ -407,7 +407,7 @@ const messageShape = (m: Message): Effect.Effect<Record<string, unknown>, ParseR
 const addressChannel = (
   cache: InternalCache,
   name: ChannelName,
-): Effect.Effect<ChannelRef, ParseResult.ParseError> =>
+): Effect.Effect<ChannelRef, Schema.SchemaError> =>
   Effect.gen(function* () {
     const cached = cache.channelByName.get(name)
     if (cached !== undefined) return cached
@@ -424,7 +424,7 @@ const parseRange = (range: {
   readonly limit?: number | undefined
 }): Effect.Effect<
   { readonly since?: Timestamp; readonly until?: Timestamp; readonly limit?: number },
-  ParseResult.ParseError
+  Schema.SchemaError
 > =>
   Effect.gen(function* () {
     const out: { since?: Timestamp; until?: Timestamp; limit?: number } = {}
@@ -449,7 +449,7 @@ const rangeSchemaFields = {
  * each handler's Effect rather than reached into with `args['k']` + per-field
  * `typeof` checks. The struct schemas below are the single source
  * of truth for each tool's parsed-args shape; a wrong-type or missing required
- * field surfaces as a `ParseError` threaded through `runEdge` (the same typed
+ * field surfaces as a `SchemaError` threaded through `runEdge` (the same typed
  * tool-error path the brand decoders already use), never an ad-hoc throw.
  *
  * These parse the *wire shape* (string/number/array). Domain brands
@@ -463,9 +463,9 @@ const rangeSchemaFields = {
  * parse only.
  */
 const RangeArgs = {
-  since: Schema.optional(Schema.Number),
-  until: Schema.optional(Schema.Number),
-  limit: Schema.optional(Schema.Number),
+  since: Schema.optional(Schema.Finite),
+  until: Schema.optional(Schema.Finite),
+  limit: Schema.optional(Schema.Finite),
 }
 
 const ResolveArgs = Schema.Struct({ name: Schema.String })
@@ -579,7 +579,7 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
         projectForArgs(args).pipe(
           Effect.flatMap((project) =>
             feedSession(sessionId).pipe(
-              Effect.zipRight(
+              Effect.andThen(
                 withSessionContext(effect, {
                   sessionId,
                   project: Option.getOrUndefined(project),
@@ -639,7 +639,7 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
     }
     await run(
       narrowWhileSubscribing(intent, adapter.inbox.subscribe(intentToTarget(intent))).pipe(
-        Effect.zipRight(deps.persistSessionSubscriptions ?? Effect.void),
+        Effect.andThen(deps.persistSessionSubscriptions ?? Effect.void),
       ),
     )
   }
@@ -712,7 +712,7 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
       handler: async (args) => {
         const run = runFor(args)
         const resolved = await run(
-          Schema.decodeUnknown(ResolveArgs)(args).pipe(
+          Schema.decodeUnknownEffect(ResolveArgs)(args).pipe(
             Effect.flatMap(({ name }) => adapter.identity.resolve(name)),
           ),
         )
@@ -785,7 +785,7 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
         const ref = await run(
           Effect.gen(function* () {
             const { channel_name, body, thread, reply_to } =
-              yield* Schema.decodeUnknown(PostArgs)(args)
+              yield* Schema.decodeUnknownEffect(PostArgs)(args)
             const channel = yield* decodeChannelName(channel_name)
             const messageBody = yield* decodeMessageBody(body)
             const opts: { -readonly [K in keyof PostOpts]: PostOpts[K] } = {}
@@ -845,7 +845,7 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
         const ref = await run(
           Effect.gen(function* () {
             const { message_id, body, channel_name } =
-              yield* Schema.decodeUnknown(EditMessageArgs)(args)
+              yield* Schema.decodeUnknownEffect(EditMessageArgs)(args)
             const target = yield* reconstructMessageRef(cache, message_id, channel_name)
             yield* adapter.publisher.edit(target, yield* decodeMessageBody(body))
             return target
@@ -883,14 +883,13 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
         const { ref, threadName } = await run(
           Effect.gen(function* () {
             const { message_id, emoji, channel_name, thread } =
-              yield* Schema.decodeUnknown(ReactArgs)(args)
+              yield* Schema.decodeUnknownEffect(ReactArgs)(args)
             const target = yield* reconstructMessageRef(cache, message_id, channel_name)
             yield* adapter.publisher.react(target, yield* decodeEmoji(emoji))
             // A cache-hit target carries the observed thread; a cache-miss one
             // does not, so fall back to the caller-supplied topic name.
-            const argThread = yield* Effect.transposeMapOption(
-              Option.fromNullable(thread),
-              decodeThreadName,
+            const argThread = yield* Effect.transposeOption(
+              Option.map(Option.fromNullishOr(thread), decodeThreadName),
             )
             const threadName = Option.orElse(
               Option.map(target.thread, (t) => t.name),
@@ -924,7 +923,8 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
         const run = runFor(args)
         await run(
           Effect.gen(function* () {
-            const { message_id, emoji, channel_name } = yield* Schema.decodeUnknown(ReactArgs)(args)
+            const { message_id, emoji, channel_name } =
+              yield* Schema.decodeUnknownEffect(ReactArgs)(args)
             const ref = yield* reconstructMessageRef(cache, message_id, channel_name)
             yield* adapter.publisher.unreact(ref, yield* decodeEmoji(emoji))
           }),
@@ -954,7 +954,7 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
         const run = runFor(args)
         await run(
           Effect.gen(function* () {
-            const { target: raw } = yield* Schema.decodeUnknown(SubscribeArgs)(args)
+            const { target: raw } = yield* Schema.decodeUnknownEffect(SubscribeArgs)(args)
             const intent = yield* parseSubscribeTarget(raw)
             // The shared session-id deferred is already fed by `runFor`, which
             // runs before this effect — subscribe is a feeder like every other
@@ -1008,7 +1008,7 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
         const run = runFor(args)
         await run(
           Effect.gen(function* () {
-            const { target: raw } = yield* Schema.decodeUnknown(SubscribeArgs)(args)
+            const { target: raw } = yield* Schema.decodeUnknownEffect(SubscribeArgs)(args)
             const intent = yield* parseSubscribeTarget(raw)
             // Fed by `runFor` before this effect runs (see subscribe).
             const sessionId = readSessionId(args)
@@ -1056,15 +1056,15 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
               narrows: Arr.filterMap(intents, (intent) =>
                 Match.value(intent).pipe(
                   Match.discriminatorsExhaustive('kind')({
-                    channel: () => Option.none(),
+                    channel: () => Result.failVoid,
                     thread: (i) =>
-                      Option.some({
+                      Result.succeed({
                         kind: 'thread' as const,
                         channel: i.channelName,
                         thread: i.threadName,
                       }),
                     'new-topics-in-channel': (i) =>
-                      Option.some({ kind: 'new-topics' as const, channel: i.channelName }),
+                      Result.succeed({ kind: 'new-topics' as const, channel: i.channelName }),
                   }),
                 ),
               ),
@@ -1093,7 +1093,7 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
         const run = runFor(args)
         const messages = await run(
           Effect.gen(function* () {
-            const parsed = yield* Schema.decodeUnknown(ReadChannelArgs)(args)
+            const parsed = yield* Schema.decodeUnknownEffect(ReadChannelArgs)(args)
             const channel = yield* decodeChannelName(parsed.channel_name)
             return yield* adapter.history.readChannel(channel, yield* parseRange(parsed))
           }),
@@ -1123,7 +1123,7 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
         const run = runFor(args)
         const messages = await run(
           Effect.gen(function* () {
-            const parsed = yield* Schema.decodeUnknown(ReadThreadArgs)(args)
+            const parsed = yield* Schema.decodeUnknownEffect(ReadThreadArgs)(args)
             const channel = yield* decodeChannelName(parsed.channel_name)
             return yield* adapter.history.readThread(
               channel,
@@ -1158,7 +1158,7 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
         const run = runFor(args)
         await run(
           Effect.gen(function* () {
-            const parsed = yield* Schema.decodeUnknown(ThreadResolutionArgs)(args)
+            const parsed = yield* Schema.decodeUnknownEffect(ThreadResolutionArgs)(args)
             yield* adapter.publisher.resolveThread(
               yield* decodeChannelName(parsed.channel_name),
               yield* decodeThreadName(parsed.thread),
@@ -1187,7 +1187,7 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
         const run = runFor(args)
         await run(
           Effect.gen(function* () {
-            const parsed = yield* Schema.decodeUnknown(ThreadResolutionArgs)(args)
+            const parsed = yield* Schema.decodeUnknownEffect(ThreadResolutionArgs)(args)
             yield* adapter.publisher.unresolveThread(
               yield* decodeChannelName(parsed.channel_name),
               yield* decodeThreadName(parsed.thread),
@@ -1213,7 +1213,7 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
         const run = runFor(args)
         const description = await run(
           Effect.gen(function* () {
-            const parsed = yield* Schema.decodeUnknown(ChannelDescriptionArgs)(args)
+            const parsed = yield* Schema.decodeUnknownEffect(ChannelDescriptionArgs)(args)
             return yield* adapter.directory.channelDescription(
               yield* decodeChannelName(parsed.channel_name),
             )
@@ -1244,7 +1244,7 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
         const run = runFor(args)
         await run(
           Effect.gen(function* () {
-            const parsed = yield* Schema.decodeUnknown(SetChannelDescriptionArgs)(args)
+            const parsed = yield* Schema.decodeUnknownEffect(SetChannelDescriptionArgs)(args)
             // An empty string is how a caller clears a description over a wire
             // that has no null — the port models "undescribed" as Option.none.
             const description =
@@ -1284,7 +1284,7 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
         const run = runFor(args)
         const permalink = await run(
           Effect.gen(function* () {
-            const parsed = yield* Schema.decodeUnknown(MessageLinkArgs)(args)
+            const parsed = yield* Schema.decodeUnknownEffect(MessageLinkArgs)(args)
             const id = yield* decodeMessageId(parsed.message_id)
             const cached = cache.messageById.get(id)
             if (cached !== undefined) return cached.permalink
@@ -1322,7 +1322,7 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
         const run = runFor(args)
         const presence = await run(
           Effect.gen(function* () {
-            const { identity_id } = yield* Schema.decodeUnknown(PresenceArgs)(args)
+            const { identity_id } = yield* Schema.decodeUnknownEffect(PresenceArgs)(args)
             const identity = cache.identityById.get(yield* decodeIdentityId(identity_id))
             if (identity === undefined) {
               return yield* new UnknownIdentityError({ id: identity_id })
@@ -1356,7 +1356,7 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
       handler: async (args) => {
         const run = runFor(args)
         const result = await run(
-          Schema.decodeUnknown(DownloadFileArgs)(args).pipe(
+          Schema.decodeUnknownEffect(DownloadFileArgs)(args).pipe(
             Effect.flatMap(({ url_path }) => decodeAttachmentRef(url_path)),
             Effect.flatMap(download),
           ),
@@ -1394,7 +1394,7 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
       hostSuppliedArgs: hostSuppliedSessionId,
       handler: async (args) => {
         const run = runFor(args)
-        const { path } = await run(Schema.decodeUnknown(UploadFileArgs)(args))
+        const { path } = await run(Schema.decodeUnknownEffect(UploadFileArgs)(args))
         if (!path.startsWith('/')) {
           throw new Error(`upload_file: path must be absolute — received: ${path}`)
         }

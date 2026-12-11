@@ -16,7 +16,7 @@
  *    `ZulipApiError` tag) never touch HTTP at all — they keep their plain
  *    `Effect.runPromise` shape.
  *  - **One irreducible real-socket case** — `a transport failure surfaces as a
- *    ZulipApiError` — needs a genuine platform `RequestError` from a refused
+ *    ZulipApiError` — needs a genuine platform `TransportError` from a refused
  *    connection, which the in-memory stub cannot fabricate without lowering
  *    fidelity. It keeps a real `FetchHttpClient` against a claimed-then-released
  *    port.
@@ -28,27 +28,18 @@
 
 import { expect, test } from 'bun:test'
 import { effectTest } from '@commy/testing/effect-test'
+import { replayDelays } from '@commy/testing/schedule-replay'
 import {
   type CapturedHttpRequest,
   makeStubHttpClient,
   type StubHttpClient,
   type StubResponse,
 } from '@commy/testing/stub-http-client'
-import { FetchHttpClient, HttpClient } from '@effect/platform'
-import {
-  Cause,
-  Duration,
-  Effect,
-  Encoding,
-  Exit,
-  Fiber,
-  Option,
-  ParseResult,
-  Schedule,
-  Schema,
-  TestClock,
-  TestContext,
-} from 'effect'
+import { settleUnderTestClock } from '@commy/testing/test-clock'
+import { Cause, Duration, Effect, Exit, Fiber, Result, Schema } from 'effect'
+import { Base64 } from 'effect/encoding'
+import { FetchHttpClient, HttpClient, HttpClientError } from 'effect/http'
+import { TestClock } from 'effect/testing'
 import type { ZulipHttp, ZulipHttpConfig } from './http.ts'
 import {
   ApiKey,
@@ -127,7 +118,7 @@ effectTest('GET sends HTTP Basic auth with email:apiKey base64-encoded', () =>
     yield* http.get('/users/me', userMeSchema)
     const req = yield* firstRequest(stub)
     expect(req.headers.get('authorization')).toBe(
-      `Basic ${Encoding.encodeBase64('bot@example.com:sekret')}`,
+      `Basic ${Base64.encode('bot@example.com:sekret')}`,
     )
   }),
 )
@@ -161,7 +152,7 @@ effectTest('the Basic auth header base64-decodes back to email:apiKey (Encoding 
     const req = yield* firstRequest(stub)
     const auth = req.headers.get('authorization')
     if (auth === null) throw new Error('expected an authorization header')
-    const decoded = yield* Encoding.decodeBase64String(auth.slice('Basic '.length))
+    const decoded = yield* Effect.fromResult(Base64.decodeString(auth.slice('Basic '.length)))
     expect(decoded).toBe('bot@example.com:sekret')
   }),
 )
@@ -406,7 +397,7 @@ effectTest('PATCH surfaces Zulip API errors the same way POST does', () =>
 )
 
 effectTest(
-  'schema mismatch on a 200/result=success response surfaces a ParseError in the E channel',
+  'schema mismatch on a 200/result=success response surfaces a SchemaError in the E channel',
   () =>
     Effect.gen(function* () {
       const stub = yield* makeStubHttpClient
@@ -415,15 +406,15 @@ effectTest(
       })
       const http = yield* makeHttp(stub)
       const err = yield* Effect.flip(http.get('/users/me', userMeSchema))
-      expect(ParseResult.isParseError(err)).toBe(true)
+      expect(Schema.isSchemaError(err)).toBe(true)
     }),
 )
 
 test('a transport failure surfaces as a ZulipApiError that preserves the underlying cause', () =>
   // Irreducible real socket: a genuine platform
-  // `RequestError` only arises from a real refused connection. Claim a port
+  // `TransportError` only arises from a real refused connection. Claim a port
   // then release it so the connection is refused — no mock, no in-memory stub
-  // (which cannot fabricate a real RequestError without dropping fidelity).
+  // (which cannot fabricate a real transport error without dropping fidelity).
   // This is the one case in this file that keeps `FetchHttpClient`.
   Effect.runPromise(
     Effect.gen(function* () {
@@ -440,7 +431,8 @@ test('a transport failure surfaces as a ZulipApiError that preserves the underly
       const apiErr = err as ZulipApiError
       expect(apiErr.status).toBe(0)
       expect(apiErr.cause).toBeDefined()
-      expect((apiErr.cause as { _tag?: unknown })._tag).toBe('RequestError')
+      expect(HttpClientError.isHttpClientError(apiErr.cause)).toBe(true)
+      expect((apiErr.cause as HttpClientError.HttpClientError).reason._tag).toBe('TransportError')
     }).pipe(Effect.provide(FetchHttpClient.layer)),
   ))
 
@@ -452,7 +444,7 @@ test('a transport failure surfaces as a ZulipApiError that preserves the underly
 // limit. retry-after stays adapter-internal; it never reaches the port.
 //
 // Two seams cover this without sleeping real time:
-//   - policy: `Schedule.delays(rateLimitSchedule())` replayed over a list of
+//   - policy: `rateLimitSchedule()` replayed over a list of
 //     ZulipApiErrors observes the exact wait sequence, purely, no timers.
 //   - end-to-end: drive the stub round-trip under `TestClock`. On the stub the
 //     response is in-memory (no real socket off the test clock, unlike the old
@@ -475,18 +467,10 @@ const apiError = (status: number, retryAfter: number | undefined): ZulipApiError
   new ZulipApiError({ message: 'rate limited', status, code: 'RATE_LIMIT_HIT', retryAfter })
 
 // Replay the retry policy over a list of errors and collect the wait it would
-// pick before each retry. `Schedule.delays` reads the delay off each decision's
-// interval, so no real (or virtual) time passes. A terminal (done) decision
-// carries a zero-length interval, so the sequence ends in a trailing 0 once the
-// policy stops retrying — dropped here so the result is just the non-zero waits
-// the policy actually schedules.
+// pick before each retry, without any real (or virtual) time passing.
 const waitsFor = (errors: ReadonlyArray<ZulipApiError>): Effect.Effect<ReadonlyArray<number>> =>
-  Schedule.run(Schedule.delays(rateLimitSchedule()), 0, errors).pipe(
-    Effect.map((chunk) =>
-      Array.from(chunk)
-        .map(Duration.toMillis)
-        .filter((ms) => ms > 0),
-    ),
+  replayDelays(rateLimitSchedule(), errors).pipe(
+    Effect.map((delays) => delays.map(Duration.toMillis)),
   )
 
 test('the retry policy honours the realm retry-after as its wait', () =>
@@ -531,28 +515,6 @@ test('the retry policy emits no wait for a non-429 error', () =>
     }),
   ))
 
-// Advance the virtual clock until the forked request settles. Each retry sleep
-// is only registered once its 429 response lands, so a single adjust can race
-// the not-yet-scheduled next sleep; advance-poll-yield in a loop releases each
-// retry sleep as it appears. Unlike the old `runUnderTestClock`, the stub
-// round-trip is fully in-memory — there is no real socket I/O off the test
-// clock, so this is a deterministic settle loop, not a race against the wire.
-const settleUnderTestClock = <A, E>(
-  build: Effect.Effect<A, E>,
-  step: Duration.DurationInput,
-  maxAdvances: number,
-): Effect.Effect<A, E> =>
-  Effect.gen(function* () {
-    const fiber = yield* Effect.fork(build)
-    for (let i = 0; i < maxAdvances; i++) {
-      const settled = yield* Fiber.poll(fiber)
-      if (Option.isSome(settled)) break
-      yield* TestClock.adjust(step)
-      yield* Effect.yieldNow()
-    }
-    return yield* Fiber.join(fiber)
-  })
-
 effectTest(
   'GET retries after a 429 (under TestClock) and returns the success body',
   () =>
@@ -571,7 +533,7 @@ effectTest(
       expect(body.user_id).toBe(5)
       expect((yield* stub.captured).length).toBe(2)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest(
@@ -593,7 +555,7 @@ effectTest(
       expect(body.user_id).toBe(5)
       expect((yield* stub.captured).length).toBe(3)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest(
@@ -614,7 +576,7 @@ effectTest(
       // Initial attempt + twelve retries (12 × 5s = the one-minute budget).
       expect((yield* stub.captured).length).toBe(13)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest(
@@ -634,7 +596,7 @@ effectTest(
           'Try again in 0.2s. (API rate limit exceeded)',
       )
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest(
@@ -654,7 +616,7 @@ effectTest(
           'The realm did not say how long to wait. (API rate limit exceeded)',
       )
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest(
@@ -667,25 +629,25 @@ effectTest(
         Effect.as(Effect.sleep('4 seconds'), request),
       )
       const http = yield* makeHttp({ ...stub, client: slowRealm })
-      const fiber = yield* Effect.fork(Effect.flip(http.get('/users/me', userMeSchema)))
+      const fiber = yield* Effect.forkChild(Effect.flip(http.get('/users/me', userMeSchema)))
       // The first refusal lands at 4s. A one-minute budget from there, plus
       // the attempt in flight when it runs out, ends the call well before 75s.
       // Poll rather than settle: under a budget that ignored attempt time the
       // call would still be running here, and a join would hang.
       for (let second = 0; second < 75; second++) {
         yield* TestClock.adjust('1 second')
-        yield* Effect.yieldNow()
+        yield* Effect.yieldNow
       }
-      const settled = yield* Fiber.poll(fiber)
+      const settled = fiber.pollUnsafe()
       yield* Fiber.interrupt(fiber)
-      expect(Option.isSome(settled)).toBe(true)
+      expect(settled).toBeDefined()
       const err = yield* Fiber.join(fiber)
       expect((err as ZulipApiError).status).toBe(429)
       // One attempt every 5s, from refusals at 4s to 64s. A realm that
       // answered at once would have taken 61 attempts in the same minute.
       expect((yield* stub.captured).length).toBe(13)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest(
@@ -706,7 +668,7 @@ effectTest(
       expect(body.id).toBe(7)
       expect((yield* stub.captured).length).toBe(2)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest('non-429 errors are surfaced immediately without retry', () =>
@@ -728,7 +690,7 @@ test('RealmUrl rejects non-URL strings', () =>
   Effect.runPromise(
     Effect.gen(function* () {
       const err = yield* Effect.flip(RealmUrl('not a url'))
-      expect(err).toBeInstanceOf(ParseResult.ParseError)
+      expect(err).toBeInstanceOf(Schema.SchemaError)
     }),
   ))
 
@@ -736,7 +698,7 @@ test('RealmUrl rejects non-http(s) schemes', () =>
   Effect.runPromise(
     Effect.gen(function* () {
       const err = yield* Effect.flip(RealmUrl('ftp://zulip.example.com'))
-      expect(err).toBeInstanceOf(ParseResult.ParseError)
+      expect(err).toBeInstanceOf(Schema.SchemaError)
     }),
   ))
 
@@ -753,7 +715,7 @@ test('BotEmail rejects strings without an @', () =>
   Effect.runPromise(
     Effect.gen(function* () {
       const err = yield* Effect.flip(BotEmail('not-an-email'))
-      expect(err).toBeInstanceOf(ParseResult.ParseError)
+      expect(err).toBeInstanceOf(Schema.SchemaError)
     }),
   ))
 
@@ -761,7 +723,7 @@ test('ApiKey rejects empty strings', () =>
   Effect.runPromise(
     Effect.gen(function* () {
       const err = yield* Effect.flip(ApiKey(''))
-      expect(err).toBeInstanceOf(ParseResult.ParseError)
+      expect(err).toBeInstanceOf(Schema.SchemaError)
     }),
   ))
 
@@ -773,9 +735,9 @@ const expectPathDefect = <A, E>(eff: Effect.Effect<A, E>): Effect.Effect<void> =
     const exit = yield* Effect.exit(eff)
     expect(Exit.isFailure(exit)).toBe(true)
     if (Exit.isFailure(exit)) {
-      const defect = Cause.dieOption(exit.cause)
-      expect(Option.isSome(defect)).toBe(true)
-      expect(Option.getOrThrow(defect)).toBeInstanceOf(TypeError)
+      const defect = Cause.findDefect(exit.cause)
+      expect(Result.isSuccess(defect)).toBe(true)
+      expect(Result.getOrThrow(defect)).toBeInstanceOf(TypeError)
     }
   })
 
@@ -831,7 +793,7 @@ effectTest('downloadRaw sends HTTP Basic auth header', () =>
     yield* http.downloadRaw('/user_uploads/1/abc/photo.png')
     const req = yield* firstRequest(stub)
     expect(req.headers.get('authorization')).toBe(
-      `Basic ${Encoding.encodeBase64('bot@example.com:sekret')}`,
+      `Basic ${Base64.encode('bot@example.com:sekret')}`,
     )
   }),
 )
@@ -886,7 +848,7 @@ effectTest(
       expect(result.contentType).toBe('image/png')
       expect((yield* stub.captured).length).toBe(2)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest(
@@ -904,7 +866,7 @@ effectTest(
       expect((err as ZulipApiError).status).toBe(429)
       expect((err as ZulipApiError).retryAfter).toBe(5)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest('downloadRaw fails with a TypeError defect when path does not start with /', () =>
@@ -1005,7 +967,7 @@ effectTest('uploadRaw sends HTTP Basic auth header', () =>
     yield* http.uploadRaw('f.bin', new Uint8Array([0]))
     const req = yield* firstRequest(stub)
     expect(req.headers.get('authorization')).toBe(
-      `Basic ${Encoding.encodeBase64('bot@example.com:sekret')}`,
+      `Basic ${Base64.encode('bot@example.com:sekret')}`,
     )
   }),
 )
@@ -1051,18 +1013,18 @@ test('decodeUserUploadPath succeeds on a /user_uploads/ path', () =>
     }),
   ))
 
-test('decodeUserUploadPath fails with a ParseError on a path not starting with /user_uploads/', () =>
+test('decodeUserUploadPath fails with a SchemaError on a path not starting with /user_uploads/', () =>
   Effect.runPromise(
     Effect.gen(function* () {
       const err = yield* Effect.flip(decodeUserUploadPath('/api/v1/messages'))
-      expect(ParseResult.isParseError(err)).toBe(true)
+      expect(Schema.isSchemaError(err)).toBe(true)
     }),
   ))
 
-test('decodeUserUploadPath fails with a ParseError on the empty string', () =>
+test('decodeUserUploadPath fails with a SchemaError on the empty string', () =>
   Effect.runPromise(
     Effect.gen(function* () {
       const err = yield* Effect.flip(decodeUserUploadPath(''))
-      expect(ParseResult.isParseError(err)).toBe(true)
+      expect(Schema.isSchemaError(err)).toBe(true)
     }),
   ))

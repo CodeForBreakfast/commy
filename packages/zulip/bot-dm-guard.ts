@@ -16,7 +16,7 @@
  */
 
 import type { IdentityKind } from '@commy/core/ports'
-import { Data, Effect, Either, type ParseResult, Schema } from 'effect'
+import { Data, Effect, Option, Schema } from 'effect'
 import type { ZulipApiError, ZulipHttp, ZulipParams } from './http.ts'
 import type { ZulipUserRef } from './user-ref.ts'
 
@@ -45,16 +45,16 @@ export type BotHttp = Pick<
   'get' | 'post' | 'patch' | 'delete' | 'uploadRaw' | 'downloadRaw'
 >
 
-const decodeUserIds = Schema.decodeUnknownEither(Schema.parseJson(Schema.Array(Schema.Int)))
+const decodeUserIds = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Schema.Int)))
 
 const parseUserIds = (raw: unknown): ReadonlyArray<number> | undefined =>
-  Either.getOrUndefined(decodeUserIds(raw))
+  Option.getOrUndefined(decodeUserIds(raw))
 
 const checkNotBotToBotDirect = (
   body: ZulipParams,
-  resolveDirectory: () => Effect.Effect<RecipientDirectory, ZulipApiError | ParseResult.ParseError>,
+  resolveDirectory: () => Effect.Effect<RecipientDirectory, ZulipApiError | Schema.SchemaError>,
   selfUserId: ZulipUserRef,
-): Effect.Effect<void, BotToBotDirectMessageError | ZulipApiError | ParseResult.ParseError> => {
+): Effect.Effect<void, BotToBotDirectMessageError | ZulipApiError | Schema.SchemaError> => {
   if (body['type'] !== 'private') return Effect.void
   const recipientIds = parseUserIds(body['to'])
   if (recipientIds === undefined) {
@@ -85,15 +85,15 @@ const checkNotBotToBotDirect = (
 
 export const wrapBotHttp = (
   inner: BotHttp,
-  resolveDirectory: () => Effect.Effect<RecipientDirectory, ZulipApiError | ParseResult.ParseError>,
+  resolveDirectory: () => Effect.Effect<RecipientDirectory, ZulipApiError | Schema.SchemaError>,
   selfUserId: ZulipUserRef,
 ): BotHttp => ({
-  get: <A, I>(path: string, schema: Schema.Schema<A, I>, params?: ZulipParams) =>
+  get: <A>(path: string, schema: Schema.Decoder<A>, params?: ZulipParams) =>
     inner.get(path, schema, params),
-  post: <A, I>(path: string, schema: Schema.Schema<A, I>, body: ZulipParams) => {
+  post: <A>(path: string, schema: Schema.Decoder<A>, body: ZulipParams) => {
     const guard: Effect.Effect<
       void,
-      BotToBotDirectMessageError | ZulipApiError | ParseResult.ParseError
+      BotToBotDirectMessageError | ZulipApiError | Schema.SchemaError
     > =
       path === '/messages'
         ? checkNotBotToBotDirect(body, resolveDirectory, selfUserId)
@@ -106,9 +106,9 @@ export const wrapBotHttp = (
       Effect.catchTag('BotToBotDirectMessageError', (cause) => Effect.die(cause)),
     )
   },
-  patch: <A, I>(path: string, schema: Schema.Schema<A, I>, body: ZulipParams) =>
+  patch: <A>(path: string, schema: Schema.Decoder<A>, body: ZulipParams) =>
     inner.patch(path, schema, body),
-  delete: <A, I>(path: string, schema: Schema.Schema<A, I>, body?: ZulipParams) =>
+  delete: <A>(path: string, schema: Schema.Decoder<A>, body?: ZulipParams) =>
     inner.delete(path, schema, body),
   // Nothing to guard: the wall this wrapper enforces is a recipient rule on
   // `POST /messages`, and an upload addresses no recipient.

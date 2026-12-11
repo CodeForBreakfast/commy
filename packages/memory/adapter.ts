@@ -86,7 +86,6 @@ import {
 import {
   Array as Arr,
   Clock,
-  Data,
   Duration,
   Effect,
   Equal,
@@ -94,10 +93,10 @@ import {
   HashSet,
   Option,
   Order,
-  type ParseResult,
   Predicate,
   Queue,
   Ref,
+  type Schema,
   Stream,
 } from 'effect'
 
@@ -217,17 +216,17 @@ export type MemoryAdapter = AgentComms & {
    * Make a channel addressable. Returns the same ref for repeated
    * names so callers can stash it once and re-seed cheaply.
    */
-  readonly seedChannel: (name: string) => Effect.Effect<ChannelRef, ParseResult.ParseError>
+  readonly seedChannel: (name: string) => Effect.Effect<ChannelRef, Schema.SchemaError>
   /**
    * Provision a peer identity (kind=agent by default). Returns the
    * existing identity for repeat names so tests can re-resolve safely.
    */
-  readonly seedAgent: (name: string) => Effect.Effect<Identity, ParseResult.ParseError>
+  readonly seedAgent: (name: string) => Effect.Effect<Identity, Schema.SchemaError>
   /**
    * Same as `seedAgent` but yields kind=human — used by directory
    * tests and for modelling humans in MCP plugin tests.
    */
-  readonly seedHuman: (name: string) => Effect.Effect<Identity, ParseResult.ParseError>
+  readonly seedHuman: (name: string) => Effect.Effect<Identity, Schema.SchemaError>
   /** Deactivate `agent`, so the directory no longer lists it. */
   readonly deactivateAgent: (agent: Identity) => Effect.Effect<void>
   /** Report `presence` for `human` from `directory.presence` from now on. */
@@ -357,7 +356,7 @@ const makeRealm = (config: MemoryAdapterConfig) =>
     }
   })
 
-type MemoryRealm = Effect.Effect.Success<ReturnType<typeof makeRealm>>
+type MemoryRealm = Effect.Success<ReturnType<typeof makeRealm>>
 
 export const memoryAdapter = (config: MemoryAdapterConfig = {}): Effect.Effect<MemoryAdapter> =>
   makeRealm(config).pipe(Effect.flatMap((realm) => memorySeat(realm, config)))
@@ -438,7 +437,7 @@ const memorySeat = (realm: MemoryRealm, config: MemorySeatConfig): Effect.Effect
       kind: IdentityKind,
     ): Effect.Effect<
       { readonly identity: Identity; readonly origin: IdentityOrigin },
-      ParseResult.ParseError
+      Schema.SchemaError
     > =>
       Effect.gen(function* () {
         const existing = identitiesByName.get(name)
@@ -465,7 +464,7 @@ const memorySeat = (realm: MemoryRealm, config: MemorySeatConfig): Effect.Effect
     // As on Zulip, a deactivated member no longer answers to its name.
     const activeIdentityNamed = (name: string): Option.Option<Identity> =>
       Option.filter(
-        Option.fromNullable(identitiesByName.get(name)),
+        Option.fromNullishOr(identitiesByName.get(name)),
         (identity) => !deactivatedIdentities.has(identity.id),
       )
 
@@ -485,7 +484,7 @@ const memorySeat = (realm: MemoryRealm, config: MemorySeatConfig): Effect.Effect
       const disambiguated = DISAMBIGUATED.exec(token)
       if (disambiguated === null) return activeIdentityNamedIgnoringCase(token)
       const [, name = '', id = ''] = disambiguated
-      return Option.fromNullable(identitiesById.get(id)).pipe(
+      return Option.fromNullishOr(identitiesById.get(id)).pipe(
         Option.filter(
           (identity) =>
             (name === '' || identity.name === name) && !deactivatedIdentities.has(identity.id),
@@ -501,7 +500,7 @@ const memorySeat = (realm: MemoryRealm, config: MemorySeatConfig): Effect.Effect
     // Who a body mentions, as Zulip renders it: each mention once, in the
     // order written. A name nobody holds mentions nobody.
     const mentionsIn = (body: MessageBodyType): ReadonlyArray<Mention> =>
-      Arr.dedupeWith(Arr.filterMap(mentionedNames(body), mentionOf), Equal.equals)
+      Arr.dedupeWith(Arr.getSomes(Arr.map(mentionedNames(body), mentionOf)), Equal.equals)
 
     const refuseDeadMentions = (
       operation: 'post' | 'edit',
@@ -510,7 +509,7 @@ const memorySeat = (realm: MemoryRealm, config: MemorySeatConfig): Effect.Effect
       const tokens = Arr.dedupe(
         Arr.filter(mentionedNames(body), (name) => Option.isNone(mentionOf(name))),
       )
-      return Arr.isEmptyReadonlyArray(tokens)
+      return Arr.isReadonlyArrayEmpty(tokens)
         ? Effect.void
         : Effect.fail(new UnresolvedMention({ operation, tokens, substrate: 'memory' }))
     }
@@ -567,7 +566,7 @@ const memorySeat = (realm: MemoryRealm, config: MemorySeatConfig): Effect.Effect
     const requireBound = (): Effect.Effect<Identity, BindError> =>
       bindOnDemand.pipe(Effect.map((acquired) => acquired.identity))
 
-    const registerChannel = (name: string): Effect.Effect<ChannelRef, ParseResult.ParseError> =>
+    const registerChannel = (name: string): Effect.Effect<ChannelRef, Schema.SchemaError> =>
       Effect.gen(function* () {
         const existing = channelsByName.get(name)
         if (existing !== undefined) return existing
@@ -634,7 +633,7 @@ const memorySeat = (realm: MemoryRealm, config: MemorySeatConfig): Effect.Effect
                       )
                     : // `name` is a validated non-empty BotName, so DisplayName
                       // decode inside registerIdentity cannot fail — orDie the
-                      // (impossible) ParseError out of acquire's typed channel.
+                      // (impossible) SchemaError out of acquire's typed channel.
                       registerIdentity(name, selfKind).pipe(
                         Effect.orDie,
                         Effect.flatMap(({ identity: ident, origin }) =>
@@ -707,7 +706,7 @@ const memorySeat = (realm: MemoryRealm, config: MemorySeatConfig): Effect.Effect
       thread: PostOpts['thread'],
     ): Effect.Effect<MessageRef> =>
       // `id` is a monotonic counter stringified, never empty — orDie the
-      // (impossible) ParseError to keep post's typed channel intact.
+      // (impossible) SchemaError to keep post's typed channel intact.
       decodeMessageId(id).pipe(
         Effect.orDie,
         Effect.map((messageId) =>
@@ -742,7 +741,7 @@ const memorySeat = (realm: MemoryRealm, config: MemorySeatConfig): Effect.Effect
         const id = String(yield* allocId(nextMessageId))
         const ref = yield* buildRef(id, channelRef, thread)
         // The timestamp counter is a monotonic clock-derived value, always
-        // non-negative — orDie the (impossible) ParseError.
+        // non-negative — orDie the (impossible) SchemaError.
         const ts = yield* decodeTimestamp(yield* allocId(nextTs)).pipe(Effect.orDie)
         const stored: StoredMessage = { ref, sender, body, ts, mentions: mentionsIn(body) }
         bucket.push(stored)
@@ -824,7 +823,7 @@ const memorySeat = (realm: MemoryRealm, config: MemorySeatConfig): Effect.Effect
         if (resolvedNames.size > 0) resolvedThreadsByChannel.set(channelRef.id, resolvedNames)
         else resolvedThreadsByChannel.delete(channelRef.id)
         // A known display name and id make the body non-empty — orDie the
-        // (impossible) ParseError.
+        // (impossible) SchemaError.
         const notice = yield* decodeMessageBody(
           `@_**${self.name}|${self.id}** has marked this topic as ${resolved ? 'resolved' : 'unresolved'}.`,
         ).pipe(Effect.orDie)
@@ -970,13 +969,17 @@ const memorySeat = (realm: MemoryRealm, config: MemorySeatConfig): Effect.Effect
     // Channels are addressed by name, so subscription keys use `ChannelName` —
     // the same value the subscription target carries and that a stored
     // message's observation exposes as `ref.channel.name`.
-    const MENTIONS_KEY = Data.struct({ kind: 'mentions' as const })
-    const channelSubKey = (channelName: ChannelName) =>
-      Data.struct({ kind: 'channel' as const, channelName })
-    const threadSubKey = (channelName: ChannelName, threadName: string) =>
-      Data.struct({ kind: 'thread' as const, channelName, threadName })
-    const newTopicsSubKey = (channelName: ChannelName) =>
-      Data.struct({ kind: 'newTopics' as const, channelName })
+    const MENTIONS_KEY = { kind: 'mentions' as const }
+    const channelSubKey = (channelName: ChannelName) => ({ kind: 'channel' as const, channelName })
+    const threadSubKey = (channelName: ChannelName, threadName: string) => ({
+      kind: 'thread' as const,
+      channelName,
+      threadName,
+    })
+    const newTopicsSubKey = (channelName: ChannelName) => ({
+      kind: 'newTopics' as const,
+      channelName,
+    })
     type SubKey =
       | typeof MENTIONS_KEY
       | ReturnType<typeof channelSubKey>
@@ -1110,13 +1113,13 @@ const memorySeat = (realm: MemoryRealm, config: MemorySeatConfig): Effect.Effect
       // divergence is the failure comms-hsym recorded, not a saving.
       subscribe: (target) =>
         requireBound().pipe(
-          Effect.zipRight(Ref.update(subscriptions, HashSet.add(subscriptionKey(target)))),
+          Effect.andThen(Ref.update(subscriptions, HashSet.add(subscriptionKey(target)))),
         ),
       // A whole channel takes every narrow in it with it, as the realm's single
       // row per channel does in the Zulip adapter.
       unsubscribe: (target) =>
         requireBound().pipe(
-          Effect.zipRight(
+          Effect.andThen(
             Ref.update(
               subscriptions,
               Predicate.isString(target) && target !== 'mentions'
@@ -1135,24 +1138,24 @@ const memorySeat = (realm: MemoryRealm, config: MemorySeatConfig): Effect.Effect
       // same question.
       subscriptions: () =>
         requireBound().pipe(
-          Effect.zipRight(Ref.get(subscriptions)),
+          Effect.andThen(Ref.get(subscriptions)),
           Effect.map((keys) =>
             Arr.dedupe(
-              Arr.filterMap(Arr.fromIterable(keys), (key) =>
-                key.kind === 'mentions' ? Option.none() : Option.some(key.channelName),
+              Arr.flatMap(Arr.fromIterable(keys), (key) =>
+                key.kind === 'mentions' ? [] : [key.channelName],
               ),
             ),
           ),
         ),
       events: () =>
-        Stream.asyncPush<InboundEvent>((emit) =>
+        Stream.callback<InboundEvent>((emit) =>
           Effect.acquireRelease(
             Effect.gen(function* () {
               // Drain anything dispatched while no subscription was active.
-              const queued = yield* Queue.takeAll(eventQueue)
-              for (const ev of queued) void emit.single(ev)
+              const queued = yield* Queue.clear(eventQueue)
+              for (const ev of queued) Queue.offerUnsafe(emit, ev)
               const cb: Emit = (event) => {
-                void emit.single(event)
+                Queue.offerUnsafe(emit, event)
               }
               yield* Ref.set(activeEmit, Option.some(cb))
               return cb
@@ -1186,7 +1189,7 @@ const memorySeat = (realm: MemoryRealm, config: MemorySeatConfig): Effect.Effect
             }
             const sorted = Arr.sort(
               ordered,
-              Order.mapInput(Order.number, (m: StoredMessage) => m.ts),
+              Order.mapInput(Order.Number, (m: StoredMessage) => m.ts),
             )
             const out: InboundEvent[] = []
             for (const stored of sorted) {
@@ -1259,9 +1262,9 @@ const memorySeat = (realm: MemoryRealm, config: MemorySeatConfig): Effect.Effect
           }
           const bySender = Arr.sort(
             collected,
-            Order.reverse(Order.mapInput(Order.number, (m: StoredMessage) => m.ts)),
+            Order.flip(Order.mapInput(Order.Number, (m: StoredMessage) => m.ts)),
           )
-          const threadKey = (channel: string, thread: string) => Data.struct({ channel, thread })
+          const threadKey = (channel: string, thread: string) => ({ channel, thread })
           let seen = HashMap.empty<ReturnType<typeof threadKey>, StoredMessage>()
           for (const msg of bySender) {
             const thread = msg.ref.thread
@@ -1283,13 +1286,13 @@ const memorySeat = (realm: MemoryRealm, config: MemorySeatConfig): Effect.Effect
           }
           return Arr.sort(
             threads,
-            Order.reverse(Order.mapInput(Order.number, (t: RecentThread) => t.lastPostTs)),
+            Order.flip(Order.mapInput(Order.Number, (t: RecentThread) => t.lastPostTs)),
           )
         }),
       messagePermalink: (id, hint) =>
         Effect.sync(() => {
           if (hint !== undefined) {
-            return Option.fromNullable(channelsByName.get(hint.channel)).pipe(
+            return Option.fromNullishOr(channelsByName.get(hint.channel)).pipe(
               Option.map((channel) => synthMessagePermalink(channel.id, id, hint.thread)),
             )
           }
@@ -1311,7 +1314,9 @@ const memorySeat = (realm: MemoryRealm, config: MemorySeatConfig): Effect.Effect
       listChannels: () => Effect.succeed([...channelsById.values()]),
       channelDescription: (channel) =>
         resolveChannel(channel).pipe(
-          Effect.map((channelRef) => Option.fromNullable(descriptionsByChannel.get(channelRef.id))),
+          Effect.map((channelRef) =>
+            Option.fromNullishOr(descriptionsByChannel.get(channelRef.id)),
+          ),
         ),
       presence: (target) =>
         Effect.succeed(
@@ -1320,12 +1325,12 @@ const memorySeat = (realm: MemoryRealm, config: MemorySeatConfig): Effect.Effect
     }
 
     // seed* expose the registration Effects directly: a malformed name
-    // surfaces as a typed ParseError in the E channel, run by the caller.
-    const seedChannel = (name: string): Effect.Effect<ChannelRef, ParseResult.ParseError> =>
+    // surfaces as a typed SchemaError in the E channel, run by the caller.
+    const seedChannel = (name: string): Effect.Effect<ChannelRef, Schema.SchemaError> =>
       registerChannel(name)
-    const seedAgent = (name: string): Effect.Effect<Identity, ParseResult.ParseError> =>
+    const seedAgent = (name: string): Effect.Effect<Identity, Schema.SchemaError> =>
       registerIdentity(name, 'agent').pipe(Effect.map((registered) => registered.identity))
-    const seedHuman = (name: string): Effect.Effect<Identity, ParseResult.ParseError> =>
+    const seedHuman = (name: string): Effect.Effect<Identity, Schema.SchemaError> =>
       registerIdentity(name, 'human').pipe(Effect.map((registered) => registered.identity))
     const deactivateAgent = (agent: Identity): Effect.Effect<void> =>
       Effect.sync(() => {

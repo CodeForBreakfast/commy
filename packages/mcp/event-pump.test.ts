@@ -26,17 +26,8 @@ import {
 } from '@commy/core/ports'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import {
-  Effect,
-  Logger,
-  LogLevel,
-  Option,
-  Ref,
-  Schema,
-  Stream,
-  TestClock,
-  TestContext,
-} from 'effect'
+import { Effect, Option, Queue, Ref, References, Schema, Stream } from 'effect'
+import { TestClock } from 'effect/testing'
 import { channelNotifier, startEventPump } from './event-pump.ts'
 import type { ChannelEventPayload } from './events.ts'
 import { buildMcpServer } from './mcp-server.ts'
@@ -122,25 +113,27 @@ const queueInbox = (options: QueueInboxOptions = { events: [] }): QueueInboxHand
     subscriptions: () => Effect.succeed([]),
     settingsChanges: () => Stream.empty,
     events: () =>
-      Stream.async<InboundEvent>((emit) => {
-        for (const ev of queue) void emit.single(ev)
+      Stream.callback<InboundEvent>((emit) => {
+        for (const ev of queue) Queue.offerUnsafe(emit, ev)
         queue.length = 0
         if (ended) {
-          void emit.end()
+          Queue.endUnsafe(emit)
           return Effect.void
         }
         const onEvent = (event: InboundEvent): void => {
-          void emit.single(event)
+          Queue.offerUnsafe(emit, event)
         }
         const onEnd = (): void => {
-          void emit.end()
+          Queue.endUnsafe(emit)
         }
         activeEmit = onEvent
         activeEnd = onEnd
-        return Effect.sync(() => {
-          if (activeEmit === onEvent) activeEmit = undefined
-          if (activeEnd === onEnd) activeEnd = undefined
-        })
+        return Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            if (activeEmit === onEvent) activeEmit = undefined
+            if (activeEnd === onEnd) activeEnd = undefined
+          }),
+        )
       }),
     replay: () => Effect.succeed([]),
   }
@@ -183,8 +176,8 @@ const collectingNotifier = (): {
 const runWithClockSeconds = <A, E>(seconds: number, effect: Effect.Effect<A, E>): Promise<A> =>
   runSilently(
     TestClock.setTime(seconds * 1000).pipe(
-      Effect.zipRight(effect),
-      Effect.provide(TestContext.TestContext),
+      Effect.andThen(effect),
+      Effect.provide(TestClock.layer()),
     ),
   )
 
@@ -1193,14 +1186,14 @@ test('channelNotifier dual-emits the claude/channel frame and the MCP-standard n
 
         const frameSchema = Schema.Struct({
           content: Schema.String,
-          meta: Schema.Record({ key: Schema.String, value: Schema.String }),
+          meta: Schema.Record(Schema.String, Schema.String),
         })
 
         expect(received).toHaveLength(2)
 
         const claudeChannel = received.find((n) => n.method === 'notifications/claude/channel')
         expect(claudeChannel).toBeDefined()
-        const claudeFrame = yield* Schema.decodeUnknown(frameSchema)(claudeChannel?.params)
+        const claudeFrame = yield* Schema.decodeUnknownEffect(frameSchema)(claudeChannel?.params)
         expect(claudeFrame.content).toBe('hello')
         expect(claudeFrame.meta['channel_name']).toBe('home')
         expect(claudeFrame.meta['message_id']).toBe('msg-1')
@@ -1210,7 +1203,7 @@ test('channelNotifier dual-emits the claude/channel frame and the MCP-standard n
 
         const standard = received.find((n) => n.method === 'notifications/message')
         expect(standard).toBeDefined()
-        const standardParams = yield* Schema.decodeUnknown(
+        const standardParams = yield* Schema.decodeUnknownEffect(
           Schema.Struct({
             level: Schema.Literal('info'),
             logger: Schema.Literal('commy'),
@@ -1251,7 +1244,10 @@ const dropLogFor = (
         ...(overrides.match !== undefined ? { match: overrides.match } : {}),
       })
       yield* handle.done
-    }).pipe(Effect.provide(captureLogger(logLines)), Logger.withMinimumLogLevel(LogLevel.Debug)),
+    }).pipe(
+      Effect.provide(captureLogger(logLines)),
+      Effect.provideService(References.MinimumLogLevel, 'Debug'),
+    ),
   ).then(() => logLines)
 }
 

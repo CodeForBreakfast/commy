@@ -1,5 +1,5 @@
 import { decodeGroupName, Mention } from '@commy/core/ports'
-import { Array as Arr, Data, Effect, Equal, Option, type ParseResult } from 'effect'
+import { Array as Arr, Data, Effect, Equal, Option, Result, type Schema } from 'effect'
 import type { ZulipApiError } from './http.ts'
 import type { MentionDirectory } from './mentions.ts'
 import { mayMention, type RenderedContentLookup } from './rendered-content.ts'
@@ -101,23 +101,25 @@ const classifySpan = (
  * Spans that are not mentions — Zulip renders plenty — yield nothing.
  */
 export const mentionSpans = (rendered: string): ReadonlyArray<MentionSpan> =>
-  Arr.filterMap([...rendered.matchAll(SPAN_TAG)], ([, rawAttributes, text]) =>
-    classifySpan(attributesOf(rawAttributes ?? ''), text ?? ''),
+  Arr.getSomes(
+    Arr.map([...rendered.matchAll(SPAN_TAG)], ([, rawAttributes, text]) =>
+      classifySpan(attributesOf(rawAttributes ?? ''), text ?? ''),
+    ),
   )
 
 // What makes two mentions the same mention: an identity by its id, a group by
 // its name, and each wildcard audience by itself — a body that says @**all**
 // and @**everyone** names one audience, not two.
 const identityOf = Mention.$match({
-  UserMention: (m) => Data.struct({ kind: 'user' as const, id: m.identity.id }),
-  GroupMention: (m) => Data.struct({ kind: 'group' as const, name: m.name }),
-  ChannelWildcardMention: () => Data.struct({ kind: 'channel-wildcard' as const }),
-  TopicWildcardMention: () => Data.struct({ kind: 'topic-wildcard' as const }),
+  UserMention: (m) => ({ kind: 'user' as const, id: m.identity.id }),
+  GroupMention: (m) => ({ kind: 'group' as const, name: m.name }),
+  ChannelWildcardMention: () => ({ kind: 'channel-wildcard' as const }),
+  TopicWildcardMention: () => ({ kind: 'topic-wildcard' as const }),
 })
 
 const toMention = (
   directory: MentionDirectory,
-): ((span: MentionSpan) => Effect.Effect<Option.Option<Mention>, ParseResult.ParseError>) =>
+): ((span: MentionSpan) => Effect.Effect<Option.Option<Mention>, Schema.SchemaError>) =>
   MentionSpan.$match({
     ChannelWildcardSpan: () => Effect.succeedSome(Mention.ChannelWildcardMention()),
     TopicWildcardSpan: () => Effect.succeedSome(Mention.TopicWildcardMention()),
@@ -125,7 +127,7 @@ const toMention = (
       decodeGroupName(name).pipe(Effect.map((n) => Option.some(Mention.GroupMention({ name: n })))),
     UserSpan: ({ userId }) =>
       Effect.succeed(
-        Option.map(Option.fromNullable(directory.byUserId(userId)), (identity) =>
+        Option.map(Option.fromNullishOr(directory.byUserId(userId)), (identity) =>
           Mention.UserMention({ identity }),
         ),
       ),
@@ -139,7 +141,7 @@ const toMention = (
 export const renderedMentions = (
   rendered: string,
   directory: MentionDirectory,
-): Effect.Effect<ReadonlyArray<Mention>, ParseResult.ParseError> =>
+): Effect.Effect<ReadonlyArray<Mention>, Schema.SchemaError> =>
   Effect.forEach(mentionSpans(rendered), toMention(directory)).pipe(
     Effect.map(Arr.getSomes),
     Effect.map(Arr.dedupeWith((a, b) => Equal.equals(identityOf(a), identityOf(b)))),
@@ -150,10 +152,10 @@ export const mentionedUserIds = (rendered: string): ReadonlyArray<number> =>
   Arr.filterMap(
     mentionSpans(rendered),
     MentionSpan.$match({
-      UserSpan: ({ userId }) => Option.some(userId),
-      GroupSpan: () => Option.none(),
-      ChannelWildcardSpan: () => Option.none(),
-      TopicWildcardSpan: () => Option.none(),
+      UserSpan: ({ userId }) => Result.succeed(userId),
+      GroupSpan: () => Result.failVoid,
+      ChannelWildcardSpan: () => Result.failVoid,
+      TopicWildcardSpan: () => Result.failVoid,
     }),
   )
 
@@ -173,8 +175,8 @@ export const mentionsOfMessage = (
   message: { readonly id: number; readonly content: string },
   directoryFor: (
     userIds: ReadonlyArray<number>,
-  ) => Effect.Effect<MentionDirectory, ZulipApiError | ParseResult.ParseError>,
-): Effect.Effect<ReadonlyArray<Mention>, ZulipApiError | ParseResult.ParseError> =>
+  ) => Effect.Effect<MentionDirectory, ZulipApiError | Schema.SchemaError>,
+): Effect.Effect<ReadonlyArray<Mention>, ZulipApiError | Schema.SchemaError> =>
   mayMention(message.content)
     ? renderedFor(message.id).pipe(
         Effect.flatMap(

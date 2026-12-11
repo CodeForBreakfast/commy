@@ -18,11 +18,11 @@
  */
 import { stderrLoggerLayer } from '@commy/core/logging'
 import { memoryAdapter } from '@commy/memory/adapter'
-import { FetchHttpClient } from '@effect/platform'
-import { NodeContext, NodeRuntime } from '@effect/platform-node'
+import { NodeRuntime, NodeServices } from '@effect/platform-node'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { ConfigProvider, Effect, Layer } from 'effect'
-import { substrateAdapterLayer } from './bootstrap.ts'
+import { FetchHttpClient } from 'effect/http'
+import { envConfigProvider, substrateAdapterLayer } from './bootstrap.ts'
 import { CursorStoreTag } from './cursor-store.ts'
 import { completeAsSubstrate } from './memory-substrate.ts'
 import { ResumeOutcomeLive } from './resume-outcome.ts'
@@ -88,12 +88,11 @@ NodeRuntime.runMain(
           stderrLoggerLayer,
         ),
         Layer.mergeAll(
-          Layer.setConfigProvider(ConfigProvider.fromEnv()),
+          ConfigProvider.layer(envConfigProvider()),
           FetchHttpClient.layer,
-          NodeContext.layer,
+          NodeServices.layer,
         ),
       ),
     ),
   ),
-  { disablePrettyLogger: true },
 )

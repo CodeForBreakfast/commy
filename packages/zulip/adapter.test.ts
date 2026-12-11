@@ -38,8 +38,10 @@ import {
   type StubHttpClient,
   type StubResponse,
 } from '@commy/testing/stub-http-client'
-import { HttpClient } from '@effect/platform'
-import { Cause, Effect, Exit, Fiber, Option, Redacted, Ref, TestClock, TestContext } from 'effect'
+import { settleUnderTestClock } from '@commy/testing/test-clock'
+import { Cause, Effect, Exit, Fiber, Option, Redacted, Ref } from 'effect'
+import { HttpClient } from 'effect/http'
+import { TestClock } from 'effect/testing'
 import type { ZulipAdapter, ZulipAdapterConfig } from './adapter.ts'
 import { attachmentReference, zulipAdapter as zulipAdapterRaw } from './adapter.ts'
 import { ApiKey, BotEmail, decodeUserUploadPathSync, RealmUrl, ZulipApiError } from './http.ts'
@@ -434,17 +436,17 @@ effectTest(
   'identity.acquire marks a rate limit that outlasts its retry budget as transient',
   () =>
     Effect.gen(function* () {
-      const fiber = yield* Effect.fork(
+      const err = yield* settleUnderTestClock(
         acquireFailureAgainst({
           body: { result: 'error', msg: 'API usage exceeded rate limit', code: 'RATE_LIMIT_HIT' },
           status: 429,
         }),
+        '1 second',
+        120,
       )
-      yield* TestClock.adjust('1 minute')
-      const err = yield* Fiber.join(fiber)
       expect((err as IdentityError).transient).toBe(true)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest(
@@ -466,12 +468,14 @@ effectTest(
       ])
       yield* seedRegenerate(stub, HERMES.user_id)
       const adapter = yield* zulipAdapter(stub, yield* makeConfig())
-      const fiber = yield* Effect.fork(adapter.identity.acquire(decodeBotNameSync('hermes-agent')))
-      yield* TestClock.adjust('45 seconds')
-      const acquired = yield* Fiber.join(fiber)
+      const acquired = yield* settleUnderTestClock(
+        adapter.identity.acquire(decodeBotNameSync('hermes-agent')),
+        '1 second',
+        120,
+      )
       expect(acquired.identity.id).toEqual(decodeIdentityIdSync(String(HERMES.user_id)))
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 const rateLimited = (retryAfter: number): StubResponse => ({
@@ -489,11 +493,11 @@ const rateLimited = (retryAfter: number): StubResponse => ({
 const expectRateLimitFailure = (stub: StubHttpClient) =>
   Effect.gen(function* () {
     const adapter = yield* zulipAdapter(stub, yield* makeConfig())
-    const fiber = yield* Effect.fork(
+    const err = yield* settleUnderTestClock(
       Effect.flip(adapter.identity.acquire(decodeBotNameSync('hermes-agent'))),
+      '1 second',
+      600,
     )
-    yield* TestClock.adjust('10 minutes')
-    const err = yield* Fiber.join(fiber)
     expect(err).toBeInstanceOf(IdentityError)
     const cause = (err as IdentityError).cause
     expect(cause).toBeInstanceOf(ZulipApiError)
@@ -517,7 +521,7 @@ effectTest(
       yield* stub.respond('POST', '/api/v1/bots', rateLimited(50))
       yield* expectRateLimitFailure(stub)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest(
@@ -540,7 +544,7 @@ effectTest(
       )
       yield* expectRateLimitFailure(stub)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest('identity.acquire marks rejected credentials as not transient', () =>
@@ -575,7 +579,7 @@ effectTest(
       yield* stub.respond('GET', '/api/v1/users', { hang: true })
       const adapter = yield* zulipAdapter(stub, yield* makeConfig())
 
-      const fiber = yield* Effect.fork(
+      const fiber = yield* Effect.forkChild(
         Effect.exit(adapter.identity.acquire(decodeBotNameSync('hermes-agent'))),
       )
       // Without a timeout the fiber parks on Effect.never forever; advancing the
@@ -589,7 +593,7 @@ effectTest(
       expect((err as IdentityError).operation).toBe('acquire')
       expect((err as IdentityError).transient).toBe(true)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest('zulipAdapter construction does NOT call /users — the call is deferred to acquire', () =>
@@ -974,10 +978,10 @@ const makeCountingBinder = (
     const targetRef = yield* Ref.make<Option.Option<ZulipAdapter>>(Option.none())
     return {
       bind: Ref.update(callsRef, (n) => n + 1).pipe(
-        Effect.zipRight(Ref.get(targetRef)),
+        Effect.andThen(Ref.get(targetRef)),
         Effect.flatMap(
           Option.match({
-            onNone: () => Effect.dieMessage('binder ran before the adapter was wired'),
+            onNone: () => Effect.die(new Error('binder ran before the adapter was wired')),
             onSome: (adapter: ZulipAdapter) => adapter.identity.acquire(name),
           }),
         ),
@@ -1371,7 +1375,7 @@ effectTest(
       yield* postMention(adapter, '@**pinned-bot** two')
       expect(yield* userListReads(stub)).toHaveLength(3)
     }),
-  { layer: TestContext.TestContext },
+  { layer: TestClock.layer() },
 )
 
 effectTest('publisher.post delivers a mention of a member renamed since the list was cached', () =>
@@ -2108,7 +2112,7 @@ const seedMessagePages = (
 ): Effect.Effect<void> =>
   stub
     .respond('GET', '/api/v1/messages', messagesPage([]))
-    .pipe(Effect.zipRight(stub.respondSequence('GET', '/api/v1/messages', pages.map(messagesPage))))
+    .pipe(Effect.andThen(stub.respondSequence('GET', '/api/v1/messages', pages.map(messagesPage))))
 
 const historyAnchors = (stub: StubHttpClient) =>
   stub.captured.pipe(
@@ -2879,7 +2883,7 @@ effectTest(
       )
       expect(Exit.isFailure(exit)).toBe(true)
       if (Exit.isFailure(exit)) {
-        expect(Option.map(Cause.failureOption(exit.cause), (e) => e._tag)).toEqual(
+        expect(Option.map(Cause.findErrorOption(exit.cause), (e) => e._tag)).toEqual(
           Option.some('UnboundEphemeralSession'),
         )
       }
@@ -2955,7 +2959,7 @@ effectTest(
       const stub = yield* makeStubHttpClient
       const adapter = yield* zulipAdapter(stub, yield* makeConfig())
       // The adapter is the only layer that knows /user_uploads/ is the
-      // addressing rule. The ParseError the AttachmentError carries supplies the
+      // addressing rule. The SchemaError the AttachmentError carries supplies the
       // message, so the constraint still names itself to the agent.
       const error = yield* Effect.flip(
         adapter.downloadFile(decodeAttachmentRefSync('/api/v1/messages')),

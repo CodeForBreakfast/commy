@@ -2,10 +2,9 @@ import { describe, expect, test } from 'bun:test'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { FileSystem } from '@effect/platform'
 import { NodeFileSystem } from '@effect/platform-node'
-import { ConfigProvider, Effect, Option } from 'effect'
-import { parseSessionId, type SessionId } from './bootstrap.ts'
+import { ConfigProvider, Effect, FileSystem, Option } from 'effect'
+import { envConfigProvider, parseSessionId, type SessionId } from './bootstrap.ts'
 import { createFileQueueStateStore, queueStateDirConfig } from './queue-state-store.ts'
 
 const fs = Effect.runSync(FileSystem.FileSystem.pipe(Effect.provide(NodeFileSystem.layer)))
@@ -143,25 +142,25 @@ describe('createFileQueueStateStore', () => {
     }
   })
 
-  test('read surfaces a ParseError for a malformed state file (not silently absent)', async () => {
+  test('read surfaces a SchemaError for a malformed state file (not silently absent)', async () => {
     const tmp = buildTmpDir()
     try {
       const store = createFileQueueStateStore({ dir: tmp.path, fs })
       writeFileSync(join(tmp.path, `${SID_A}.json`), 'not json at all')
       const err = await Effect.runPromise(Effect.flip(store.read(sid(SID_A))))
-      expect(err._tag).toBe('ParseError')
+      expect(err._tag).toBe('SchemaError')
     } finally {
       tmp.cleanup()
     }
   })
 
-  test('read surfaces a ParseError for a state file with the wrong shape', async () => {
+  test('read surfaces a SchemaError for a state file with the wrong shape', async () => {
     const tmp = buildTmpDir()
     try {
       const store = createFileQueueStateStore({ dir: tmp.path, fs })
       writeFileSync(join(tmp.path, `${SID_A}.json`), JSON.stringify({ wrong: 'shape' }))
       const err = await Effect.runPromise(Effect.flip(store.read(sid(SID_A))))
-      expect(err._tag).toBe('ParseError')
+      expect(err._tag).toBe('SchemaError')
     } finally {
       tmp.cleanup()
     }
@@ -197,13 +196,13 @@ describe('createFileQueueStateStore', () => {
 
 /**
  * `queueStateDirConfig` reads `XDG_STATE_HOME` via Effect `Config`; the tests
- * resolve it against a fixture `ConfigProvider.fromMap` rather than mutating
+ * resolve it against a fixture `envConfigProvider` rather than mutating
  * `process.env`, mirroring how the boot edge feeds the ambient provider.
  */
 const resolveQueueStateDir = (env: Record<string, string>): string =>
   Effect.runSync(
     queueStateDirConfig.pipe(
-      Effect.withConfigProvider(ConfigProvider.fromMap(new Map(Object.entries(env)))),
+      Effect.provideService(ConfigProvider.ConfigProvider, envConfigProvider(env)),
     ),
   )
 

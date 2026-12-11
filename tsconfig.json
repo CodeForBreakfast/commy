@@ -26,7 +26,22 @@
     "plugins": [
       {
         "name": "@effect/language-service",
-        "ignoreEffectSuggestionsInTscExitCode": false
+        "ignoreEffectSuggestionsInTscExitCode": false,
+        // Effect 4 marks its platform modules unstable, and commy has no
+        // stable way to speak HTTP, read files or spawn git.
+        "allowedUnstableApis": [
+          "effect/http",
+          "effect/process",
+          "effect/FileSystem",
+          "effect/PlatformError",
+          "@effect/platform-node"
+        ],
+        "diagnosticSeverity": {
+          // The ports declare zero-argument methods that return an Effect or
+          // a Stream. Turning them into values changes every adapter and
+          // caller, which is its own change rather than part of a version move.
+          "lazyEffect": "off"
+        }
       }
     ]
   },

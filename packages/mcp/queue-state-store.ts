@@ -1,10 +1,9 @@
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { EventQueueCursor } from '@commy/core/ports'
-import { FileSystem } from '@effect/platform'
-import type { PlatformError } from '@effect/platform/Error'
-import { Config, Context, Effect, Layer, Option, type ParseResult, Schema } from 'effect'
+import { type Config, Context, Effect, FileSystem, Layer, Option, Schema } from 'effect'
+import type { PlatformError } from 'effect/PlatformError'
 import type { SessionIdValue } from './session-id.ts'
+import { commyStateDirConfig } from './state-home.ts'
 
 /**
  * Persistent per-session events-queue state — the write half of long-idle
@@ -24,7 +23,7 @@ import type { SessionIdValue } from './session-id.ts'
  *
  * `read` yields `Option.none` when no state file exists — the "fresh session,
  * nothing to resume" signal callers gate on. A present-but-unparseable file
- * surfaces a `ParseError` rather than masquerading as absent, so a corrupt
+ * surfaces a `SchemaError` rather than masquerading as absent, so a corrupt
  * state is logged instead of silently re-registering.
  *
  * `write` replaces the state wholesale — a newly registered queue legitimately
@@ -36,7 +35,7 @@ import type { SessionIdValue } from './session-id.ts'
 export interface QueueStateStore {
   read(
     sessionId: SessionIdValue,
-  ): Effect.Effect<Option.Option<EventQueueCursor>, PlatformError | ParseResult.ParseError>
+  ): Effect.Effect<Option.Option<EventQueueCursor>, PlatformError | Schema.SchemaError>
   write(sessionId: SessionIdValue, state: EventQueueCursor): Effect.Effect<void, PlatformError>
   advance(sessionId: SessionIdValue, lastEventId: number): Effect.Effect<void, PlatformError>
 }
@@ -46,10 +45,9 @@ export interface QueueStateStore {
  * from context; the app layer registers {@link FileQueueStateStoreLive} in
  * production, tests register an in-memory or file-backed layer.
  */
-export class QueueStateStoreTag extends Context.Tag('QueueStateStore')<
-  QueueStateStoreTag,
-  QueueStateStore
->() {}
+export class QueueStateStoreTag extends Context.Service<QueueStateStoreTag, QueueStateStore>()(
+  'QueueStateStore',
+) {}
 
 export interface FileQueueStateStoreDeps {
   /** Directory the per-session JSON files live under. Created lazily on first write. */
@@ -57,7 +55,7 @@ export interface FileQueueStateStoreDeps {
   /**
    * The filesystem every read/write executes against, injected at
    * construction. {@link FileQueueStateStoreLive} reads it from context
-   * (`NodeContext.layer`, provided once in the app layer).
+   * (`NodeServices.layer`, provided once in the app layer).
    */
   readonly fs: FileSystem.FileSystem
 }
@@ -74,24 +72,24 @@ const FILENAME_SAFE = /[^a-zA-Z0-9._-]/g
 const stateFilename = (id: SessionIdValue): string =>
   `${(id as string).replace(FILENAME_SAFE, '_')}.json`
 
-const QueueStateFileSchema = Schema.parseJson(
+const QueueStateFileSchema = Schema.fromJsonString(
   Schema.Struct({ queueId: Schema.String, lastEventId: Schema.Int }),
 )
-const decodeQueueStateFile = Schema.decodeUnknown(QueueStateFileSchema)
-const encodeQueueStateFile = Schema.encode(QueueStateFileSchema)
+const decodeQueueStateFile = Schema.decodeUnknownEffect(QueueStateFileSchema)
+const encodeQueueStateFile = Schema.encodeEffect(QueueStateFileSchema)
 
-const isNotFound = (error: PlatformError | ParseResult.ParseError): boolean =>
-  error._tag === 'SystemError' && error.reason === 'NotFound'
+const isNotFound = (error: PlatformError | Schema.SchemaError): boolean =>
+  error._tag === 'PlatformError' && error.reason._tag === 'NotFound'
 
 /**
  * Read and decode the state file at `path`. A missing file becomes
  * `Option.none`; a present-but-unparseable file fails with the decode's
- * `ParseError`. Other filesystem failures propagate as `PlatformError`.
+ * `SchemaError`. Other filesystem failures propagate as `PlatformError`.
  */
 const readState = (
   fs: FileSystem.FileSystem,
   path: string,
-): Effect.Effect<Option.Option<EventQueueCursor>, PlatformError | ParseResult.ParseError> =>
+): Effect.Effect<Option.Option<EventQueueCursor>, PlatformError | Schema.SchemaError> =>
   fs.readFileString(path).pipe(
     Effect.flatMap(decodeQueueStateFile),
     Effect.asSome,
@@ -108,7 +106,7 @@ export const createFileQueueStateStore = (deps: FileQueueStateStoreDeps): QueueS
       Effect.flatMap((json) =>
         fs
           .makeDirectory(dir, { recursive: true })
-          .pipe(Effect.zipRight(fs.writeFileString(path, json))),
+          .pipe(Effect.andThen(fs.writeFileString(path, json))),
       ),
     )
 
@@ -119,7 +117,7 @@ export const createFileQueueStateStore = (deps: FileQueueStateStoreDeps): QueueS
   const advance: QueueStateStore['advance'] = (id, lastEventId) => {
     const path = pathFor(id)
     return readState(fs, path).pipe(
-      Effect.catchTag('ParseError', () => Effect.succeed(Option.none<EventQueueCursor>())),
+      Effect.catchTag('SchemaError', () => Effect.succeed(Option.none<EventQueueCursor>())),
       Effect.flatMap(
         Option.match({
           onNone: () => Effect.void,
@@ -135,35 +133,22 @@ export const createFileQueueStateStore = (deps: FileQueueStateStoreDeps): QueueS
   return { read, write, advance }
 }
 
-const STATE_SEGMENT = 'commy'
-
-/**
- * The XDG state-home base, read from the ambient ConfigProvider at the boot
- * edge — identical to cursor-store's. `XDG_STATE_HOME` is the base; an unset
- * or empty value falls back to `<home>/.local/state`.
- */
-const stateBaseConfig: Config.Config<string> = Config.nonEmptyString('XDG_STATE_HOME').pipe(
-  Config.withDefault(join(homedir(), '.local', 'state')),
-)
-
 /**
  * Queue-state directory under the XDG state home. The plugin owns
  * `<state-home>/commy/queue-state` and writes only there — separate from
  * `commy/cursors` and `commy/subscriptions`.
  */
-export const queueStateDirConfig: Config.Config<string> = stateBaseConfig.pipe(
-  Config.map((base) => join(base, STATE_SEGMENT, 'queue-state')),
-)
+export const queueStateDirConfig: Config.Config<string> = commyStateDirConfig('queue-state')
 
 /**
  * Production queue-state-store layer: a file-backed store under the XDG state
  * home. Reads `FileSystem` and the queue-state directory (via
  * {@link queueStateDirConfig} against the boot-edge ConfigProvider) from
- * context — the app layer provides `NodeContext.layer` and the ConfigProvider
+ * context — the app layer provides `NodeServices.layer` and the ConfigProvider
  * once — and injects them into the store at construction.
  *
- * `queueStateDirConfig` always yields a value (`withDefault` covers the
- * unset/empty `XDG_STATE_HOME` case), so a residual `ConfigError` here means
+ * `queueStateDirConfig` always yields a value (an unset or empty
+ * `XDG_STATE_HOME` falls back to the home directory), so a residual `ConfigError` here means
  * the config source itself is unavailable — an unrecoverable boot fault,
  * defected with `orDie` to keep the layer's error channel `never`.
  */

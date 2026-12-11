@@ -44,7 +44,7 @@ import {
 import { memoryAdapter } from '@commy/memory/adapter'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { Deferred, Effect, FiberId, Layer, Option, Queue, Ref, Stream } from 'effect'
+import { Deferred, Effect, Layer, Option, Queue, Ref, Stream } from 'effect'
 import { parseEnv, parseSessionId, substrateAdapterLayer } from './bootstrap.ts'
 import type { CursorStore } from './cursor-store.ts'
 import { CursorStoreTag } from './cursor-store.ts'
@@ -67,7 +67,7 @@ import { createInMemoryQueueStateStore, testPlatformLayer } from './test-platfor
 const createMemoryCursorStore = (): CursorStore => {
   const store = new Map<string, TimestampType>()
   return {
-    read: (id: IdentityIdType) => Effect.sync(() => Option.fromNullable(store.get(id as string))),
+    read: (id: IdentityIdType) => Effect.sync(() => Option.fromNullishOr(store.get(id as string))),
     write: (id: IdentityIdType, ts: TimestampType) =>
       Effect.sync(() => {
         const prior = store.get(id as string)
@@ -83,7 +83,7 @@ const createMemoryCursorStore = (): CursorStore => {
 const createMemorySubscriptionStore = (owner: Effect.Effect<string>): SubscriptionStore => {
   const store = new Map<string, ReadonlyArray<SubscribeIntent>>()
   return {
-    read: () => Effect.map(owner, (key) => Option.fromNullable(store.get(key))),
+    read: () => Effect.map(owner, (key) => Option.fromNullishOr(store.get(key))),
     write: (intents: ReadonlyArray<SubscribeIntent>) =>
       Effect.flatMap(owner, (key) =>
         Effect.sync(() => {
@@ -256,7 +256,7 @@ const buildHarness = async (overrides: AdapterOverrides = {}): Promise<Harness> 
     await Effect.runPromise(base.seedHuman(name).pipe(Effect.orDie))
   }
 
-  const killSwitch = Deferred.unsafeMake<void>(FiberId.none)
+  const killSwitch = Deferred.makeUnsafe<void>()
   let resolvePumpStarted: () => void = () => {}
   const pumpStarted = new Promise<void>((resolve) => {
     resolvePumpStarted = resolve
@@ -320,7 +320,7 @@ const buildHarness = async (overrides: AdapterOverrides = {}): Promise<Harness> 
     ...composedInboxRaw,
     events: () => {
       resolvePumpStarted()
-      return composedInboxRaw.events().pipe(Stream.interruptWhenDeferred(killSwitch))
+      return composedInboxRaw.events().pipe(Stream.interruptWhen(Deferred.await(killSwitch)))
     },
   }
   const composedHistory: HistoryReader = {
@@ -383,8 +383,7 @@ const buildHarness = async (overrides: AdapterOverrides = {}): Promise<Harness> 
   // A known shared session-id deferred, so a test can assert the boot feeder
   // filled it from CLAUDE_CODE_SESSION_ID in the child env, and can bind a
   // custom store to the same deferred the tool-call feeders complete.
-  const sessionIdDeferred =
-    overrides.sessionIdDeferred ?? Deferred.unsafeMake<SessionIdValue>(FiberId.none)
+  const sessionIdDeferred = overrides.sessionIdDeferred ?? Deferred.makeUnsafe<SessionIdValue>()
   const subscriptionStore =
     overrides.subscriptionStore ??
     createMemorySubscriptionStore(
@@ -394,10 +393,9 @@ const buildHarness = async (overrides: AdapterOverrides = {}): Promise<Harness> 
   // adapter's resume wiring does), so pre-resolve the shared deferred the
   // ephemeral onAcquire awaits — default false (catch-up runs) unless a test
   // simulates a surviving queue.
-  const resumeOutcomeDeferred =
-    overrides.resumeOutcome ?? Deferred.unsafeMake<boolean>(FiberId.none)
+  const resumeOutcomeDeferred = overrides.resumeOutcome ?? Deferred.makeUnsafe<boolean>()
   if (overrides.resumeOutcome === undefined) {
-    Deferred.unsafeDone(
+    Deferred.doneUnsafe(
       resumeOutcomeDeferred,
       Effect.succeed(overrides.resumeQueueReplayed ?? false),
     )
@@ -435,7 +433,7 @@ const buildHarness = async (overrides: AdapterOverrides = {}): Promise<Harness> 
     // does start). `runPromiseExit` never rejects — a boot failure
     // resolves to a failure Exit, which the harness ignores.
     await Promise.race([pumpStarted, new Promise<void>((r) => setTimeout(r, 500))])
-    Deferred.unsafeDone(killSwitch, Effect.void)
+    Deferred.doneUnsafe(killSwitch, Effect.void)
     await runExit
   }
 
@@ -892,7 +890,7 @@ test('resolve (happy): returns identity for known name; null for unknown', async
 test('resolve (error): rejects when name argument is missing', async () => {
   const h = await buildHarness()
   try {
-    await expect(callTool(h.client, 'resolve', {})).rejects.toThrow(/ParseError[\s\S]*name/)
+    await expect(callTool(h.client, 'resolve', {})).rejects.toThrow(/SchemaError[\s\S]*name/)
   } finally {
     await h.cleanup()
   }
@@ -1120,7 +1118,7 @@ test('read_channel (error): rejects when channel_name argument is missing', asyn
   const h = await buildHarness()
   try {
     await expect(callTool(h.client, 'read_channel', {})).rejects.toThrow(
-      /ParseError[\s\S]*channel_name/,
+      /SchemaError[\s\S]*channel_name/,
     )
   } finally {
     await h.cleanup()
@@ -1155,7 +1153,7 @@ test('read_thread (error): rejects when thread argument is missing', async () =>
   const h = await buildHarness({ seedChannels: ['home'] })
   try {
     await expect(callTool(h.client, 'read_thread', { channel_name: 'home' })).rejects.toThrow(
-      /ParseError[\s\S]*thread/,
+      /SchemaError[\s\S]*thread/,
     )
   } finally {
     await h.cleanup()
@@ -1245,7 +1243,7 @@ test('post (error): rejects when body argument is missing', async () => {
   const h = await buildHarness({ seedChannels: ['home'] })
   try {
     await expect(callTool(h.client, 'post', { channel_name: 'home' })).rejects.toThrow(
-      /ParseError[\s\S]*body/,
+      /SchemaError[\s\S]*body/,
     )
   } finally {
     await h.cleanup()
@@ -1730,7 +1728,7 @@ test('a re-mint while the resume verdict is pending runs the catch-up once, for 
     write: () => Effect.void,
   }
   const replayCalls: number[] = []
-  const resumeOutcome = Deferred.unsafeMake<boolean>(FiberId.none)
+  const resumeOutcome = Deferred.makeUnsafe<boolean>()
   const h = await buildHarness({
     ephemeral: true,
     cursorStore,
@@ -1757,7 +1755,7 @@ test('a re-mint while the resume verdict is pending runs the catch-up once, for 
     })
     expect(h.identityCalls.acquires).toHaveLength(2)
     expect(replayCalls).toEqual([])
-    Deferred.unsafeDone(resumeOutcome, Effect.succeed(false))
+    Deferred.doneUnsafe(resumeOutcome, Effect.succeed(false))
     await waitFor(() => replayCalls.length > 0, 200)
     await new Promise((r) => setTimeout(r, 50))
     expect(replayCalls).toEqual([1000])
@@ -2174,7 +2172,7 @@ test('ephemeral subscribe persists the live narrow set (defaults + new sub) unde
   // The store resolves the id from the shared deferred the harness completes
   // when the subscribe call feeds its session_id — proving the snapshot is
   // keyed under that id with no id ever passed to write().
-  const sessionIdDeferred = Deferred.unsafeMake<SessionIdValue>(FiberId.none)
+  const sessionIdDeferred = Deferred.makeUnsafe<SessionIdValue>()
   const subscriptionStore: SubscriptionStore = {
     read: () => Effect.succeedNone,
     write: (intents) =>
@@ -2774,7 +2772,7 @@ test('a seat with a bot name completes the handshake while the realm is down, th
 })
 
 test('an administrator turning message editing off withdraws edit_message from a connected seat', async () => {
-  const flip = Deferred.unsafeMake<RealmSettings>(FiberId.none)
+  const flip = Deferred.makeUnsafe<RealmSettings>()
   const h = await buildHarness({
     publisherOverrides: { editingAvailable: () => Effect.succeed(true) },
     inboxOverrides: { settingsChanges: () => Stream.fromEffect(Deferred.await(flip)) },
@@ -2799,7 +2797,7 @@ test('an administrator turning message editing off withdraws edit_message from a
 })
 
 test('an administrator turning message editing back on restores edit_message', async () => {
-  const flip = Deferred.unsafeMake<RealmSettings>(FiberId.none)
+  const flip = Deferred.makeUnsafe<RealmSettings>()
   const h = await buildHarness({
     publisherOverrides: { editingAvailable: () => Effect.succeed(false) },
     inboxOverrides: { settingsChanges: () => Stream.fromEffect(Deferred.await(flip)) },
@@ -2823,7 +2821,7 @@ test('an administrator turning message editing back on restores edit_message', a
 
 test('a runtime subscribe on a resumed seat with no boot-env session id keeps the persisted topic record', async () => {
   const sid = 'c3c3c3c3-0000-4000-8000-000000000009'
-  const sessionIdDeferred = Deferred.unsafeMake<SessionIdValue>(FiberId.none)
+  const sessionIdDeferred = Deferred.makeUnsafe<SessionIdValue>()
   const topicIntent = (thread: string): SubscribeIntent => ({
     kind: 'thread',
     channelName: decodeChannelNameSync('home'),
@@ -2839,7 +2837,7 @@ test('a runtime subscribe on a resumed seat with no boot-env session id keeps th
     read: () =>
       Deferred.await(sessionIdDeferred).pipe(
         Effect.tap(() => (reads++ === 0 ? Effect.sleep('300 millis') : Effect.void)),
-        Effect.map((id) => Option.fromNullable(records.get(id as string))),
+        Effect.map((id) => Option.fromNullishOr(records.get(id as string))),
       ),
     write: (intents) =>
       Deferred.await(sessionIdDeferred).pipe(

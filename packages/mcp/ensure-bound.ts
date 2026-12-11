@@ -120,7 +120,7 @@ export const createEnsureBound = <E>(deps: EnsureBoundDeps<E>): Effect.Effect<En
               onFailure: () => ({ kind: 'idle' as const }),
               onSuccess: (identity) => ({ kind: 'acquired' as const, identity }),
             }),
-          ).pipe(Effect.zipRight(Deferred.done(decision.deferred, exit))),
+          ).pipe(Effect.andThen(Deferred.done(decision.deferred, exit))),
         ),
         // Outside the `onExit` above, so the state already reads `acquired`
         // and this hook's own re-entry into the seam resolves instead of

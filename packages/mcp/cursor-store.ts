@@ -1,10 +1,9 @@
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { IdentityId, Timestamp } from '@commy/core/ports'
 import { TimestampSchema } from '@commy/core/ports'
-import { FileSystem } from '@effect/platform'
-import type { PlatformError } from '@effect/platform/Error'
-import { Config, Context, Effect, Layer, Option, type ParseResult, Schema } from 'effect'
+import { type Config, Context, Effect, FileSystem, Layer, Option, Schema } from 'effect'
+import type { PlatformError } from 'effect/PlatformError'
+import { commyStateDirConfig } from './state-home.ts'
 
 /**
  * Persistent per-identity "have-seen-up-to" cursor.
@@ -16,7 +15,7 @@ import { Config, Context, Effect, Layer, Option, type ParseResult, Schema } from
  *
  * `read` yields `Option.none` when no cursor file exists for the identity —
  * the "fresh acquire, nothing to replay" signal callers gate on. A file
- * that exists but cannot be parsed surfaces a `ParseError` rather than
+ * that exists but cannot be parsed surfaces a `SchemaError` rather than
  * masquerading as absent, so a corrupt cursor is logged instead of
  * silently re-replaying from the beginning.
  *
@@ -28,7 +27,7 @@ import { Config, Context, Effect, Layer, Option, type ParseResult, Schema } from
 export interface CursorStore {
   read(
     identityId: IdentityId,
-  ): Effect.Effect<Option.Option<Timestamp>, PlatformError | ParseResult.ParseError>
+  ): Effect.Effect<Option.Option<Timestamp>, PlatformError | Schema.SchemaError>
   write(identityId: IdentityId, ts: Timestamp): Effect.Effect<void, PlatformError>
 }
 
@@ -38,7 +37,7 @@ export interface CursorStore {
  * {@link FileCursorStoreLive} in production, tests register an in-memory
  * layer.
  */
-export class CursorStoreTag extends Context.Tag('CursorStore')<CursorStoreTag, CursorStore>() {}
+export class CursorStoreTag extends Context.Service<CursorStoreTag, CursorStore>()('CursorStore') {}
 
 export interface FileCursorStoreDeps {
   /** Directory the per-identity JSON files live under. Created lazily on first write. */
@@ -46,7 +45,7 @@ export interface FileCursorStoreDeps {
   /**
    * The filesystem every read/write executes against, injected at
    * construction. {@link FileCursorStoreLive} reads it from
-   * context (`NodeContext.layer`, provided once in the app layer).
+   * context (`NodeServices.layer`, provided once in the app layer).
    */
   readonly fs: FileSystem.FileSystem
 }
@@ -65,23 +64,23 @@ const cursorFilename = (id: IdentityId): string => {
   return `${safe}.json`
 }
 
-const CursorFileSchema = Schema.parseJson(Schema.Struct({ lastSeenTs: TimestampSchema }))
-const decodeCursorFile = Schema.decodeUnknown(CursorFileSchema)
+const CursorFileSchema = Schema.fromJsonString(Schema.Struct({ lastSeenTs: TimestampSchema }))
+const decodeCursorFile = Schema.decodeUnknownEffect(CursorFileSchema)
 
-const isNotFound = (error: PlatformError | ParseResult.ParseError): boolean =>
-  error._tag === 'SystemError' && error.reason === 'NotFound'
+const isNotFound = (error: PlatformError | Schema.SchemaError): boolean =>
+  error._tag === 'PlatformError' && error.reason._tag === 'NotFound'
 
 /**
  * Read and decode the cursor file at `path` against the supplied
  * `FileSystem`. A missing file becomes `Option.none`; a
- * present-but-unparseable file fails with the decode's `ParseError`.
+ * present-but-unparseable file fails with the decode's `SchemaError`.
  * Other filesystem failures (permissions, etc.) propagate as
  * `PlatformError`.
  */
 const readCursor = (
   fs: FileSystem.FileSystem,
   path: string,
-): Effect.Effect<Option.Option<Timestamp>, PlatformError | ParseResult.ParseError> =>
+): Effect.Effect<Option.Option<Timestamp>, PlatformError | Schema.SchemaError> =>
   fs.readFileString(path).pipe(
     Effect.flatMap(decodeCursorFile),
     Effect.map((file) => Option.some(file.lastSeenTs as Timestamp)),
@@ -96,16 +95,14 @@ export const createFileCursorStore = (deps: FileCursorStoreDeps): CursorStore =>
 
   const write: CursorStore['write'] = (id, ts) =>
     readCursor(fs, pathFor(id)).pipe(
-      Effect.catchTag('ParseError', () => Effect.succeed(Option.none<Timestamp>())),
+      Effect.catchTag('SchemaError', () => Effect.succeed(Option.none<Timestamp>())),
       Effect.flatMap((prior) =>
         Option.isSome(prior) && prior.value >= ts
           ? Effect.void
           : fs
               .makeDirectory(dir, { recursive: true })
               .pipe(
-                Effect.zipRight(
-                  fs.writeFileString(pathFor(id), JSON.stringify({ lastSeenTs: ts })),
-                ),
+                Effect.andThen(fs.writeFileString(pathFor(id), JSON.stringify({ lastSeenTs: ts }))),
               ),
       ),
     )
@@ -113,38 +110,23 @@ export const createFileCursorStore = (deps: FileCursorStoreDeps): CursorStore =>
   return { read, write }
 }
 
-const STATE_SEGMENT = 'commy'
-
-/**
- * The XDG state-home base, read from the ambient ConfigProvider at the
- * boot edge. `XDG_STATE_HOME` is the base; an unset or empty
- * value falls back to `<home>/.local/state`. `Config.nonEmptyString` emits
- * `MissingData` for an empty value, so `Config.withDefault` supplies the
- * home-dir fallback for both the unset and blank cases.
- */
-const stateBaseConfig: Config.Config<string> = Config.nonEmptyString('XDG_STATE_HOME').pipe(
-  Config.withDefault(join(homedir(), '.local', 'state')),
-)
-
 /**
  * Cursor directory under the XDG state home. The plugin owns
  * `<state-home>/commy/cursors` and writes only there — the convention
  * asserted by `server.integration.test.ts`.
  */
-export const cursorDirConfig: Config.Config<string> = stateBaseConfig.pipe(
-  Config.map((base) => join(base, STATE_SEGMENT, 'cursors')),
-)
+export const cursorDirConfig: Config.Config<string> = commyStateDirConfig('cursors')
 
 /**
  * Production cursor-store layer: a file-backed store
  * under the XDG state home. Reads `FileSystem` and the cursor directory
  * (via {@link cursorDirConfig} against the boot-edge ConfigProvider)
- * from context — the app layer provides `NodeContext.layer`
+ * from context — the app layer provides `NodeServices.layer`
  * and the ConfigProvider once — and injects them into the
  * store at construction.
  *
- * `cursorDirConfig` always yields a value (`withDefault` covers the
- * unset/empty `XDG_STATE_HOME` case), so a residual `ConfigError` here
+ * `cursorDirConfig` always yields a value (an unset or empty
+ * `XDG_STATE_HOME` falls back to the home directory), so a residual `ConfigError` here
  * means the config source itself is unavailable — an unrecoverable boot
  * fault, defected with `orDie` to keep the layer's error channel `never`.
  */

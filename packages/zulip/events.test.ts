@@ -22,21 +22,9 @@ import {
   mentionedIdentities,
   ThreadPermalinkSchema,
 } from '@commy/core/ports'
-import {
-  Array as Arr,
-  Chunk,
-  Duration,
-  Effect,
-  Fiber,
-  Layer,
-  Option,
-  type ParseResult,
-  Schedule,
-  Schema,
-  Stream,
-  TestClock,
-  TestContext,
-} from 'effect'
+import { replayDelays } from '@commy/testing/schedule-replay'
+import { Array as Arr, Duration, Effect, Fiber, Layer, Option, Schema, Stream } from 'effect'
+import { TestClock } from 'effect/testing'
 import type { DirectoryLookup, EventsConfig, ParsedZulipMessage } from './events.ts'
 import {
   createMessageRefCache,
@@ -341,13 +329,13 @@ type HttpHandlers = {
   readonly onGet?: (path: string, params?: Record<string, unknown>) => unknown
 }
 
-const invokeHandler = <A, I>(
-  schema: Schema.Schema<A, I>,
+const invokeHandler = <A>(
+  schema: Schema.Decoder<A>,
   invoke: () => unknown,
-): Effect.Effect<A, ZulipApiError | ParseResult.ParseError> =>
-  Effect.suspend((): Effect.Effect<A, ZulipApiError | ParseResult.ParseError> => {
+): Effect.Effect<A, ZulipApiError | Schema.SchemaError> =>
+  Effect.suspend((): Effect.Effect<A, ZulipApiError | Schema.SchemaError> => {
     try {
-      return Schema.decodeUnknown(schema)(invoke())
+      return Schema.decodeUnknownEffect(schema)(invoke())
     } catch (e) {
       if (e instanceof ZulipApiError) return Effect.fail(e)
       throw e
@@ -356,22 +344,22 @@ const invokeHandler = <A, I>(
 
 const fakeHttp = (handlers: HttpHandlers): ZulipHttp =>
   ({
-    post: <A, I>(
+    post: <A>(
       path: string,
-      schema: Schema.Schema<A, I>,
+      schema: Schema.Decoder<A>,
       body?: Record<string, unknown>,
-    ): Effect.Effect<A, ZulipApiError | ParseResult.ParseError> => {
+    ): Effect.Effect<A, ZulipApiError | Schema.SchemaError> => {
       if (handlers.onPost === undefined) {
         return Effect.die(new Error(`unexpected POST ${path}`))
       }
       const onPost = handlers.onPost
       return invokeHandler(schema, () => onPost(path, body))
     },
-    get: <A, I>(
+    get: <A>(
       path: string,
-      schema: Schema.Schema<A, I>,
+      schema: Schema.Decoder<A>,
       params?: Record<string, unknown>,
-    ): Effect.Effect<A, ZulipApiError | ParseResult.ParseError> => {
+    ): Effect.Effect<A, ZulipApiError | Schema.SchemaError> => {
       if (handlers.onGet === undefined) {
         return Effect.die(new Error(`unexpected GET ${path}`))
       }
@@ -435,9 +423,7 @@ const drainOne = (
   })
 
 const drainN = (config: EventsConfig, n: number): Effect.Effect<ReadonlyArray<InboundEvent>> =>
-  Stream.runCollect(Stream.take(inboxEvents(config), n)).pipe(
-    Effect.map((chunk) => Chunk.toReadonlyArray(chunk)),
-  )
+  Stream.runCollect(Stream.take(inboxEvents(config), n))
 
 /**
  * Drain the producer's first event under Effect's TestClock. The retry
@@ -451,7 +437,7 @@ const drainOneUnderTestClock = (
   retries: number,
 ): Effect.Effect<{ readonly events: ReadonlyArray<InboundEvent> }> =>
   Effect.gen(function* () {
-    const fiber = yield* Effect.fork(drainOne(config))
+    const fiber = yield* Effect.forkChild(drainOne(config))
     // Each advance releases at most one scheduled retry sleep; advancing
     // by the 30s cap clears any single backoff regardless of which rung of
     // the exponential ramp it sits on.
@@ -459,7 +445,7 @@ const drainOneUnderTestClock = (
       yield* TestClock.adjust(Duration.seconds(30))
     }
     return yield* Fiber.join(fiber)
-  }).pipe(Effect.provide(TestContext.TestContext))
+  }).pipe(Effect.provide(TestClock.layer()))
 
 const aChannelMessage = (overrides: Partial<ParsedZulipMessage> = {}): Record<string, unknown> => ({
   id: 100,
@@ -900,7 +886,7 @@ test(
       // The wedged poll retries forever, so the pump never completes: run it in
       // the background and drive the virtual clock past the fallback bound. The
       // captured logger keeps the retry breadcrumbs off stdout.
-      const fiber = yield* Effect.fork(
+      const fiber = yield* Effect.forkChild(
         Stream.runDrain(inboxEvents(config)).pipe(Effect.provide(captureLogger(logLines))),
       )
       yield* TestClock.adjust(RESUME_VERDICT_FALLBACK)
@@ -909,7 +895,7 @@ test(
       // The pump's never-give-up retry is untouched — it keeps re-polling the
       // wedged queue underneath; the fallback only de-starves the verdict.
       expect(logLines).toContain('commy zulip events: transient error (attempt 1): gateway blip')
-    }).pipe(Effect.provide(TestContext.TestContext), Effect.runPromise),
+    }).pipe(Effect.provide(TestClock.layer()), Effect.runPromise),
   ITERATOR_TEST_TIMEOUT_MS,
 )
 
@@ -1755,17 +1741,16 @@ test('default retry schedule is exponential and caps at 30s', () =>
       // The reconnect backoff must be a cap, not a floor: delays grow
       // 1s, 2s, 4s, 8s, 16s then hold at 30s — early transient blips
       // recover fast and a long outage settles at a 30s ceiling. This is
-      // exponential ∪ spaced(30s) where `union` selects the shorter delay
-      // (min), giving the cap. (`intersect` would give max — a 30s floor.)
-      const delays = yield* Schedule.run(
-        Schedule.delays(defaultRetrySchedule),
-        0,
+      // min(exponential, spaced(30s)) selects the shorter delay, giving the
+      // cap. (`Schedule.max` would give the longer — a 30s floor.)
+      const delays = yield* replayDelays(
+        defaultRetrySchedule,
         Arr.makeBy(8, () => undefined),
       )
-      expect(Chunk.toReadonlyArray(delays).map(Duration.toMillis)).toEqual([
+      expect(delays.map(Duration.toMillis)).toEqual([
         1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000,
       ])
-    }).pipe(Effect.provide(TestContext.TestContext)),
+    }).pipe(Effect.provide(TestClock.layer())),
   ))
 
 test('producer fires each retry only after its capped-exponential backoff elapses', () =>
@@ -1808,7 +1793,7 @@ test('producer fires each retry only after its capped-exponential backoff elapse
         messageRefCache: createMessageRefCache(),
       }
       yield* Effect.gen(function* () {
-        const fiber = yield* Effect.fork(drainOne(config))
+        const fiber = yield* Effect.forkChild(drainOne(config))
         // First poll fires immediately (no delay before attempt 1).
         yield* TestClock.adjust(Duration.zero)
         expect(getCalls).toBe(1)
@@ -1823,7 +1808,7 @@ test('producer fires each retry only after its capped-exponential backoff elapse
         const { events } = yield* Fiber.join(fiber)
         expect(events).toHaveLength(1)
         expect(getCalls).toBe(perRungDelaysMs.length + 1)
-      }).pipe(Effect.provide(Layer.merge(TestContext.TestContext, captureLogger([]))))
+      }).pipe(Effect.provide(Layer.merge(TestClock.layer(), captureLogger([]))))
     }),
   ))
 

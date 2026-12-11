@@ -8,12 +8,11 @@
  * {@link stderrLoggerLayer}, which routes `Effect.logInfo` / `logError`
  * to STDERR via `console.error`.
  *
- * `Logger.prettyLogger({ stderr: true })` is deliberately not used: its
- * TTY renderer calls `console.group` / `console.groupEnd`, both of which
- * write to STDOUT regardless of the `stderr` flag — that would leak onto
- * the protocol channel. `Logger.withConsoleError` wraps a single-string
- * logger so the whole line goes out via `console.error` with no group
- * framing.
+ * `Logger.consolePretty` is deliberately not used: its TTY renderer calls
+ * `console.group` / `console.groupEnd`, which write to STDOUT — that would
+ * leak onto the protocol channel. `Logger.withConsoleError` wraps a
+ * single-string logger so the whole line goes out via `console.error` with
+ * no group framing.
  */
 
 import type { Layer } from 'effect'
@@ -24,10 +23,9 @@ import { Logger } from 'effect'
  * Provided at each runtime edge so plugin diagnostics never touch the
  * MCP STDOUT protocol channel. Production default.
  */
-export const stderrLoggerLayer: Layer.Layer<never> = Logger.replace(
-  Logger.defaultLogger,
-  Logger.withConsoleError(Logger.logfmtLogger),
-)
+export const stderrLoggerLayer: Layer.Layer<never> = Logger.layer([
+  Logger.withConsoleError(Logger.formatLogFmt),
+])
 
 /**
  * Test seam that captures the message text of every `Effect.log*` call into
@@ -35,9 +33,8 @@ export const stderrLoggerLayer: Layer.Layer<never> = Logger.replace(
  * Effect emitted without touching the runner's STDERR.
  */
 export const captureLogger = (lines: Array<string>): Layer.Layer<never> =>
-  Logger.replace(
-    Logger.defaultLogger,
+  Logger.layer([
     Logger.make(({ message }) => {
       lines.push(Array.isArray(message) ? message.map(String).join(' ') : String(message))
     }),
-  )
+  ])

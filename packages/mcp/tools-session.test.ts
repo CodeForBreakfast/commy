@@ -465,7 +465,7 @@ test('two sessions in different cwds mint two different project prefixes', () =>
         }
         const rig = yield* buildSessionRig({
           projectForCwd: (cwd) =>
-            Effect.succeed(Option.fromNullable(cwd === undefined ? undefined : cwdToSlug[cwd])),
+            Effect.succeed(Option.fromNullishOr(cwd === undefined ? undefined : cwdToSlug[cwd])),
         })
         yield* Effect.promise(() =>
           rig.client.callTool({

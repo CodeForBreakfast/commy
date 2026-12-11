@@ -1413,12 +1413,12 @@ test('react with cache miss and no channel_name surfaces UnknownMessage', () =>
     ),
   ))
 
-test('react with a malformed emoji arg yields a typed ParseError tool error, not a crash', () =>
+test('react with a malformed emoji arg yields a typed SchemaError tool error, not a crash', () =>
   Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
         // MCP args are untrusted: a colon-wrapped emoji shortcode fails the
-        // Emoji brand decode. Its ParseError must thread through runEdge as a
+        // Emoji brand decode. Its SchemaError must thread through runEdge as a
         // typed tool-error response rather than surfacing as a defect/crash.
         const rig = yield* withRigAndCache((adapter, cache, ensureBound) =>
           Effect.gen(function* () {
@@ -1443,7 +1443,7 @@ test('react with a malformed emoji arg yields a typed ParseError tool error, not
             catch: (e) => e as { message: string },
           }),
         )
-        expect(error.message).toContain('ParseError')
+        expect(error.message).toContain('SchemaError')
       }),
     ),
   ))
@@ -2142,9 +2142,9 @@ test('download_file rejects an empty url_path', () =>
         // the whole of what this edge can check: the handle is opaque here,
         // and whether the realm can address it is the adapter's question
         // (see adapter.test.ts, 'downloadFile fails with AttachmentError on a
-        // ref the realm cannot address'). A typed ParseError through runEdge,
+        // ref the realm cannot address'). A typed SchemaError through runEdge,
         // not a defect.
-        expect(error.message).toContain('ParseError')
+        expect(error.message).toContain('SchemaError')
       }),
     ),
   ))
@@ -2413,9 +2413,9 @@ test('list_subscriptions reports a channel, a topic and a new-topics narrow from
       Effect.gen(function* () {
         const rig = yield* withRig((adapter, ensureBound) =>
           ensureBound().pipe(
-            Effect.zipRight(adapter.seedChannel('home')),
-            Effect.zipRight(adapter.seedChannel('standup')),
-            Effect.zipRight(adapter.seedChannel('news')),
+            Effect.andThen(adapter.seedChannel('home')),
+            Effect.andThen(adapter.seedChannel('standup')),
+            Effect.andThen(adapter.seedChannel('news')),
             Effect.orDie,
           ),
         )
@@ -2472,7 +2472,7 @@ test('list_subscriptions drops a channel after unsubscribe', () =>
     Effect.scoped(
       Effect.gen(function* () {
         const rig = yield* withRig((adapter, ensureBound) =>
-          ensureBound().pipe(Effect.zipRight(adapter.seedChannel('home')), Effect.orDie),
+          ensureBound().pipe(Effect.andThen(adapter.seedChannel('home')), Effect.orDie),
         )
         yield* Effect.promise(() =>
           rig.client.callTool({ name: 'subscribe', arguments: { target: 'home' } }),

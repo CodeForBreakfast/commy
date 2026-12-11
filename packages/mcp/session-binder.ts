@@ -26,10 +26,10 @@ export type BindOnDemand = Effect.Effect<AcquiredIdentity, BindError>
  * {@link UnboundEphemeralSession} — the same fail-fast contract the no-session
  * path already has. Nothing on this path may block waiting for an identity.
  */
-export class SessionBinder extends Context.Tag('commy/mcp/SessionBinder')<
+export class SessionBinder extends Context.Service<
   SessionBinder,
   Ref.Ref<Option.Option<BindOnDemand>>
->() {}
+>()('commy/mcp/SessionBinder') {}
 
 export const SessionBinderLive: Layer.Layer<SessionBinder> = Layer.effect(
   SessionBinder,

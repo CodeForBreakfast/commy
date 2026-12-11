@@ -6,7 +6,7 @@ import type {
   ThreadName,
 } from '@commy/core/ports'
 import { mentionsIdentity } from '@commy/core/ports'
-import { Array as Arr, Data, HashSet, Match, Option } from 'effect'
+import { Array as Arr, HashSet, Match, Option } from 'effect'
 import type { SubscribeIntent } from './subscribe-parser.ts'
 
 /**
@@ -71,7 +71,7 @@ export interface NarrowSet {
 }
 
 /**
- * Internal key representation. Each key is a `Data.struct`, so membership
+ * Internal key representation. Each key is a plain object, so membership
  * is by structural value equality rather than the JS `===` of a
  * delimiter-joined string. Two distinct `(channel, thread)` pairs whose
  * names happen to contain `:` or `/` can no longer alias the same key —
@@ -80,12 +80,13 @@ export interface NarrowSet {
  * `intents` membership set and the `seenTopics` first-message ledger key
  * on this type.
  */
-const channelKeyOf = (channelName: ChannelName) =>
-  Data.struct({ kind: 'channel' as const, channelName })
-const threadKeyOf = (channelName: ChannelName, threadName: ThreadName) =>
-  Data.struct({ kind: 'thread' as const, channelName, threadName })
-const newTopicsKeyOf = (channelName: ChannelName) =>
-  Data.struct({ kind: 'new-topics' as const, channelName })
+const channelKeyOf = (channelName: ChannelName) => ({ kind: 'channel' as const, channelName })
+const threadKeyOf = (channelName: ChannelName, threadName: ThreadName) => ({
+  kind: 'thread' as const,
+  channelName,
+  threadName,
+})
+const newTopicsKeyOf = (channelName: ChannelName) => ({ kind: 'new-topics' as const, channelName })
 
 type IntentKey =
   | ReturnType<typeof channelKeyOf>

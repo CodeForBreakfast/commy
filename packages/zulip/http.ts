@@ -1,54 +1,46 @@
 import { messageOf } from '@commy/core/messageOf'
-import { HttpBody, HttpClient, HttpClientRequest } from '@effect/platform'
 import {
+  Cause,
   Data,
   Duration,
   Effect,
-  Either,
-  Encoding,
   Equal,
   Option,
-  type ParseResult,
+  Result,
   Schedule,
-  ScheduleDecision,
-  ScheduleInterval,
   Schema,
   String as Str,
 } from 'effect'
+import { Base64 } from 'effect/encoding'
+import { HttpBody, HttpClient, HttpClientRequest } from 'effect/http'
 
-const decodeUrl = Schema.decodeEither(Schema.URL)
+const decodeUrl = Schema.decodeUnknownOption(Schema.URLFromString)
 
 /**
  * Validate as an http(s) URL while keeping the value a verbatim string:
  * `requiredBrand` (bootstrap) and the `ZulipHttp` constructor both consume
- * a `string`, and round-tripping through `Schema.URL`'s `URL` output would
- * canonicalise the realm URL (e.g. append a trailing slash). `Schema.URL`
- * does the parse — no hand-rolled `new URL` try/catch — and the protocol
- * check rides on its decoded `URL`.
+ * a `string`, and round-tripping through `Schema.URLFromString`'s `URL` output
+ * would canonicalise the realm URL (e.g. append a trailing slash).
+ * `Schema.URLFromString` does the parse — no hand-rolled `new URL` try/catch —
+ * and the protocol check rides on its decoded `URL`.
  */
-export const realmUrlSchema = Schema.String.pipe(
-  Schema.filter(
+export const realmUrlSchema = Schema.String.check(
+  Schema.makeFilter(
     (value) =>
-      decodeUrl(value).pipe(
-        Either.match({
-          onLeft: () => false,
-          onRight: (url) => url.protocol === 'http:' || url.protocol === 'https:',
-        }),
+      Option.exists(
+        decodeUrl(value),
+        (url) => url.protocol === 'http:' || url.protocol === 'https:',
       ),
-    {
-      message: () => 'realmUrl must be a non-empty http(s) URL',
-    },
+    { message: 'realmUrl must be a non-empty http(s) URL' },
   ),
-  Schema.brand('RealmUrl'),
-)
+).pipe(Schema.brand('RealmUrl'))
 
-export const botEmailSchema = Schema.String.pipe(
-  Schema.minLength(3),
-  Schema.pattern(/^[^\s@]+@[^\s@]+$/, {
-    message: () => 'botEmail must look like an email address',
+export const botEmailSchema = Schema.String.check(
+  Schema.isMinLength(3),
+  Schema.isPattern(/^[^\s@]+@[^\s@]+$/, {
+    message: 'botEmail must look like an email address',
   }),
-  Schema.brand('BotEmail'),
-)
+).pipe(Schema.brand('BotEmail'))
 
 export const apiKeySchema = Schema.NonEmptyString.pipe(Schema.brand('ApiKey'))
 
@@ -56,14 +48,14 @@ export type RealmUrl = typeof realmUrlSchema.Type
 export type BotEmail = typeof botEmailSchema.Type
 export type ApiKey = typeof apiKeySchema.Type
 
-export const RealmUrl = (raw: string): Effect.Effect<RealmUrl, ParseResult.ParseError> =>
-  Schema.decodeUnknown(realmUrlSchema)(raw)
+export const RealmUrl = (raw: string): Effect.Effect<RealmUrl, Schema.SchemaError> =>
+  Schema.decodeEffect(realmUrlSchema)(raw)
 
-export const BotEmail = (raw: string): Effect.Effect<BotEmail, ParseResult.ParseError> =>
-  Schema.decodeUnknown(botEmailSchema)(raw)
+export const BotEmail = (raw: string): Effect.Effect<BotEmail, Schema.SchemaError> =>
+  Schema.decodeEffect(botEmailSchema)(raw)
 
-export const ApiKey = (raw: string): Effect.Effect<ApiKey, ParseResult.ParseError> =>
-  Schema.decodeUnknown(apiKeySchema)(raw)
+export const ApiKey = (raw: string): Effect.Effect<ApiKey, Schema.SchemaError> =>
+  Schema.decodeEffect(apiKeySchema)(raw)
 
 export type ZulipHttpConfig = {
   readonly realmUrl: RealmUrl
@@ -85,8 +77,8 @@ export type ZulipHttpConfig = {
  * surfaced on rate-limit responses (status 429, code RATE_LIMIT_HIT) where
  * Zulip includes a top-level `retry-after` float in the error envelope;
  * undefined for non-rate-limit errors.
- * `cause` carries the underlying transport failure (`@effect/platform`'s
- * `RequestError` / `ResponseError`) when the error originates below the
+ * `cause` carries the underlying transport failure (`effect/http`'s
+ * `HttpClientError`) when the error originates below the
  * Zulip envelope layer, so the DNS/socket context Effect's runtime
  * preserves isn't dropped at the seam; undefined for envelope-derived errors.
  */
@@ -99,42 +91,32 @@ export class ZulipApiError extends Data.TaggedError('ZulipApiError')<{
 }> {}
 
 const envelopeSchema = Schema.Struct({
-  result: Schema.optional(Schema.Literal('success', 'error')),
+  result: Schema.optional(Schema.Literals(['success', 'error'])),
   msg: Schema.optional(Schema.String),
   code: Schema.optional(Schema.String),
-  'retry-after': Schema.optional(Schema.NonNegative),
+  'retry-after': Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
 })
 
-type Envelope = Schema.Schema.Type<typeof envelopeSchema>
+type Envelope = typeof envelopeSchema.Type
 
-/**
- * Preserve extra properties because the response-body schema runs against
- * the decoded envelope downstream: a `/user_uploads` success body carries
- * `url` and `filename` alongside the envelope keys, and stripping them
- * here would leave the upload-response schema with nothing to parse.
- */
-const decodeEnvelope = Schema.decodeUnknownEither(Schema.parseJson(envelopeSchema), {
-  onExcessProperty: 'preserve',
-})
+const decodeEnvelope = Schema.decodeUnknownOption(Schema.fromJsonString(envelopeSchema))
 
 export type ZulipParamValue = string | number | boolean
 export type ZulipParams = Readonly<Record<string, ZulipParamValue>>
 
-const isPlainSegment = (segment: string): boolean =>
-  Either.match(Encoding.decodeUriComponent(segment), {
-    onLeft: () => false,
-    onRight: (name) => !/[/\\]/.test(name),
-  })
+const decodeUriComponent = Schema.decodeUnknownOption(Schema.StringFromUriComponent)
 
-const decodePath = (path: string): Option.Option<string> =>
-  Either.getRight(Encoding.decodeUriComponent(path))
+const isPlainSegment = (segment: string): boolean =>
+  Option.exists(decodeUriComponent(segment), (name) => !/[/\\]/.test(name))
+
+const decodePath = (path: string): Option.Option<string> => decodeUriComponent(path)
 
 // The HTTP client resolves dot segments, their percent-encoded forms and
 // backslashes before it sends a request, so a path it would rewrite can land
 // outside /user_uploads/ while still starting with it.
 const isPlainPath = (raw: string): boolean => {
   const written = decodePath(raw)
-  const sent = Option.fromNullable(URL.parse(raw, 'http://realm.invalid')).pipe(
+  const sent = Option.fromNullishOr(URL.parse(raw, 'http://realm.invalid')).pipe(
     Option.flatMap((url) => decodePath(url.pathname)),
   )
   return (
@@ -142,11 +124,10 @@ const isPlainPath = (raw: string): boolean => {
   )
 }
 
-export const UserUploadPathSchema = Schema.NonEmptyString.pipe(
-  Schema.pattern(/^\/user_uploads\//),
-  Schema.filter(isPlainPath, { message: () => 'a plain path under /user_uploads/' }),
-  Schema.brand('UserUploadPath'),
-)
+export const UserUploadPathSchema = Schema.NonEmptyString.check(
+  Schema.isPattern(/^\/user_uploads\//),
+  Schema.makeFilter(isPlainPath, { message: 'a plain path under /user_uploads/' }),
+).pipe(Schema.brand('UserUploadPath'))
 
 /**
  * Realm-relative `/user_uploads/...` path to an uploaded file. The brand
@@ -162,8 +143,8 @@ export type UserUploadPath = typeof UserUploadPathSchema.Type
 
 export const decodeUserUploadPath = (
   raw: unknown,
-): Effect.Effect<UserUploadPath, ParseResult.ParseError> =>
-  Schema.decodeUnknown(UserUploadPathSchema)(raw)
+): Effect.Effect<UserUploadPath, Schema.SchemaError> =>
+  Schema.decodeUnknownEffect(UserUploadPathSchema)(raw)
 
 /**
  * Synchronous decoder for test fixtures — sibling of
@@ -191,7 +172,7 @@ const uploadResponseSchema = Schema.Struct({
   filename: Schema.String,
 })
 
-const decodeUploadResponse = Schema.decodeUnknown(Schema.parseJson(uploadResponseSchema))
+const decodeUploadResponse = Schema.decodeUnknownEffect(Schema.fromJsonString(uploadResponseSchema))
 
 /**
  * Rate-limit (429) retry policy for one-shot calls. A 429 from Zulip is
@@ -228,37 +209,38 @@ type RateLimitState = Option.Option<number>
  * 429 recovery. The schedule reads each `ZulipApiError` that
  * comes back from the send attempt, decides whether to retry (429 with
  * budget remaining) and what delay to wait (clamped to remaining budget),
- * and emits the chosen delay as the next interval through
- * `ScheduleDecision.continueWith`. Its output is the time since the first
- * refusal, which is what a caller reports once the budget is spent.
+ * and returns the chosen delay with each step. Its output is the time since
+ * the first refusal, which is what a caller reports once the budget is spent.
  *
- * The wait is left to `Effect.retry`'s Schedule driver, which sleeps until
- * the emitted interval via the `Clock` default service — production waits
- * real time, while tests drive it with `TestClock.adjust`. Because the
- * delay rides on the interval, `Schedule.delays` can also replay the wait
- * sequence purely (no real timers) for policy assertions.
+ * The wait is left to `Effect.retry`'s Schedule driver, which sleeps for the
+ * returned delay via the `Clock` default service — production waits real
+ * time, while tests drive it with `TestClock.adjust`. Because the delay rides
+ * on each step, `Schedule.toStep` can also replay the wait sequence purely (no
+ * real timers) for policy assertions.
  */
 export const rateLimitSchedule = (): Schedule.Schedule<Duration.Duration, ZulipApiError> =>
-  Schedule.makeWithState<RateLimitState, ZulipApiError, Duration.Duration>(
-    Option.none(),
-    (now, err, state) => {
-      const firstRefusedAt = Option.getOrElse(state, () => now)
-      const waitedMs = now - firstRefusedAt
-      const remaining = RATE_LIMIT_RETRY_BUDGET_MS - waitedMs
-      if (!isRateLimited(err) || remaining <= 0) {
-        return Effect.succeed([state, Duration.millis(waitedMs), ScheduleDecision.done] as const)
+  Schedule.fromStep(
+    Effect.sync(() => {
+      let state: RateLimitState = Option.none()
+      return (now: number, err: ZulipApiError) => {
+        const firstRefusedAt = Option.getOrElse(state, () => now)
+        const waitedMs = now - firstRefusedAt
+        const remaining = RATE_LIMIT_RETRY_BUDGET_MS - waitedMs
+        if (!isRateLimited(err) || remaining <= 0) {
+          return Cause.done(Duration.millis(waitedMs))
+        }
+        const requested =
+          err.retryAfter === undefined
+            ? DEFAULT_RATE_LIMIT_WAIT_MS
+            : Math.max(err.retryAfter * 1_000, MIN_RATE_LIMIT_WAIT_MS)
+        const waitMs = Math.min(requested, remaining)
+        state = Option.some(firstRefusedAt)
+        return Effect.succeed([Duration.millis(waitedMs + waitMs), Duration.millis(waitMs)] as [
+          Duration.Duration,
+          Duration.Duration,
+        ])
       }
-      const requested =
-        err.retryAfter === undefined
-          ? DEFAULT_RATE_LIMIT_WAIT_MS
-          : Math.max(err.retryAfter * 1_000, MIN_RATE_LIMIT_WAIT_MS)
-      const waitMs = Math.min(requested, remaining)
-      return Effect.succeed([
-        Option.some(firstRefusedAt),
-        Duration.millis(waitedMs + waitMs),
-        ScheduleDecision.continueWith(ScheduleInterval.after(now + waitMs)),
-      ] as const)
-    },
+    }),
   )
 
 const secondsText = (seconds: number): string => `${Math.ceil(seconds * 10) / 10}s`
@@ -293,18 +275,18 @@ const retryRateLimited = <A>(
 
 const parseEnvelope = (text: string): Option.Option<Envelope> => {
   if (Str.isEmpty(text)) return Option.none()
-  return Either.getRight(decodeEnvelope(text))
+  return decodeEnvelope(text)
 }
 
 const classifyEnvelope = (
   text: string,
   status: number,
   url: string,
-): Either.Either<string, ZulipApiError> => {
+): Result.Result<string, ZulipApiError> => {
   const outOfRange = status < 200 || status >= 300
   return Option.match(parseEnvelope(text), {
     onNone: () =>
-      Either.left(
+      Result.fail(
         new ZulipApiError({
           message: outOfRange
             ? text.length > 0
@@ -318,7 +300,7 @@ const classifyEnvelope = (
       ),
     onSome: (env) =>
       env.result === 'error' || outOfRange
-        ? Either.left(
+        ? Result.fail(
             new ZulipApiError({
               message: env.result === 'error' ? (env.msg ?? `HTTP ${status}`) : (env.msg ?? text),
               status,
@@ -326,7 +308,7 @@ const classifyEnvelope = (
               retryAfter: env['retry-after'],
             }),
           )
-        : Either.right(text),
+        : Result.succeed(text),
   })
 }
 
@@ -355,8 +337,8 @@ export const isTransientZulipError = (err: ZulipApiError): boolean =>
   err.status === 504
 
 /**
- * Wrap any non-ZulipApiError transport failure (Effect-platform's
- * `RequestError` / `ResponseError`) in a ZulipApiError so the rest of
+ * Wrap any non-ZulipApiError transport failure (`effect/http`'s
+ * `HttpClientError`) in a ZulipApiError so the rest of
  * the pipeline only sees a single typed failure mode.
  */
 const transportError = (url: string, cause: unknown): ZulipApiError =>
@@ -375,31 +357,31 @@ const transportError = (url: string, cause: unknown): ZulipApiError =>
  * dependency lands in the requirements channel rather than as a held field.
  */
 export interface ZulipHttp {
-  get<A, I>(
+  get<A>(
     path: string,
-    schema: Schema.Schema<A, I>,
+    schema: Schema.Decoder<A>,
     params?: ZulipParams,
-  ): Effect.Effect<A, ZulipApiError | ParseResult.ParseError>
-  post<A, I>(
+  ): Effect.Effect<A, ZulipApiError | Schema.SchemaError>
+  post<A>(
     path: string,
-    schema: Schema.Schema<A, I>,
+    schema: Schema.Decoder<A>,
     body: ZulipParams,
-  ): Effect.Effect<A, ZulipApiError | ParseResult.ParseError>
-  patch<A, I>(
+  ): Effect.Effect<A, ZulipApiError | Schema.SchemaError>
+  patch<A>(
     path: string,
-    schema: Schema.Schema<A, I>,
+    schema: Schema.Decoder<A>,
     body: ZulipParams,
-  ): Effect.Effect<A, ZulipApiError | ParseResult.ParseError>
-  delete<A, I>(
+  ): Effect.Effect<A, ZulipApiError | Schema.SchemaError>
+  delete<A>(
     path: string,
-    schema: Schema.Schema<A, I>,
+    schema: Schema.Decoder<A>,
     body?: ZulipParams,
-  ): Effect.Effect<A, ZulipApiError | ParseResult.ParseError>
+  ): Effect.Effect<A, ZulipApiError | Schema.SchemaError>
   downloadRaw(realmPath: string): Effect.Effect<RawDownload, ZulipApiError>
   uploadRaw(
     filename: string,
     data: Uint8Array,
-  ): Effect.Effect<UploadResult, ZulipApiError | ParseResult.ParseError>
+  ): Effect.Effect<UploadResult, ZulipApiError | Schema.SchemaError>
 }
 
 /**
@@ -422,7 +404,7 @@ export const makeZulipHttp = (
   Effect.gen(function* () {
     const realmRoot = config.realmUrl.replace(/\/+$/, '')
     const base = `${realmRoot}/api/v1`
-    const authHeader = `Basic ${Encoding.encodeBase64(`${config.email}:${config.apiKey}`)}`
+    const authHeader = `Basic ${Base64.encode(`${config.email}:${config.apiKey}`)}`
     const hostHeader = config.hostHeader
 
     const httpClient = (yield* HttpClient.HttpClient).pipe(
@@ -455,13 +437,12 @@ export const makeZulipHttp = (
         Effect.flatMap((response) =>
           response.text.pipe(
             Effect.mapError((cause) => transportError(url, cause)),
-            Effect.flatMap((text) => classifyEnvelope(text, response.status, url)),
+            Effect.flatMap((text) =>
+              Effect.fromResult(classifyEnvelope(text, response.status, url)),
+            ),
           ),
         ),
-        Effect.catchTags({
-          RequestError: (cause) => Effect.fail(transportError(url, cause)),
-          ResponseError: (cause) => Effect.fail(transportError(url, cause)),
-        }),
+        Effect.catchTag('HttpClientError', (cause) => Effect.fail(transportError(url, cause))),
       )
 
     const sendWithRetry = (
@@ -488,7 +469,7 @@ export const makeZulipHttp = (
                     status: response.status,
                     code: undefined,
                     retryAfter: parseEnvelope(text).pipe(
-                      Option.flatMap((env) => Option.fromNullable(env['retry-after'])),
+                      Option.flatMap((env) => Option.fromNullishOr(env['retry-after'])),
                       Option.getOrUndefined,
                     ),
                   }),
@@ -506,18 +487,15 @@ export const makeZulipHttp = (
             Effect.mapError((cause) => transportError(url, cause)),
           )
         }),
-        Effect.catchTags({
-          RequestError: (cause) => Effect.fail(transportError(url, cause)),
-          ResponseError: (cause) => Effect.fail(transportError(url, cause)),
-        }),
+        Effect.catchTag('HttpClientError', (cause) => Effect.fail(transportError(url, cause))),
       )
 
-    const sendJson = <A, I>(
+    const sendJson = <A>(
       url: string,
       request: HttpClientRequest.HttpClientRequest,
-      schema: Schema.Schema<A, I>,
-    ): Effect.Effect<A, ZulipApiError | ParseResult.ParseError> => {
-      const decode = Schema.decodeUnknown(Schema.parseJson(schema))
+      schema: Schema.Decoder<A>,
+    ): Effect.Effect<A, ZulipApiError | Schema.SchemaError> => {
+      const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(schema))
       return sendWithRetry(url, request).pipe(Effect.flatMap(decode))
     }
 
@@ -562,8 +540,8 @@ export const makeZulipHttp = (
             sendJson(
               url,
               body === undefined
-                ? HttpClientRequest.del(url)
-                : HttpClientRequest.del(url).pipe(HttpClientRequest.bodyUrlParams(body)),
+                ? HttpClientRequest.delete(url)
+                : HttpClientRequest.delete(url).pipe(HttpClientRequest.bodyUrlParams(body)),
               schema,
             ),
           ),
@@ -588,7 +566,7 @@ export const makeZulipHttp = (
             const request = HttpClientRequest.post(url, { body: HttpBody.formData(form) })
             const decode = (
               envText: string,
-            ): Effect.Effect<UploadResult, ZulipApiError | ParseResult.ParseError> =>
+            ): Effect.Effect<UploadResult, ZulipApiError | Schema.SchemaError> =>
               decodeUploadResponse(envText).pipe(
                 Effect.flatMap((parsed) =>
                   decodeUserUploadPath(parsed.url).pipe(

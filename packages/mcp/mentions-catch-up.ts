@@ -76,7 +76,7 @@ export const catchUpMentions = (deps: MentionsCatchUpDeps): Effect.Effect<void, 
     const mentions = Arr.sort(
       events.filter(isMention),
       Order.mapInput(
-        Order.number,
+        Order.Number,
         (e: Extract<InboundEvent, { readonly kind: 'mention-received' }>) => e.message.ts,
       ),
     )

@@ -1,5 +1,5 @@
 import type { Identity } from '@commy/core/ports'
-import { Array as Arr, Data, Match, Option } from 'effect'
+import { Array as Arr, Data, Match, Option, Result } from 'effect'
 
 /**
  * The directory surface mention resolution needs: a map keyed on the lowercased
@@ -101,11 +101,11 @@ const resolveUser = (token: string, directory: MentionDirectory): Option.Option<
   const disambiguated = DISAMBIGUATED.exec(token)
   if (disambiguated?.groups !== undefined) {
     const name = disambiguated.groups['name'] ?? ''
-    return Option.fromNullable(directory.byUserId(Number(disambiguated.groups['id']))).pipe(
+    return Option.fromNullishOr(directory.byUserId(Number(disambiguated.groups['id']))).pipe(
       Option.filter((identity) => name === '' || identity.name === name),
     )
   }
-  return Option.fromNullable(directory.byName.get(token.toLowerCase()))
+  return Option.fromNullishOr(directory.byName.get(token.toLowerCase()))
 }
 
 /**
@@ -127,9 +127,9 @@ export const unresolvedMentions = (
     Arr.filterMap(mentionTokens(content), (token) =>
       Match.value(token).pipe(
         Match.tag('UserToken', ({ token: name }) =>
-          Option.isNone(resolveUser(name, directory)) ? Option.some(name) : Option.none<string>(),
+          Option.isNone(resolveUser(name, directory)) ? Result.succeed(name) : Result.failVoid,
         ),
-        Match.orElse(() => Option.none<string>()),
+        Match.orElse(() => Result.failVoid),
       ),
     ),
   )

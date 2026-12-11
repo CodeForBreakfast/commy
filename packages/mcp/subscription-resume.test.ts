@@ -99,7 +99,7 @@ const inMemorySubscriptionStore = (
   const store = new Map<string, ReadonlyArray<SubscribeIntent>>(seed)
   return {
     read: () =>
-      Effect.map(Deferred.await(session), (id) => Option.fromNullable(store.get(id as string))),
+      Effect.map(Deferred.await(session), (id) => Option.fromNullishOr(store.get(id as string))),
     write: (intents: ReadonlyArray<SubscribeIntent>) =>
       Effect.flatMap(Deferred.await(session), (id) =>
         Effect.sync(() => void store.set(id as string, intents)),
@@ -159,7 +159,7 @@ test('restore rehydrates the persisted narrow set when the shared deferred is fi
       )
 
       // Boot-fork restore: it parks on the store read, which awaits the deferred.
-      const fiber = yield* Effect.fork(
+      const fiber = yield* Effect.forkChild(
         restoreSubscriptions({
           persisted: subscriptionStore.read(),
           isBound: () => true,
@@ -205,7 +205,7 @@ test('deltas racing the load are journaled and replayed onto the restored base',
         new Map([[SID_RESUME, [decisionsThreadIntent, generalTopicsIntent]]]),
       )
 
-      const fiber = yield* Effect.fork(
+      const fiber = yield* Effect.forkChild(
         restoreSubscriptions({
           persisted: subscriptionStore.read(),
           isBound: () => true,
@@ -248,7 +248,7 @@ test('a fresh session (no record) rebuilds from the realm and replays buffered d
         new Map([[SID_RESUME, [decisionsThreadIntent]]]),
       )
 
-      const fiber = yield* Effect.fork(
+      const fiber = yield* Effect.forkChild(
         restoreSubscriptions({
           persisted: subscriptionStore.read(),
           isBound: () => true,
@@ -286,7 +286,7 @@ test('a seat with no realm rows and no topic record comes back empty', () =>
       const session = yield* Deferred.make<SessionId>()
       const subscriptionStore = inMemorySubscriptionStore(session, new Map([[SID_RESUME, []]]))
 
-      const fiber = yield* Effect.fork(
+      const fiber = yield* Effect.forkChild(
         restoreSubscriptions({
           persisted: subscriptionStore.read(),
           isBound: () => true,
@@ -346,7 +346,7 @@ const buildPersistRig = (): Effect.Effect<PersistRig, never, Scope.Scope> =>
       Effect.flatMap(
         Option.match({
           onNone: () => Effect.void,
-          onSome: () => store.write(narrowSet.intents()).pipe(Effect.catchAll(() => Effect.void)),
+          onSome: () => store.write(narrowSet.intents()).pipe(Effect.ignore),
         }),
       ),
     )

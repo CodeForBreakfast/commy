@@ -9,7 +9,7 @@
  *
  * The returned Stream owns the long-poll loop as a Schedule-driven
  * unfold. When the consumer interrupts the fiber, the in-flight HTTP
- * request unwinds via @effect/platform's HttpClient — no manual abort
+ * request unwinds via effect/http's HttpClient — no manual abort
  * plumbing is needed because every layer is Effect-native.
  */
 
@@ -36,19 +36,7 @@ import {
   decodeTimestamp,
   mentionsIdentity,
 } from '@commy/core/ports'
-import {
-  Chunk,
-  Duration,
-  Effect,
-  Either,
-  Equal,
-  Option,
-  type ParseResult,
-  Ref,
-  Schedule,
-  Schema,
-  Stream,
-} from 'effect'
+import { Duration, Effect, Equal, Option, Ref, Result, Schedule, Schema, Stream } from 'effect'
 import type { ZulipApiError, ZulipHttp } from './http.ts'
 import type { MentionDirectory } from './mentions.ts'
 import { buildMessageRef } from './permalink.ts'
@@ -65,7 +53,7 @@ export interface DirectoryLookup {
    */
   readonly cover: (
     userIds: ReadonlyArray<number>,
-  ) => Effect.Effect<DirectoryLookup, ZulipApiError | ParseResult.ParseError>
+  ) => Effect.Effect<DirectoryLookup, ZulipApiError | Schema.SchemaError>
 }
 
 const mentionDirectoryOf = (directory: DirectoryLookup): MentionDirectory => ({
@@ -107,7 +95,7 @@ export const createMessageRefCache = (maxSize = 10_000): MessageRefCache => {
         map.delete(id)
         map.set(id, ref)
       }
-      return Option.fromNullable(ref)
+      return Option.fromNullishOr(ref)
     },
   }
 }
@@ -182,7 +170,7 @@ export interface EventsConfig {
    */
   readonly resolveDirectory: () => Effect.Effect<
     DirectoryLookup,
-    ZulipApiError | ParseResult.ParseError
+    ZulipApiError | Schema.SchemaError
   >
   /**
    * Live read of the owning inbox's registered queue, consulted at the
@@ -322,13 +310,16 @@ const eventsResponseSchema = Schema.Struct({
   events: Schema.Array(Schema.Unknown),
 })
 
-const eventEnvelopeSchema = Schema.Struct({
-  id: Schema.Int,
-  type: Schema.String,
-})
-const decodeEventEnvelope = Schema.decodeUnknownEither(eventEnvelopeSchema, {
-  onExcessProperty: 'preserve',
-})
+// The rest of an event's keys ride along: each event type reads its own
+// payload (`message`, `op`, ...) off the envelope downstream.
+const eventEnvelopeSchema = Schema.StructWithRest(
+  Schema.Struct({
+    id: Schema.Int,
+    type: Schema.String,
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+)
+const decodeEventEnvelope = Schema.decodeUnknownResult(eventEnvelopeSchema)
 
 export const zulipMessageContentSchema = Schema.Struct({
   id: Schema.Int,
@@ -338,13 +329,11 @@ export const zulipMessageContentSchema = Schema.Struct({
   display_recipient: Schema.String,
   subject: Schema.NonEmptyString,
   content: Schema.String,
-  timestamp: Schema.NonNegative,
+  timestamp: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
 })
-const decodeZulipMessageContent = Schema.decodeUnknown(zulipMessageContentSchema, {
-  onExcessProperty: 'preserve',
-})
+const decodeZulipMessageContent = Schema.decodeUnknownEffect(zulipMessageContentSchema)
 
-export type ParsedZulipMessage = Schema.Schema.Type<typeof zulipMessageContentSchema>
+export type ParsedZulipMessage = typeof zulipMessageContentSchema.Type
 
 /**
  * Zulip reports `allow_message_editing` in a shape of its own, not as the
@@ -367,28 +356,24 @@ const zulipRealmEditingEventSchema = Schema.Struct({
   }),
 })
 
-const decodeZulipRealmEditingEvent = Schema.decodeUnknownEither(zulipRealmEditingEventSchema, {
-  onExcessProperty: 'ignore',
-})
+const decodeZulipRealmEditingEvent = Schema.decodeUnknownResult(zulipRealmEditingEventSchema)
 
 const zulipReactionEventSchema = Schema.Struct({
   id: Schema.Int,
   type: Schema.Literal('reaction'),
-  op: Schema.Literal('add', 'remove'),
+  op: Schema.Literals(['add', 'remove']),
   user_id: Schema.Int,
   message_id: Schema.Int,
   emoji_name: Schema.String,
 })
-const decodeZulipReactionEvent = Schema.decodeUnknownEither(zulipReactionEventSchema, {
-  onExcessProperty: 'preserve',
-})
+const decodeZulipReactionEvent = Schema.decodeUnknownResult(zulipReactionEventSchema)
 
-export type ParsedZulipReactionEvent = Schema.Schema.Type<typeof zulipReactionEventSchema>
+export type ParsedZulipReactionEvent = typeof zulipReactionEventSchema.Type
 
 const decodeMessageRef = (
   message: ParsedZulipMessage,
   base: string,
-): Effect.Effect<MessageRef, ParseResult.ParseError> =>
+): Effect.Effect<MessageRef, Schema.SchemaError> =>
   Effect.gen(function* () {
     const id = yield* decodeMessageId(String(message.id))
     const channelId = yield* decodeChannelId(String(message.stream_id))
@@ -408,7 +393,7 @@ const decodeMessageRef = (
 const decodeSenderIdentity = (
   message: ParsedZulipMessage,
   directory: DirectoryLookup,
-): Effect.Effect<Identity, ParseResult.ParseError> => {
+): Effect.Effect<Identity, Schema.SchemaError> => {
   const cached = directory.byId.get(message.sender_id)
   if (cached !== undefined) return Effect.succeed(cached)
   return Effect.gen(function* () {
@@ -424,7 +409,7 @@ export const messageToInboundEvents = (
   boundIdentity: Identity | undefined,
   base: string,
   renderedFor: RenderedContentLookup,
-): Effect.Effect<ReadonlyArray<InboundEvent>, ZulipApiError | ParseResult.ParseError> =>
+): Effect.Effect<ReadonlyArray<InboundEvent>, ZulipApiError | Schema.SchemaError> =>
   Effect.gen(function* () {
     const covered = yield* directory.cover([message.sender_id])
     const sender = yield* decodeSenderIdentity(message, covered)
@@ -463,15 +448,15 @@ export const messageToInboundEvents = (
 /**
  * Positive channel-shape gate: a message event is in scope only when it
  * carries a numeric `stream_id`. DM-shaped events lack it and are skipped
- * before the strict body schema runs (a `Number`, not `Int`, gate so a
+ * before the strict body schema runs (a `Finite`, not `Int`, gate so a
  * float `stream_id` still reaches the strict decode and surfaces there).
  */
-const channelShapeSchema = Schema.Struct({ stream_id: Schema.Number })
-const decodeChannelShape = Schema.decodeUnknownEither(channelShapeSchema)
+const channelShapeSchema = Schema.Struct({ stream_id: Schema.Finite })
+const decodeChannelShape = Schema.decodeUnknownResult(channelShapeSchema)
 
 /**
  * Parse a `message`-typed event envelope and produce zero or more
- * port-level `InboundEvent`s. Fails with `ParseError` for malformed
+ * port-level `InboundEvent`s. Fails with `SchemaError` for malformed
  * channel messages — including brand-decode failures on the sender,
  * ref, body, or timestamp — so the producer can log+skip; succeeds with
  * `[]` for DM-shaped events that are out of scope for a
@@ -492,9 +477,9 @@ export const mapMessageEvent = (
   boundIdentity: Identity | undefined,
   base: string,
   renderedFor: RenderedContentLookup,
-): Effect.Effect<ReadonlyArray<InboundEvent>, ZulipApiError | ParseResult.ParseError> => {
+): Effect.Effect<ReadonlyArray<InboundEvent>, ZulipApiError | Schema.SchemaError> => {
   const message = raw['message']
-  if (Either.isLeft(decodeChannelShape(message))) {
+  if (Result.isFailure(decodeChannelShape(message))) {
     return Effect.succeed([])
   }
   return decodeZulipMessageContent(message).pipe(
@@ -510,7 +495,7 @@ const reactionKind = (op: 'add' | 'remove'): 'reaction-added' | 'reaction-remove
 const decodeReactionIdentity = (
   reaction: ParsedZulipReactionEvent,
   directory: DirectoryLookup,
-): Effect.Effect<Identity, ParseResult.ParseError> => {
+): Effect.Effect<Identity, Schema.SchemaError> => {
   const cached = directory.byId.get(reaction.user_id)
   if (cached !== undefined) return Effect.succeed(cached)
   return Effect.gen(function* () {
@@ -524,7 +509,7 @@ export const reactionToInboundEvent = (
   reaction: ParsedZulipReactionEvent,
   directory: DirectoryLookup,
   target: MessageRef,
-): Effect.Effect<InboundEvent, ZulipApiError | ParseResult.ParseError> =>
+): Effect.Effect<InboundEvent, ZulipApiError | Schema.SchemaError> =>
   Effect.gen(function* () {
     const by = yield* decodeReactionIdentity(reaction, yield* directory.cover([reaction.user_id]))
     const emoji = yield* decodeEmoji(reaction.emoji_name)
@@ -546,7 +531,7 @@ export const MAX_QUEUE_TIMEOUT_SECS = 604800
 export const registerQueue = (
   http: Pick<ZulipHttp, 'post'>,
   idleTimeoutSecs?: number,
-): Effect.Effect<EventQueueCursor, ZulipApiError | ParseResult.ParseError> => {
+): Effect.Effect<EventQueueCursor, ZulipApiError | Schema.SchemaError> => {
   // `realm` carries the realm-wide setting changes that move a consumer's
   // capability surface (currently `allow_message_editing`). It rides this
   // queue rather than one of its own so there is a single poll loop against
@@ -587,7 +572,7 @@ export const fetchMessageRef = (
   http: ZulipHttp,
   messageId: number,
   base: string,
-): Effect.Effect<Option.Option<MessageRef>, ZulipApiError | ParseResult.ParseError> =>
+): Effect.Effect<Option.Option<MessageRef>, ZulipApiError | Schema.SchemaError> =>
   http
     .get('/messages', singleMessageResponseSchema, {
       anchor: messageId,
@@ -616,24 +601,24 @@ const markReplayed = (events: ReadonlyArray<InboundEvent>): ReadonlyArray<Inboun
 
 /**
  * Substrate-reconnect backoff: exponential from 1s, capped at 30s — the
- * delay sequence is 1s, 2s, 4s, 8s, 16s, 30s, 30s, ... `Schedule.either`
- * (a.k.a. `union`) merges the two schedules' intervals by selecting the
- * shorter delay (min), so `exponential(1s) ∪ spaced(30s)` yields the cap.
- * `intersect` would select the longer delay (max) — a 30s floor — which is
- * the wrong policy for reconnect: it would stall every early retry behind a
- * full 30s wait. The cap keeps the bot responsive on transient blips while
- * bounding the poll rate during a prolonged outage.
+ * delay sequence is 1s, 2s, 4s, 8s, 16s, 30s, 30s, ... `Schedule.min`
+ * selects the shorter of the two schedules' delays, so
+ * `min(exponential(1s), spaced(30s))` yields the cap. `Schedule.max` would
+ * select the longer delay — a 30s floor — which is the wrong policy for
+ * reconnect: it would stall every early retry behind a full 30s wait. The cap
+ * keeps the bot responsive on transient blips while bounding the poll rate
+ * during a prolonged outage.
  */
-export const defaultRetrySchedule: Schedule.Schedule<[Duration.Duration, number]> =
-  Schedule.exponential(Duration.seconds(1)).pipe(
-    Schedule.either(Schedule.spaced(Duration.seconds(30))),
-  )
+export const defaultRetrySchedule: Schedule.Schedule<Duration.Duration> = Schedule.min([
+  Schedule.exponential(Duration.seconds(1)),
+  Schedule.spaced(Duration.seconds(30)),
+])
 
 /**
  * Bounded fallback for the resume verdict. On a resuming seat (`onResumeOutcome`
  * wired) the verdict normally rides the first poll — `true` on a live queue,
  * `false` on `BAD_EVENT_QUEUE_ID`. A first poll that never reaches either
- * terminal (a deterministic `ParseError`, a non-`BAD_EVENT_QUEUE_ID` error, or a
+ * terminal (a deterministic `SchemaError`, a non-`BAD_EVENT_QUEUE_ID` error, or a
  * wedged `429`) retries forever under {@link defaultRetrySchedule}, which would
  * leave the verdict latch pending and hang the seat's first `post`/`react`. This
  * timer guarantees the latch completes: after the bound, report `false` (no
@@ -655,11 +640,7 @@ export const RESUME_VERDICT_FALLBACK: Duration.Duration = Duration.seconds(60)
  */
 export const UNBOUND_IDLE_INTERVAL: Duration.Duration = Duration.seconds(5)
 
-type EventEnvelope = {
-  readonly id: number
-  readonly type: string
-  readonly [key: string]: unknown
-}
+type EventEnvelope = typeof eventEnvelopeSchema.Type
 
 const skipWithLog = (line: string): Effect.Effect<ReadonlyArray<InboundEvent>> =>
   Effect.logInfo(line).pipe(Effect.as([] as ReadonlyArray<InboundEvent>))
@@ -668,10 +649,10 @@ const processSingleEvent = (
   evt: EventEnvelope,
   directory: DirectoryLookup,
   config: EventsConfig,
-): Effect.Effect<ReadonlyArray<InboundEvent>, ZulipApiError | ParseResult.ParseError> => {
+): Effect.Effect<ReadonlyArray<InboundEvent>, ZulipApiError | Schema.SchemaError> => {
   if (evt.type === 'message') {
     // The per-event brand decode (sender / ref / body / ts) now flows
-    // through mapMessageEvent's ParseError channel. A malformed channel
+    // through mapMessageEvent's SchemaError channel. A malformed channel
     // message is logged+skipped here so a single shape-violating event
     // can't crash the pump.
     return mapMessageEvent(
@@ -688,7 +669,7 @@ const processSingleEvent = (
           }
         }),
       ),
-      Effect.catchTag('ParseError', (err) =>
+      Effect.catchTag('SchemaError', (err) =>
         skipWithLog(
           `commy zulip events: skipping event id=${evt.id} type=${evt.type}: ${err.message}`,
         ),
@@ -698,13 +679,13 @@ const processSingleEvent = (
   if (evt.type === 'realm' && config.onRealmSettings !== undefined) {
     const onRealmSettings = config.onRealmSettings
     const parsedRealm = decodeZulipRealmEditingEvent(evt)
-    if (Either.isLeft(parsedRealm)) {
+    if (Result.isFailure(parsedRealm)) {
       // A realm event in some other shape (op: 'update', an icon/logo
       // update_dict) is not this signal. Nothing to report and nothing
       // wrong — stay silent rather than logging on every admin change.
       return Effect.succeed([])
     }
-    const editingAvailable = parsedRealm.right.data.allow_message_editing
+    const editingAvailable = parsedRealm.success.data.allow_message_editing
     return editingAvailable === undefined
       ? Effect.succeed([])
       : onRealmSettings({ editingAvailable }).pipe(Effect.as([] as ReadonlyArray<InboundEvent>))
@@ -712,19 +693,19 @@ const processSingleEvent = (
   if (evt.type === 'reaction' && config.messageRefCache !== undefined) {
     const cache = config.messageRefCache
     const parsedReaction = decodeZulipReactionEvent(evt)
-    if (Either.isLeft(parsedReaction)) {
+    if (Result.isFailure(parsedReaction)) {
       return skipWithLog(
-        `commy zulip events: skipping malformed reaction event id=${evt.id}: ${parsedReaction.left.message}`,
+        `commy zulip events: skipping malformed reaction event id=${evt.id}: ${parsedReaction.failure.message}`,
       )
     }
-    const reaction = parsedReaction.right
+    const reaction = parsedReaction.success
     const eventsForTarget = (
       target: MessageRef,
-    ): Effect.Effect<ReadonlyArray<InboundEvent>, ZulipApiError | ParseResult.ParseError> =>
+    ): Effect.Effect<ReadonlyArray<InboundEvent>, ZulipApiError | Schema.SchemaError> =>
       reactionToInboundEvent(reaction, directory, target).pipe(Effect.map((ev) => [ev]))
     const resolveTarget: Effect.Effect<
       ReadonlyArray<InboundEvent>,
-      ParseResult.ParseError | ZulipApiError
+      Schema.SchemaError | ZulipApiError
     > = cache.get(String(reaction.message_id)).pipe(
       Option.match({
         onSome: eventsForTarget,
@@ -747,7 +728,7 @@ const processSingleEvent = (
       // the reaction's own brand decode get logged+skipped. A ZulipApiError
       // on /messages bubbles to the outer retry so the substrate's 429/BAD_QUEUE
       // recovery still drives.
-      Effect.catchTag('ParseError', (err) =>
+      Effect.catchTag('SchemaError', (err) =>
         skipWithLog(
           `commy zulip events: skipping reaction event id=${evt.id}: ${describeError(err)}`,
         ),
@@ -788,7 +769,7 @@ type StepResult = readonly [ReadonlyArray<InboundEvent>, ProducerState]
  *     long-poll.
  *
  * Any other failure — non-recoverable `ZulipApiError`, response-shape
- * `ParseError`, network error from `@effect/platform`'s HttpClient —
+ * `SchemaError`, network error from `effect/http`'s HttpClient —
  * escapes the inner Effect and is caught by the surrounding
  * `Schedule`-based retry. Each retry attempt logs a
  * `transient error (attempt N)` breadcrumb; on the first chunk of
@@ -810,7 +791,7 @@ interface BreadcrumbState {
 }
 
 export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =>
-  Stream.unwrapScoped(
+  Stream.unwrap(
     Effect.gen(function* () {
       const watermark = config.watermarkStore ?? (yield* createWatermarkStore())
 
@@ -836,7 +817,7 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
       // Bounded fallback so the resume-verdict latch always completes. Arms B
       // (first poll succeeds → true) and C (first poll BAD_EVENT_QUEUE_ID →
       // false) both need the first poll to reach a terminal outcome; a poll that
-      // never does — a deterministic decode ParseError, a non-BAD_EVENT_QUEUE_ID
+      // never does — a deterministic decode SchemaError, a non-BAD_EVENT_QUEUE_ID
       // error, or a wedged 429 — retries forever under the never-give-up schedule
       // and the verdict is starved, hanging the seat's inline post/react await.
       // A scoped timer reports `false` (no resume → history catch-up) after the
@@ -846,7 +827,7 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
       // resume — and scoped to the stream so it is interrupted when the pump ends.
       if (config.onResumeOutcome !== undefined) {
         yield* Effect.forkScoped(
-          Effect.sleep(RESUME_VERDICT_FALLBACK).pipe(Effect.zipRight(reportResume(false))),
+          Effect.sleep(RESUME_VERDICT_FALLBACK).pipe(Effect.andThen(reportResume(false))),
         )
       }
 
@@ -890,7 +871,7 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
 
       const registerFreshQueue: Effect.Effect<
         EventQueueCursor,
-        ZulipApiError | ParseResult.ParseError | UnboundEphemeralSession
+        ZulipApiError | Schema.SchemaError | UnboundEphemeralSession
       > = queueHttp.pipe(
         Effect.flatMap((http) => registerQueue(http, config.queueIdleTimeoutSecs)),
         Effect.tap((q) => config.onQueueRegister?.(q) ?? Effect.void),
@@ -924,10 +905,7 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
        */
       const handleBadQueue = (
         state: ProducerState,
-      ): Effect.Effect<
-        StepResult,
-        ZulipApiError | ParseResult.ParseError | UnboundEphemeralSession
-      > =>
+      ): Effect.Effect<StepResult, ZulipApiError | Schema.SchemaError | UnboundEphemeralSession> =>
         Effect.gen(function* () {
           yield* reportResume(false)
           const since = yield* watermark.get()
@@ -940,20 +918,20 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
           if (config.replay === undefined || Option.isNone(since)) {
             return [[], next] as const
           }
-          const gapEither = yield* Effect.either(config.replay(since.value))
-          if (Either.isLeft(gapEither)) {
-            const err = gapEither.left
+          const gap = yield* Effect.result(config.replay(since.value))
+          if (Result.isFailure(gap)) {
+            const err = gap.failure
             yield* Effect.logInfo(
               `commy zulip events: gap-replay failed after BAD_EVENT_QUEUE_ID (${err._tag}): ${err.message}`,
             )
             return [[], next] as const
           }
-          return [markReplayed(gapEither.right), next] as const
+          return [markReplayed(gap.success), next] as const
         })
 
       const step = (
         state: ProducerState,
-      ): Effect.Effect<StepResult, ZulipApiError | ParseResult.ParseError> =>
+      ): Effect.Effect<StepResult, ZulipApiError | Schema.SchemaError> =>
         Effect.gen(function* () {
           const registration = yield* readRegistration
           // Adopt only what the inbox has re-registered *since we last looked*.
@@ -985,7 +963,7 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
             onNone: () => Effect.void,
             onSome: (r) =>
               Effect.logInfo(
-                `commy zulip events: adopted queue_id=${r.queueId} last_event_id=${r.lastEventId} replaced=${Option.getOrElse(Option.fromNullable(state.queue?.queueId), () => 'none')}`,
+                `commy zulip events: adopted queue_id=${r.queueId} last_event_id=${r.lastEventId} replaced=${Option.getOrElse(Option.fromNullishOr(state.queue?.queueId), () => 'none')}`,
               ),
           })
           const currentQueue: EventQueueCursor = observed.queue ?? (yield* registerFreshQueue)
@@ -1007,7 +985,7 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
           const receivedIds: number[] = []
           for (const rawEvt of res.events) {
             const envelope = decodeEventEnvelope(rawEvt)
-            if (Either.isLeft(envelope)) {
+            if (Result.isFailure(envelope)) {
               // Per-event envelope decode. The events array
               // is unwrapped loosely above so a single bad item can't fail
               // the batch — but we still need {id, type} to log+skip and
@@ -1016,11 +994,11 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
               // contributing to maxId; subsequent valid events will still
               // pull the cursor forward.
               yield* Effect.logInfo(
-                `commy zulip events: skipping event with malformed envelope: ${envelope.left.message}`,
+                `commy zulip events: skipping event with malformed envelope: ${envelope.failure.message}`,
               )
               continue
             }
-            const evt = envelope.right as EventEnvelope
+            const evt = envelope.success
             receivedIds.push(evt.id)
             if (evt.id > maxId) maxId = evt.id
             if (directory === undefined) continue
@@ -1064,7 +1042,7 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
               return Effect.logWarning(
                 `commy zulip events: rate-limited on /events (429), backing off ${retryAfter}s`,
               ).pipe(
-                Effect.zipRight(Effect.sleep(Duration.seconds(retryAfter))),
+                Effect.andThen(Effect.sleep(Duration.seconds(retryAfter))),
                 Effect.as([[], state] as StepResult),
               )
             }
@@ -1087,16 +1065,14 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
 
       const stepWithRetry = (
         state: ProducerState,
-      ): Effect.Effect<Option.Option<readonly [Chunk.Chunk<InboundEvent>, ProducerState]>> =>
+      ): Effect.Effect<readonly [ReadonlyArray<InboundEvent>, Option.Option<ProducerState>]> =>
         step(state).pipe(
           Effect.tapError(recordTransientFailure),
           Effect.retry(defaultRetrySchedule),
           Effect.tap(([events]) => (events.length > 0 ? recordRecovery : Effect.void)),
-          Effect.map(([events, nextState]) =>
-            Option.some([Chunk.fromIterable(events), nextState] as const),
-          ),
+          Effect.map(([events, nextState]) => [events, Option.some(nextState)] as const),
           // defaultRetrySchedule never gives up — orDie narrows the type-level
-          // E from "ZulipApiError | ParseError" to `never` so the Stream
+          // E from "ZulipApiError | SchemaError" to `never` so the Stream
           // can be `Stream<InboundEvent, never>`. The defect path is
           // unreachable at runtime.
           Effect.orDie,
@@ -1107,7 +1083,7 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
       // mistaken for a flip — `initialQueue` may legitimately be a resumed
       // persisted queue that the registration does not name.
       const initialRegistration = yield* readRegistration
-      return Stream.unfoldChunkEffect(
+      return Stream.paginate(
         {
           queue: config.initialQueue,
           observedRegistrationQueueId: Option.map(initialRegistration, (r) => r.queueId),

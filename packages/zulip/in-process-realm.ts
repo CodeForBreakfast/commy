@@ -14,25 +14,25 @@
  */
 
 import { webRequestOf } from '@commy/testing/stub-http-client'
-import { HttpClient, HttpClientResponse } from '@effect/platform'
 import {
   Array as Arr,
   Clock,
   Data,
   Duration,
   Effect,
-  Either,
-  Encoding,
   HashMap,
   HashSet,
   Option,
   Order,
   Predicate,
   Ref,
+  Result,
   Schema,
   Stream,
   SubscriptionRef,
 } from 'effect'
+import { Base64 } from 'effect/encoding'
+import { HttpClient, HttpClientResponse } from 'effect/http'
 import type {
   ApiKey as ApiKeyType,
   BotEmail as BotEmailType,
@@ -82,6 +82,8 @@ const REALM_HOST = 'zulip.example.com'
  * costs a test nothing.
  */
 const HEARTBEAT_AFTER = Duration.seconds(10)
+
+const decodeUriComponent = Schema.decodeUnknownOption(Schema.StringFromUriComponent)
 
 /** Zulip's wildcards, matched case-sensitively as `zerver/lib/mention.py` does. */
 const CHANNEL_WILDCARDS: ReadonlySet<string> = new Set(['all', 'everyone', 'stream', 'channel'])
@@ -241,7 +243,7 @@ const mentionedUser = (state: RealmState, token: string): Option.Option<RealmUse
   return Arr.last(
     Arr.sort(
       named,
-      Order.mapInput(Order.number, (u: RealmUser) => u.userId),
+      Order.mapInput(Order.Number, (u: RealmUser) => u.userId),
     ),
   )
 }
@@ -327,8 +329,8 @@ const reactionPayload = (r: RealmReaction) => ({
 })
 
 const messagePayload = (state: RealmState, m: RealmMessage, markdown: boolean) => {
-  const sender = HashMap.unsafeGet(state.users, m.senderId)
-  const channel = HashMap.unsafeGet(state.channels, m.streamId)
+  const sender = HashMap.getUnsafe(state.users, m.senderId)
+  const channel = HashMap.getUnsafe(state.channels, m.streamId)
   return {
     id: m.id,
     type: 'stream',
@@ -362,7 +364,7 @@ const storeMessage = (
   message: Omit<RealmMessage, 'rendered' | 'mentioned' | 'receivedBy' | 'reactions'>,
 ): RealmState => {
   const rendering = render(state, message.content)
-  const channel = HashMap.unsafeGet(state.channels, message.streamId)
+  const channel = HashMap.getUnsafe(state.channels, message.streamId)
   const mentionedBots = HashSet.filter(rendering.mentioned, (id) =>
     HashMap.get(state.users, id).pipe(Option.exists((u) => u.kind === 'bot')),
   )
@@ -388,7 +390,7 @@ const storeMessage = (
 const reactionAudience = (state: RealmState, m: RealmMessage): HashSet.HashSet<number> =>
   activeIds(
     state,
-    HashSet.union(m.receivedBy, HashMap.unsafeGet(state.channels, m.streamId).subscribers),
+    HashSet.union(m.receivedBy, HashMap.getUnsafe(state.channels, m.streamId).subscribers),
   )
 
 interface UploadedFile {
@@ -429,7 +431,7 @@ interface Route {
 }
 
 const param = (call: Call, name: string): Option.Option<string> =>
-  Option.fromNullable(call.params.get(name))
+  Option.fromNullishOr(call.params.get(name))
 
 const requiredParam = (call: Call, name: string): Effect.Effect<string, RealmRefusal> =>
   Option.match(param(call, name), {
@@ -444,24 +446,24 @@ const intParam = (call: Call, name: string): Effect.Effect<number, RealmRefusal>
     ),
   )
 
-const jsonParam = <A, I>(
+const jsonParam = <A>(
   call: Call,
   name: string,
-  schema: Schema.Schema<A, I>,
+  schema: Schema.Decoder<A>,
 ): Effect.Effect<Option.Option<A>, RealmRefusal> =>
   Option.match(param(call, name), {
     onNone: () => Effect.succeedNone,
     onSome: (raw) =>
-      Schema.decodeUnknown(Schema.parseJson(schema))(raw).pipe(
+      Schema.decodeEffect(Schema.fromJsonString(schema))(raw).pipe(
         Effect.asSome,
         Effect.mapError(() => refusal(`Invalid ${name}`)),
       ),
   })
 
-const requiredJsonParam = <A, I>(
+const requiredJsonParam = <A>(
   call: Call,
   name: string,
-  schema: Schema.Schema<A, I>,
+  schema: Schema.Decoder<A>,
 ): Effect.Effect<A, RealmRefusal> =>
   jsonParam(call, name, schema).pipe(
     Effect.flatMap(
@@ -476,11 +478,11 @@ const pathId = (call: Call): number => Number(call.path[0])
 
 const narrowTermSchema = Schema.Struct({
   operator: Schema.String,
-  operand: Schema.Union(Schema.String, Schema.Number),
+  operand: Schema.Union([Schema.String, Schema.Finite]),
   negated: Schema.optional(Schema.Boolean),
 })
 
-type NarrowTerm = Schema.Schema.Type<typeof narrowTermSchema>
+type NarrowTerm = typeof narrowTermSchema.Type
 
 /**
  * A narrow as a predicate over stored messages. The operators are the ones
@@ -489,11 +491,11 @@ type NarrowTerm = Schema.Schema.Type<typeof narrowTermSchema>
 const compileNarrow = (
   state: RealmState,
   terms: ReadonlyArray<NarrowTerm>,
-): Either.Either<(m: RealmMessage) => boolean, RealmRefusal> =>
-  Either.all(
-    terms.map((term): Either.Either<(m: RealmMessage) => boolean, RealmRefusal> => {
+): Result.Result<(m: RealmMessage) => boolean, RealmRefusal> =>
+  Result.all(
+    terms.map((term): Result.Result<(m: RealmMessage) => boolean, RealmRefusal> => {
       const operand = String(term.operand)
-      const positive = ((): Either.Either<(m: RealmMessage) => boolean, RealmRefusal> => {
+      const positive = ((): Result.Result<(m: RealmMessage) => boolean, RealmRefusal> => {
         switch (term.operator) {
           case 'channel':
           case 'stream': {
@@ -502,14 +504,14 @@ const compileNarrow = (
               : channelNamed(state, operand)
             return Option.match(channel, {
               onNone: () =>
-                Either.left(refusal(`Invalid narrow operator: unknown channel`, 'BAD_NARROW')),
-              onSome: (c) => Either.right((m: RealmMessage) => m.streamId === c.streamId),
+                Result.fail(refusal(`Invalid narrow operator: unknown channel`, 'BAD_NARROW')),
+              onSome: (c) => Result.succeed((m: RealmMessage) => m.streamId === c.streamId),
             })
           }
           case 'topic':
-            return Either.right((m: RealmMessage) => sameName(m.topic, operand))
+            return Result.succeed((m: RealmMessage) => sameName(m.topic, operand))
           case 'sender':
-            return Either.right((m: RealmMessage) =>
+            return Result.succeed((m: RealmMessage) =>
               Predicate.isNumber(term.operand)
                 ? m.senderId === term.operand
                 : HashMap.get(state.users, m.senderId).pipe(
@@ -518,17 +520,17 @@ const compileNarrow = (
             )
           case 'is':
             return operand === 'dm' || operand === 'private'
-              ? Either.right(() => false)
-              : Either.left(refusal(`Invalid narrow operand: is:${operand}`, 'BAD_NARROW'))
+              ? Result.succeed(() => false)
+              : Result.fail(refusal(`Invalid narrow operand: is:${operand}`, 'BAD_NARROW'))
           default:
-            return Either.left(refusal(`Invalid narrow operator: ${term.operator}`, 'BAD_NARROW'))
+            return Result.fail(refusal(`Invalid narrow operator: ${term.operator}`, 'BAD_NARROW'))
         }
       })()
-      return Either.map(positive, (p) => (term.negated === true ? (m: RealmMessage) => !p(m) : p))
+      return Result.map(positive, (p) => (term.negated === true ? (m: RealmMessage) => !p(m) : p))
     }),
-  ).pipe(Either.map((ps) => (m: RealmMessage) => ps.every((p) => p(m))))
+  ).pipe(Result.map((ps) => (m: RealmMessage) => ps.every((p) => p(m))))
 
-const byId = Order.mapInput(Order.number, (m: RealmMessage) => m.id)
+const byId = Order.mapInput(Order.Number, (m: RealmMessage) => m.id)
 
 /**
  * `GET /messages`: the `num_before` messages before the anchor, the anchor
@@ -541,9 +543,11 @@ const getMessages =
     Effect.gen(function* () {
       const state = yield* SubscriptionRef.get(stateRef)
       const terms = yield* jsonParam(call, 'narrow', Schema.Array(narrowTermSchema))
-      const matches = yield* compileNarrow(
-        state,
-        Option.getOrElse(terms, () => []),
+      const matches = yield* Effect.fromResult(
+        compileNarrow(
+          state,
+          Option.getOrElse(terms, () => []),
+        ),
       )
       const rawAnchor = yield* requiredParam(call, 'anchor')
       const anchor =
@@ -636,7 +640,7 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
           isAdmin: options.isAdmin,
           isActive: true,
           apiKey,
-          ownerId: Option.fromNullable(options.ownerId),
+          ownerId: Option.fromNullishOr(options.ownerId),
         }),
       ),
     )
@@ -850,18 +854,18 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
       )
       const ready = (
         s: RealmState,
-      ): Option.Option<Either.Either<ReadonlyArray<QueuedEvent>, RealmRefusal>> =>
+      ): Option.Option<Result.Result<ReadonlyArray<QueuedEvent>, RealmRefusal>> =>
         Option.match(
           HashMap.get(s.queues, queueId).pipe(Option.filter((q) => q.ownerId === caller.userId)),
           {
             onNone: () =>
               Option.some(
-                Either.left(refusal(`Bad event queue ID: ${queueId}`, 'BAD_EVENT_QUEUE_ID')),
+                Result.fail(refusal(`Bad event queue ID: ${queueId}`, 'BAD_EVENT_QUEUE_ID')),
               ),
             onSome: (q) => {
               const events = q.pending.filter((e) => e.id > lastEventId)
-              return Arr.isNonEmptyReadonlyArray(events)
-                ? Option.some(Either.right(events))
+              return Arr.isReadonlyArrayNonEmpty(events)
+                ? Option.some(Result.succeed(events))
                 : Option.none()
             },
           },
@@ -877,15 +881,15 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
           }),
         ),
       )
-      const waited = yield* stateRef.changes.pipe(
-        Stream.filterMap(ready),
+      const waited = yield* SubscriptionRef.changes(stateRef).pipe(
+        Stream.filterMap((state) => Result.fromOption(ready(state), () => undefined)),
         Stream.runHead,
         Effect.timeoutOption(HEARTBEAT_AFTER),
         Effect.map(Option.flatten),
       )
       const events = yield* Option.match(waited, {
         onNone: () => heartbeat,
-        onSome: Either.match({ onLeft: Effect.fail, onRight: Effect.succeed }),
+        onSome: Effect.fromResult,
       })
       return ok({ events })
     })
@@ -1211,7 +1215,7 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
       handle: (call) =>
         Effect.gen(function* () {
           const narrow = yield* jsonParam(call, 'narrow', Schema.Array(Schema.Unknown))
-          if (Option.exists(narrow, Arr.isNonEmptyReadonlyArray)) {
+          if (Option.exists(narrow, Arr.isReadonlyArrayNonEmpty)) {
             return yield* refuse('in-process realm does not model queue narrows')
           }
           if (Option.contains(param(call, 'apply_markdown'), 'true')) {
@@ -1307,23 +1311,23 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
   const authenticate = (
     state: RealmState,
     header: string | null,
-  ): Either.Either<RealmUser, RealmRefusal> => {
+  ): Result.Result<RealmUser, RealmRefusal> => {
     const unauthorized = refusal('Invalid API key', 'INVALID_API_KEY', 401)
-    if (header === null || !header.startsWith('Basic ')) return Either.left(unauthorized)
-    return Encoding.decodeBase64String(header.slice('Basic '.length)).pipe(
-      Either.mapLeft(() => unauthorized),
-      Either.flatMap((decoded) => {
+    if (header === null || !header.startsWith('Basic ')) return Result.fail(unauthorized)
+    return Base64.decodeString(header.slice('Basic '.length)).pipe(
+      Result.mapError(() => unauthorized),
+      Result.flatMap((decoded) => {
         const colon = decoded.indexOf(':')
         const email = decoded.slice(0, colon)
         const key = decoded.slice(colon + 1)
         return Option.match(
           findUser(state, (u) => sameName(u.email, email) && u.apiKey === key),
           {
-            onNone: () => Either.left(unauthorized),
+            onNone: () => Result.fail(unauthorized),
             onSome: (u) =>
               u.isActive
-                ? Either.right(u)
-                : Either.left(refusal('Account is deactivated', 'USER_DEACTIVATED', 401)),
+                ? Result.succeed(u)
+                : Result.fail(refusal('Account is deactivated', 'USER_DEACTIVATED', 401)),
           },
         )
       }),
@@ -1333,10 +1337,7 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
   const serve = (web: Request): Effect.Effect<Response> =>
     Effect.gen(function* () {
       const url = new URL(web.url)
-      const pathname = Either.getOrElse(
-        Encoding.decodeUriComponent(url.pathname),
-        () => url.pathname,
-      )
+      const pathname = Option.getOrElse(decodeUriComponent(url.pathname), () => url.pathname)
       const contentType = web.headers.get('content-type') ?? ''
       const multipart = contentType.startsWith('multipart/form-data')
       const file = multipart ? yield* firstFile(web) : Option.none()
@@ -1345,7 +1346,7 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
       for (const [k, v] of new URLSearchParams(body)) params.append(k, v)
       const state = yield* SubscriptionRef.get(stateRef)
       return yield* Effect.gen(function* () {
-        const route = yield* Either.fromOption(
+        const route = yield* Effect.fromOption(
           Arr.findFirst(routes, (r) => r.method === web.method && r.path.test(pathname)),
           () =>
             refusal(
@@ -1354,7 +1355,9 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
               404,
             ),
         )
-        const caller = yield* authenticate(state, web.headers.get('authorization'))
+        const caller = yield* Effect.fromResult(
+          authenticate(state, web.headers.get('authorization')),
+        )
         return yield* route.handle({
           caller,
           params,

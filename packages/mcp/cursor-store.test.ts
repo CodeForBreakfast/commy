@@ -3,9 +3,9 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { decodeIdentityIdSync, decodeTimestampSync } from '@commy/core/ports'
-import { FileSystem } from '@effect/platform'
 import { NodeFileSystem } from '@effect/platform-node'
-import { ConfigProvider, Effect, Option } from 'effect'
+import { ConfigProvider, Effect, FileSystem, Option } from 'effect'
+import { envConfigProvider } from './bootstrap.ts'
 import { createFileCursorStore, cursorDirConfig } from './cursor-store.ts'
 
 const fs = Effect.runSync(FileSystem.FileSystem.pipe(Effect.provide(NodeFileSystem.layer)))
@@ -121,25 +121,25 @@ describe('createFileCursorStore', () => {
     }
   })
 
-  test('read surfaces a ParseError for a malformed cursor file (no longer silently absent)', async () => {
+  test('read surfaces a SchemaError for a malformed cursor file (no longer silently absent)', async () => {
     const tmp = buildTmpDir()
     try {
       const store = createFileCursorStore({ dir: tmp.path, fs })
       writeFileSync(join(tmp.path, 'bot-1.json'), 'not json at all')
       const err = await Effect.runPromise(Effect.flip(store.read(decodeIdentityIdSync('bot-1'))))
-      expect(err._tag).toBe('ParseError')
+      expect(err._tag).toBe('SchemaError')
     } finally {
       tmp.cleanup()
     }
   })
 
-  test('read surfaces a ParseError for a cursor file with the wrong shape', async () => {
+  test('read surfaces a SchemaError for a cursor file with the wrong shape', async () => {
     const tmp = buildTmpDir()
     try {
       const store = createFileCursorStore({ dir: tmp.path, fs })
       writeFileSync(join(tmp.path, 'bot-1.json'), JSON.stringify({ wrong: 'shape' }))
       const err = await Effect.runPromise(Effect.flip(store.read(decodeIdentityIdSync('bot-1'))))
-      expect(err._tag).toBe('ParseError')
+      expect(err._tag).toBe('SchemaError')
     } finally {
       tmp.cleanup()
     }
@@ -161,14 +161,14 @@ describe('createFileCursorStore', () => {
 
 /**
  * `cursorDirConfig` reads `XDG_STATE_HOME` via Effect `Config`;
- * the tests resolve it against a fixture `ConfigProvider.fromMap` rather
+ * the tests resolve it against a fixture `envConfigProvider` rather
  * than mutating `process.env`, mirroring how the boot edge feeds the
  * ambient provider.
  */
 const resolveCursorDir = (env: Record<string, string>): string =>
   Effect.runSync(
     cursorDirConfig.pipe(
-      Effect.withConfigProvider(ConfigProvider.fromMap(new Map(Object.entries(env)))),
+      Effect.provideService(ConfigProvider.ConfigProvider, envConfigProvider(env)),
     ),
   )
 

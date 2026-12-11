@@ -42,10 +42,10 @@ const makeCountingBinder = (
     const targetRef = yield* Ref.make<Option.Option<AgentComms>>(Option.none())
     return {
       bind: Ref.update(callsRef, (n) => n + 1).pipe(
-        Effect.zipRight(Ref.get(targetRef)),
+        Effect.andThen(Ref.get(targetRef)),
         Effect.flatMap(
           Option.match({
-            onNone: () => Effect.dieMessage('binder ran before the adapter was wired'),
+            onNone: () => Effect.die(new Error('binder ran before the adapter was wired')),
             onSome: (adapter: AgentComms) => adapter.identity.acquire(decodeBotNameSync(name)),
           }),
         ),
@@ -350,9 +350,7 @@ export const publisherPostingContract = (env: () => ContractEnv): void => {
         const ref = yield* env().comms.publisher.post(channel.name, decodeMessageBodySync('long'), {
           thread: decodeThreadNameSync('x'.repeat(env().threadNameLimit + 10)),
         })
-        const kept = yield* Effect.fromNullable(Option.getOrUndefined(ref.thread)).pipe(
-          Effect.orDie,
-        )
+        const kept = yield* Effect.fromOption(ref.thread).pipe(Effect.orDie)
         const messages = yield* env().comms.history.readThread(channel.name, kept.name, {})
         expect(findByBody(messages, 'long')).toBeDefined()
       }),
