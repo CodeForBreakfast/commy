@@ -67,9 +67,6 @@ const cursorFilename = (id: IdentityId): string => {
 const CursorFileSchema = Schema.fromJsonString(Schema.Struct({ lastSeenTs: TimestampSchema }))
 const decodeCursorFile = Schema.decodeUnknownEffect(CursorFileSchema)
 
-const isNotFound = (error: PlatformError | Schema.SchemaError): boolean =>
-  error._tag === 'PlatformError' && error.reason._tag === 'NotFound'
-
 /**
  * Read and decode the cursor file at `path` against the supplied
  * `FileSystem`. A missing file becomes `Option.none`; a
@@ -84,7 +81,7 @@ const readCursor = (
   fs.readFileString(path).pipe(
     Effect.flatMap(decodeCursorFile),
     Effect.map((file) => Option.some(file.lastSeenTs as Timestamp)),
-    Effect.catchIf(isNotFound, () => Effect.succeed(Option.none<Timestamp>())),
+    Effect.catchReason('PlatformError', 'NotFound', () => Effect.succeed(Option.none<Timestamp>())),
   )
 
 export const createFileCursorStore = (deps: FileCursorStoreDeps): CursorStore => {

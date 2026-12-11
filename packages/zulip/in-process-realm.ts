@@ -20,6 +20,7 @@ import {
   Data,
   Duration,
   Effect,
+  Filter,
   HashMap,
   HashSet,
   Option,
@@ -882,7 +883,7 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
         ),
       )
       const waited = yield* SubscriptionRef.changes(stateRef).pipe(
-        Stream.filterMap((state) => Result.fromOption(ready(state), () => undefined)),
+        Stream.filterMap(Filter.fromPredicateOption(ready)),
         Stream.runHead,
         Effect.timeoutOption(HEARTBEAT_AFTER),
         Effect.map(Option.flatten),

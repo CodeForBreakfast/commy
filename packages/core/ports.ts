@@ -54,10 +54,11 @@ export type ThreadPermalink = typeof ThreadPermalinkSchema.Type
 export const MessagePermalinkSchema = Schema.NonEmptyString.pipe(Schema.brand('MessagePermalink'))
 export type MessagePermalink = typeof MessagePermalinkSchema.Type
 
+/** A finite number of zero or more, such as a count of seconds. */
+export const NonNegativeFiniteSchema = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
+
 /** Wall-clock timestamp in epoch seconds. Branded to keep counts/ids out. */
-export const TimestampSchema = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)).pipe(
-  Schema.brand('Timestamp'),
-)
+export const TimestampSchema = NonNegativeFiniteSchema.pipe(Schema.brand('Timestamp'))
 export type Timestamp = typeof TimestampSchema.Type
 export const decodeTimestamp = Schema.decodeUnknownEffect(TimestampSchema)
 

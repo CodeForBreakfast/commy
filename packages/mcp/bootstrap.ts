@@ -176,26 +176,43 @@ const placeholderMessage = (key: string, raw?: string): string =>
   `the parent environment instead.`
 
 /** A value under `key` that the config source holds but commy cannot use. */
-const invalidAt = (key: string, issue: SchemaIssue.Issue): Config.ConfigError =>
-  new Config.ConfigError(new Schema.SchemaError(new SchemaIssue.Pointer([key], issue)))
-
 const invalid = (key: string, message: string): Config.ConfigError =>
-  invalidAt(key, new SchemaIssue.InvalidValue({ message }))
+  new Config.ConfigError(
+    new Schema.SchemaError(
+      new SchemaIssue.Pointer([key], new SchemaIssue.InvalidValue({ message })),
+    ),
+  )
 
 /**
- * A host-env placeholder the host failed to expand is a genuine misconfig:
- * reject it carrying the diagnostic wording so it surfaces in the
- * `EnvConfigError`. Applied to every key whose value the host is meant to
- * have substituted.
+ * A string the host was meant to substitute. An unexpanded host-env
+ * placeholder is a genuine misconfig, so it fails carrying the diagnostic
+ * wording into the `EnvConfigError`.
  */
-const rejectPlaceholder =
-  (key: string): ((self: Config.Config<string>) => Config.Config<string>) =>
-  (self) =>
-    self.pipe(
-      Config.mapEffect((value) =>
-        placeholderShape.test(value)
-          ? Effect.fail(invalid(key, placeholderMessage(key)))
-          : Effect.succeed(value),
+const hostString = (key: string) =>
+  Schema.String.check(
+    Schema.makeFilter((value: string) => !placeholderShape.test(value) || placeholderMessage(key)),
+  )
+
+/** A host-substituted string that must not be blank when set. */
+const nonEmptyHostString = (key: string) =>
+  Schema.String.check(Schema.isNonEmpty({ message: `${key} must not be empty when set` })).pipe(
+    Schema.decodeTo(hostString(key)),
+  )
+
+/**
+ * Fails with "is not set" where the source holds nothing under `key`. Every
+ * environment value is a string, so without this an absent key would read as
+ * a value of the wrong type.
+ */
+const required =
+  (key: string) =>
+  <A>(self: Config.Config<A>): Config.Config<A> =>
+    Config.option(self).pipe(
+      Config.mapEffect(
+        Option.match({
+          onNone: () => Effect.fail(invalid(key, `${key} is not set`)),
+          onSome: Effect.succeed,
+        }),
       ),
     )
 
@@ -211,41 +228,15 @@ const renderConfigError = (error: Config.ConfigError): string => {
 }
 
 /**
- * Required brand field: read the raw string under `key`, reject an
- * unsubstituted host-env placeholder, then decode through the foundation brand
- * schema. A missing key and a malformed value both fail under `key`, the
- * latter carrying the schema's formatted message.
+ * Required brand field: the host-substituted string under `key`, decoded
+ * through the foundation brand schema.
  */
-const requiredBrand = <Brand extends string, I extends string>(
-  key: string,
-  schema: Schema.Codec<I, string>,
-  brand: (value: I) => Brand,
-): Config.Config<Brand> => {
-  const decode = Schema.decodeUnknownResult(schema)
-  return Config.String(key).pipe(
-    rejectPlaceholder(key),
-    Config.mapEffect((value) =>
-      Result.match(decode(value), {
-        onFailure: (error) => Effect.fail(invalidAt(key, error.issue)),
-        onSuccess: (decoded) => Effect.succeed(brand(decoded)),
-      }),
-    ),
-  )
-}
+const requiredBrand = <A>(key: string, schema: Schema.Codec<A, string>): Config.Config<A> =>
+  Config.schema(hostString(key).pipe(Schema.decodeTo(schema)), key).pipe(required(key))
 
-/**
- * Strict non-empty, non-placeholder string under `key`. A missing key, an
- * empty value and a placeholder value all fail.
- */
+/** Strict non-empty, non-placeholder string under `key`. */
 const nonEmptyString = (key: string): Config.Config<string> =>
-  Config.String(key).pipe(
-    Config.mapEffect((value) =>
-      value.length > 0
-        ? Effect.succeed(value)
-        : Effect.fail(invalid(key, `${key} must not be empty when set`)),
-    ),
-    rejectPlaceholder(key),
-  )
+  Config.schema(nonEmptyHostString(key), key)
 
 /**
  * Optional value that, when present, must be non-empty and not a placeholder.
@@ -396,40 +387,19 @@ const optionalBotName = (key: string): Config.Config<Option.Option<BotName>> =>
  * `optionalBotName`. The supplied secret is masked the same way the minter key
  * is, so it never lands in a log line.
  */
-const optionalApiKey = (
-  key: string,
-): Config.Config<Option.Option<Redacted.Redacted<ApiKeyType>>> => {
-  const decode = Schema.decodeUnknownResult(apiKeySchema)
-  return optionalNonEmpty(key).pipe(
-    Config.mapEffect(
-      Option.match({
-        onNone: () => Effect.succeedNone,
-        onSome: (raw) =>
-          Result.match(decode(raw), {
-            onFailure: (error) => Effect.fail(invalidAt(key, error.issue)),
-            onSuccess: (value) => Effect.succeedSome(Redacted.make(value)),
-          }),
-      }),
-    ),
-  )
-}
+const optionalApiKey = (key: string): Config.Config<Option.Option<Redacted.Redacted<ApiKeyType>>> =>
+  Config.option(
+    Config.schema(nonEmptyHostString(key).pipe(Schema.decodeTo(apiKeySchema)), key),
+  ).pipe(Config.map(Option.map(Redacted.make)))
 
 /** A pinned seat's bot name, or none for an ephemeral seat. */
 export const botNameConfig: Config.Config<Option.Option<BotName>> =
   optionalBotName('COMMY_BOT_NAME')
 
 const envFields = {
-  realmUrl: requiredBrand('ZULIP_SITE', realmUrlSchema, (v): RealmUrlType => v as RealmUrlType),
-  minterEmail: requiredBrand(
-    'ZULIP_MINTER_EMAIL',
-    botEmailSchema,
-    (v): BotEmailType => v as BotEmailType,
-  ),
-  minterApiKey: requiredBrand(
-    'ZULIP_MINTER_API_KEY',
-    apiKeySchema,
-    (v): ApiKeyType => v as ApiKeyType,
-  ).pipe(Config.map(Redacted.make)),
+  realmUrl: requiredBrand('ZULIP_SITE', realmUrlSchema),
+  minterEmail: requiredBrand('ZULIP_MINTER_EMAIL', botEmailSchema),
+  minterApiKey: requiredBrand('ZULIP_MINTER_API_KEY', apiKeySchema).pipe(Config.map(Redacted.make)),
   botName: botNameConfig,
   botApiKey: optionalApiKey('COMMY_BOT_API_KEY'),
   subscribe: optionalUserConfig('COMMY_SUBSCRIBE'),
@@ -504,16 +474,15 @@ export const envConfigProvider = (
 export const parseEnv: Effect.Effect<ParsedEnv, EnvConfigError> = Effect.all(envFields, {
   mode: 'result',
 }).pipe(
-  Effect.flatMap((results) => {
-    const outcomes: ReadonlyArray<Result.Result<unknown, Config.ConfigError>> =
-      Object.values(results)
-    const failures = outcomes.flatMap((outcome) =>
-      Result.isFailure(outcome) ? [renderConfigError(outcome.failure)] : [],
-    )
-    return Arr.isReadonlyArrayNonEmpty(failures)
-      ? Effect.fail(envConfigError(failures))
-      : Effect.fromResult(Result.all(results)).pipe(Effect.orDie, Effect.flatMap(toParsedEnv))
-  }),
+  Effect.flatMap((results) =>
+    Result.match(Result.all(results), {
+      onSuccess: toParsedEnv,
+      onFailure: () =>
+        Effect.fail(
+          envConfigError(Arr.map(Arr.getFailures(Object.values(results)), renderConfigError)),
+        ),
+    }),
+  ),
 )
 
 /**

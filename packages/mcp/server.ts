@@ -1334,9 +1334,9 @@ export const clientDisconnect = (stdin: CloseEmitter): Effect.Effect<void> =>
  * scope finalizers fire (pump-cancel → release → close) and the Exit maps
  * to the process exit code via runMain's default teardown.
  *
- * runMain leaves the program's loggers alone, and the stderr logger layer
- * routes every `Effect.log*` to STDERR, so nothing reaches the MCP JSON-RPC
- * channel on STDOUT.
+ * The stderr logger layer routes every `Effect.log*` inside the program to
+ * STDERR, so nothing the program logs reaches the MCP JSON-RPC channel on
+ * STDOUT.
  */
 export const main = (): void =>
   NodeRuntime.runMain(

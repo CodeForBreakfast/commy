@@ -58,6 +58,7 @@ import {
   MessageEditRefused,
   MessageRejected,
   mentionsIdentity,
+  NonNegativeFiniteSchema,
   notifiesIdentity,
   PublisherError,
   UnboundEphemeralSession,
@@ -397,8 +398,6 @@ const historicalReactionSchema = Schema.Struct({
   emoji_name: Schema.String,
 })
 
-const epochSecondsSchema = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
-
 const historicalMessageRawSchema = Schema.Struct({
   id: Schema.Int,
   stream_id: Schema.Int,
@@ -407,7 +406,7 @@ const historicalMessageRawSchema = Schema.Struct({
   sender_full_name: Schema.String,
   subject: Schema.NonEmptyString,
   content: Schema.String,
-  timestamp: epochSecondsSchema,
+  timestamp: NonNegativeFiniteSchema,
   reactions: Schema.optional(Schema.Array(historicalReactionSchema)),
 })
 
@@ -455,7 +454,7 @@ const senderMessageSchema = Schema.Struct({
   subject: Schema.NonEmptyString,
   display_recipient: Schema.String,
   content: Schema.String,
-  timestamp: epochSecondsSchema,
+  timestamp: NonNegativeFiniteSchema,
 })
 
 const senderMessagesResponseSchema = Schema.Struct({

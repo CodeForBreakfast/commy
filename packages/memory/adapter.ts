@@ -89,6 +89,7 @@ import {
   Duration,
   Effect,
   Equal,
+  Filter,
   HashMap,
   HashSet,
   Option,
@@ -96,6 +97,7 @@ import {
   Predicate,
   Queue,
   Ref,
+  Result,
   type Schema,
   Stream,
 } from 'effect'
@@ -500,7 +502,10 @@ const memorySeat = (realm: MemoryRealm, config: MemorySeatConfig): Effect.Effect
     // Who a body mentions, as Zulip renders it: each mention once, in the
     // order written. A name nobody holds mentions nobody.
     const mentionsIn = (body: MessageBodyType): ReadonlyArray<Mention> =>
-      Arr.dedupeWith(Arr.getSomes(Arr.map(mentionedNames(body), mentionOf)), Equal.equals)
+      Arr.dedupeWith(
+        Arr.filterMap(mentionedNames(body), Filter.fromPredicateOption(mentionOf)),
+        Equal.equals,
+      )
 
     const refuseDeadMentions = (
       operation: 'post' | 'edit',
@@ -1141,8 +1146,8 @@ const memorySeat = (realm: MemoryRealm, config: MemorySeatConfig): Effect.Effect
           Effect.andThen(Ref.get(subscriptions)),
           Effect.map((keys) =>
             Arr.dedupe(
-              Arr.flatMap(Arr.fromIterable(keys), (key) =>
-                key.kind === 'mentions' ? [] : [key.channelName],
+              Arr.filterMap(Arr.fromIterable(keys), (key) =>
+                key.kind === 'mentions' ? Result.failVoid : Result.succeed(key.channelName),
               ),
             ),
           ),

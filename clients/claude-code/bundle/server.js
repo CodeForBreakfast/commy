@@ -9421,6 +9421,15 @@ var getSomes = (self) => {
   }
   return out;
 };
+var getFailures = (self) => {
+  const out = [];
+  for (const a of self) {
+    if (isFailure2(a)) {
+      out.push(a.failure);
+    }
+  }
+  return out;
+};
 var filterMap = /* @__PURE__ */ dual(2, (self, f) => {
   const as = fromIterable(self);
   const out = [];
@@ -9958,6 +9967,12 @@ var format2 = (self) => {
     pieces.push(`${fragments.nanos}ns`);
   }
   return pieces.join(" ");
+};
+
+// node_modules/.bun/effect@4.2.0/node_modules/effect/dist/Filter.js
+var fromPredicateOption = (predicate) => (input) => {
+  const o = predicate(input);
+  return o._tag === "None" ? fail2(input) : succeed2(o.value);
 };
 
 // node_modules/.bun/effect@4.2.0/node_modules/effect/dist/Scheduler.js
@@ -11347,6 +11362,12 @@ var OnFailureImpl = function(self, f) {
   this[contE] = f;
 };
 OnFailureImpl.prototype = OnFailureProto;
+var catchCauseIf = /* @__PURE__ */ dual(3, (self, predicate, f) => catchCauseUnary(self, (cause) => {
+  if (!predicate(cause)) {
+    return failCause(cause);
+  }
+  return f(cause);
+}));
 var catchCauseFilter = /* @__PURE__ */ dual(3, (self, filter, f) => catchCauseUnary(self, (cause) => {
   const eb = filter(cause);
   return isFailure2(eb) ? failCause(eb.failure) : f(eb.success, cause);
@@ -11354,6 +11375,7 @@ var catchCauseFilter = /* @__PURE__ */ dual(3, (self, filter, f) => catchCauseUn
 var catch_ = /* @__PURE__ */ dual(2, (self, f) => catchCauseFilter(self, findRecoverableError, (e) => f(e)));
 var catchDefect = /* @__PURE__ */ dual(2, (self, f) => catchCauseFilter(self, findDefect, f));
 var tapCause = /* @__PURE__ */ dual(2, (self, f) => catchCauseUnary(self, (cause) => andThen(f(cause), failCause(cause))));
+var tapCauseIf = /* @__PURE__ */ dual(3, (self, predicate, f) => catchCauseIf(self, predicate, (cause) => andThen(f(cause), failCause(cause))));
 var tapCauseFilter = /* @__PURE__ */ dual(3, (self, filter, f) => catchCauseUnary(self, (cause) => {
   const result = filter(cause);
   if (isFailure2(result)) {
@@ -11362,7 +11384,6 @@ var tapCauseFilter = /* @__PURE__ */ dual(3, (self, filter, f) => catchCauseUnar
   return andThen(f(result.success, cause), failCause(cause));
 }));
 var tapError = /* @__PURE__ */ dual(2, (self, f) => tapCauseFilter(self, findError, (e) => f(e)));
-var tapDefect = /* @__PURE__ */ dual(2, (self, f) => tapCauseFilter(self, findDefect, (_) => f(_)));
 var catchIf = /* @__PURE__ */ dual((args) => isEffect(args[0]), (self, predicate, f, orElse) => catchCauseUnary(self, (cause) => {
   const error = findRecoverableError(cause);
   if (isFailure2(error))
@@ -12648,6 +12669,7 @@ var makeDieReason = (defect) => new Die(defect);
 var hasInterruptsOnly2 = hasInterruptsOnly;
 var map5 = causeMap;
 var squash = causeSquash;
+var hasDies2 = hasDies;
 var hasInterrupts2 = hasInterrupts;
 var pretty = causePretty;
 var isDone2 = isDone;
@@ -13125,7 +13147,7 @@ var mapError3 = mapError2;
 var orDie2 = orDie;
 var tapError2 = tapError;
 var tapCause2 = tapCause;
-var tapDefect2 = tapDefect;
+var tapCauseIf2 = tapCauseIf;
 var retry2 = retry;
 var retryOrElse2 = retryOrElse;
 var ignore2 = ignore;
@@ -22549,7 +22571,8 @@ var decodeThreadName = decodeUnknownEffect2(ThreadNameSchema);
 var ChannelPermalinkSchema = NonEmptyString.pipe(brand("ChannelPermalink"));
 var ThreadPermalinkSchema = NonEmptyString.pipe(brand("ThreadPermalink"));
 var MessagePermalinkSchema = NonEmptyString.pipe(brand("MessagePermalink"));
-var TimestampSchema = Finite.check(isGreaterThanOrEqualTo2(0)).pipe(brand("Timestamp"));
+var NonNegativeFiniteSchema = Finite.check(isGreaterThanOrEqualTo2(0));
+var TimestampSchema = NonNegativeFiniteSchema.pipe(brand("Timestamp"));
 var decodeTimestamp = decodeUnknownEffect2(TimestampSchema);
 var MessageBodySchema = NonEmptyString.pipe(brand("MessageBody"));
 var decodeMessageBody = decodeUnknownEffect2(MessageBodySchema);
@@ -32782,7 +32805,7 @@ var classifySpan = (attributes, text) => {
   }
   return none2();
 };
-var mentionSpans = (rendered) => getSomes(map3([...rendered.matchAll(SPAN_TAG)], ([, rawAttributes, text]) => classifySpan(attributesOf(rawAttributes ?? ""), text ?? "")));
+var mentionSpans = (rendered) => filterMap([...rendered.matchAll(SPAN_TAG)], fromPredicateOption(([, rawAttributes, text]) => classifySpan(attributesOf(rawAttributes ?? ""), text ?? "")));
 var identityOf = Mention.$match({
   UserMention: (m) => ({ kind: "user", id: m.identity.id }),
   GroupMention: (m) => ({ kind: "group", name: m.name }),
@@ -32864,7 +32887,7 @@ var zulipMessageContentSchema = Struct({
   display_recipient: String7,
   subject: NonEmptyString,
   content: String7,
-  timestamp: Finite.check(isGreaterThanOrEqualTo2(0))
+  timestamp: NonNegativeFiniteSchema
 });
 var decodeZulipMessageContent = decodeUnknownEffect2(zulipMessageContentSchema);
 var zulipRealmEditingEventSchema = Struct({
@@ -33227,7 +33250,7 @@ var envelopeSchema = Struct({
   result: optional2(Literals(["success", "error"])),
   msg: optional2(String7),
   code: optional2(String7),
-  "retry-after": optional2(Finite.check(isGreaterThanOrEqualTo2(0)))
+  "retry-after": optional2(NonNegativeFiniteSchema)
 });
 var decodeEnvelope = decodeUnknownOption2(fromJsonString2(envelopeSchema));
 var decodeUriComponent2 = decodeUnknownOption2(StringFromUriComponent);
@@ -33250,20 +33273,14 @@ var RATE_LIMIT_RETRY_BUDGET_MS = toMillis(RATE_LIMIT_RETRY_BUDGET);
 var DEFAULT_RATE_LIMIT_WAIT_MS = 1000;
 var MIN_RATE_LIMIT_WAIT_MS = 100;
 var isRateLimited = (err) => err.status === 429;
-var rateLimitSchedule = () => fromStep(sync2(() => {
-  let state = none2();
-  return (now, err) => {
-    const firstRefusedAt = getOrElse(state, () => now);
-    const waitedMs = now - firstRefusedAt;
-    const remaining = RATE_LIMIT_RETRY_BUDGET_MS - waitedMs;
-    if (!isRateLimited(err) || remaining <= 0) {
-      return done2(millis(waitedMs));
-    }
-    const requested = err.retryAfter === undefined ? DEFAULT_RATE_LIMIT_WAIT_MS : Math.max(err.retryAfter * 1000, MIN_RATE_LIMIT_WAIT_MS);
-    const waitMs = Math.min(requested, remaining);
-    state = some2(firstRefusedAt);
-    return succeed7([millis(waitedMs + waitMs), millis(waitMs)]);
-  };
+var rateLimitSchedule = () => fromStepWithMetadata(succeed7(({ input: err, elapsed }) => {
+  const remaining = RATE_LIMIT_RETRY_BUDGET_MS - elapsed;
+  if (!isRateLimited(err) || remaining <= 0) {
+    return done2(millis(elapsed));
+  }
+  const requested = err.retryAfter === undefined ? DEFAULT_RATE_LIMIT_WAIT_MS : Math.max(err.retryAfter * 1000, MIN_RATE_LIMIT_WAIT_MS);
+  const waitMs = Math.min(requested, remaining);
+  return succeed7([millis(elapsed + waitMs), millis(waitMs)]);
 }));
 var secondsText = (seconds) => `${Math.ceil(seconds * 10) / 10}s`;
 var rateLimitExhausted = (err, waited) => new ZulipApiError({
@@ -33454,7 +33471,6 @@ var historicalReactionSchema = Struct({
   user_id: Int,
   emoji_name: String7
 });
-var epochSecondsSchema = Finite.check(isGreaterThanOrEqualTo2(0));
 var historicalMessageRawSchema = Struct({
   id: Int,
   stream_id: Int,
@@ -33463,7 +33479,7 @@ var historicalMessageRawSchema = Struct({
   sender_full_name: String7,
   subject: NonEmptyString,
   content: String7,
-  timestamp: epochSecondsSchema,
+  timestamp: NonNegativeFiniteSchema,
   reactions: optional2(ArraySchema(historicalReactionSchema))
 });
 var toHistoricalReaction = (r) => ({
@@ -33499,7 +33515,7 @@ var senderMessageSchema = Struct({
   subject: NonEmptyString,
   display_recipient: String7,
   content: String7,
-  timestamp: epochSecondsSchema
+  timestamp: NonNegativeFiniteSchema
 });
 var senderMessagesResponseSchema = Struct({
   result: Literal2("success"),
@@ -34239,8 +34255,7 @@ var stateFilename = (id) => `${id.replace(FILENAME_SAFE, "_")}.json`;
 var QueueStateFileSchema = fromJsonString2(Struct({ queueId: String7, lastEventId: Int }));
 var decodeQueueStateFile = decodeUnknownEffect2(QueueStateFileSchema);
 var encodeQueueStateFile = encodeEffect(QueueStateFileSchema);
-var isNotFound = (error) => error._tag === "PlatformError" && error.reason._tag === "NotFound";
-var readState = (fs, path) => fs.readFileString(path).pipe(flatMap4(decodeQueueStateFile), asSome2, catchIf2(isNotFound, () => succeed7(none2())));
+var readState = (fs, path) => fs.readFileString(path).pipe(flatMap4(decodeQueueStateFile), asSome2, catchReason2("PlatformError", "NotFound", () => succeed7(none2())));
 var createFileQueueStateStore = (deps) => {
   const { dir, fs } = deps;
   const pathFor = (id) => join5(dir, stateFilename(id));
@@ -34484,9 +34499,13 @@ var parseBotName = (raw) => {
 var placeholderShape = /^\$\{[^}]+\}$/;
 var userConfigPlaceholderShape = /^\$\{user_config\.[^}]+\}$/;
 var placeholderMessage = (key, raw) => `${key} value is an unsubstituted placeholder${raw === undefined ? "" : ` (${raw})`} — ` + `the host did not expand it. ` + `Claude Code only substitutes \${user_config.X} (and \${CLAUDE_PLUGIN_ROOT} in args) ` + `in .mcp.json; host-env vars like \${CLAUDE_CODE_SESSION_ID} must be inherited from ` + `the parent environment instead.`;
-var invalidAt = (key, issue) => new ConfigError(new SchemaError(new Pointer([key], issue)));
-var invalid4 = (key, message) => invalidAt(key, new InvalidValue({ message }));
-var rejectPlaceholder = (key) => (self) => self.pipe(mapEffect2((value) => placeholderShape.test(value) ? fail7(invalid4(key, placeholderMessage(key))) : succeed7(value)));
+var invalid4 = (key, message) => new ConfigError(new SchemaError(new Pointer([key], new InvalidValue({ message }))));
+var hostString = (key) => String7.check(makeFilter2((value) => !placeholderShape.test(value) || placeholderMessage(key)));
+var nonEmptyHostString = (key) => String7.check(isNonEmpty({ message: `${key} must not be empty when set` })).pipe(decodeTo2(hostString(key)));
+var required2 = (key) => (self) => option3(self).pipe(mapEffect2(match({
+  onNone: () => fail7(invalid4(key, `${key} is not set`)),
+  onSome: succeed7
+})));
 var formatIssue2 = makeFormatterDefault();
 var renderConfigError = (error) => {
   if (!isSchemaError2(error.cause))
@@ -34494,14 +34513,8 @@ var renderConfigError = (error) => {
   const issue = error.cause.issue;
   return issue._tag === "Pointer" ? `${issue.path.map(String).join(".")}: ${formatIssue2(issue.issue)}` : formatIssue2(issue);
 };
-var requiredBrand = (key, schema, brand2) => {
-  const decode = decodeUnknownResult2(schema);
-  return String8(key).pipe(rejectPlaceholder(key), mapEffect2((value) => match2(decode(value), {
-    onFailure: (error) => fail7(invalidAt(key, error.issue)),
-    onSuccess: (decoded) => succeed7(brand2(decoded))
-  })));
-};
-var nonEmptyString2 = (key) => String8(key).pipe(mapEffect2((value) => value.length > 0 ? succeed7(value) : fail7(invalid4(key, `${key} must not be empty when set`))), rejectPlaceholder(key));
+var requiredBrand = (key, schema2) => schema(hostString(key).pipe(decodeTo2(schema2)), key).pipe(required2(key));
+var nonEmptyString2 = (key) => schema(nonEmptyHostString(key), key);
 var optionalNonEmpty = (key) => option3(nonEmptyString2(key));
 var userConfigString = (key) => option3(String8(key)).pipe(mapEffect2(match({
   onNone: () => succeedNone2,
@@ -34542,21 +34555,12 @@ var optionalBotName = (key) => optionalNonEmpty(key).pipe(mapEffect2(match({
     onSome: succeedSome2
   })
 })));
-var optionalApiKey = (key) => {
-  const decode = decodeUnknownResult2(apiKeySchema);
-  return optionalNonEmpty(key).pipe(mapEffect2(match({
-    onNone: () => succeedNone2,
-    onSome: (raw) => match2(decode(raw), {
-      onFailure: (error) => fail7(invalidAt(key, error.issue)),
-      onSuccess: (value) => succeedSome2(make14(value))
-    })
-  })));
-};
+var optionalApiKey = (key) => option3(schema(nonEmptyHostString(key).pipe(decodeTo2(apiKeySchema)), key)).pipe(map11(map(make14)));
 var botNameConfig = optionalBotName("COMMY_BOT_NAME");
 var envFields = {
-  realmUrl: requiredBrand("ZULIP_SITE", realmUrlSchema, (v) => v),
-  minterEmail: requiredBrand("ZULIP_MINTER_EMAIL", botEmailSchema, (v) => v),
-  minterApiKey: requiredBrand("ZULIP_MINTER_API_KEY", apiKeySchema, (v) => v).pipe(map11(make14)),
+  realmUrl: requiredBrand("ZULIP_SITE", realmUrlSchema),
+  minterEmail: requiredBrand("ZULIP_MINTER_EMAIL", botEmailSchema),
+  minterApiKey: requiredBrand("ZULIP_MINTER_API_KEY", apiKeySchema).pipe(map11(make14)),
   botName: botNameConfig,
   botApiKey: optionalApiKey("COMMY_BOT_API_KEY"),
   subscribe: optionalUserConfig("COMMY_SUBSCRIBE"),
@@ -34602,11 +34606,10 @@ var toParsedEnv = (raw) => {
 var envConfigProvider = (env) => env === undefined ? fromEnv({ preserveEmptyStrings: true }) : fromEnvRecord(env, { preserveEmptyStrings: true });
 var parseEnv = all3(envFields, {
   mode: "result"
-}).pipe(flatMap4((results) => {
-  const outcomes = Object.values(results);
-  const failures = outcomes.flatMap((outcome) => isFailure2(outcome) ? [renderConfigError(outcome.failure)] : []);
-  return isReadonlyArrayNonEmpty(failures) ? fail7(envConfigError(failures)) : fromResult2(all(results)).pipe(orDie2, flatMap4(toParsedEnv));
-}));
+}).pipe(flatMap4((results) => match2(all(results), {
+  onSuccess: toParsedEnv,
+  onFailure: () => fail7(envConfigError(map3(getFailures(Object.values(results)), renderConfigError)))
+})));
 var sanitiseProjectSlug = (raw) => {
   const lowered = raw.toLowerCase();
   const dashed = lowered.replace(/[/_]/g, "-");
@@ -34819,8 +34822,7 @@ var cursorFilename = (id) => {
 };
 var CursorFileSchema = fromJsonString2(Struct({ lastSeenTs: TimestampSchema }));
 var decodeCursorFile = decodeUnknownEffect2(CursorFileSchema);
-var isNotFound2 = (error) => error._tag === "PlatformError" && error.reason._tag === "NotFound";
-var readCursor = (fs, path) => fs.readFileString(path).pipe(flatMap4(decodeCursorFile), map6((file) => some2(file.lastSeenTs)), catchIf2(isNotFound2, () => succeed7(none2())));
+var readCursor = (fs, path) => fs.readFileString(path).pipe(flatMap4(decodeCursorFile), map6((file) => some2(file.lastSeenTs)), catchReason2("PlatformError", "NotFound", () => succeed7(none2())));
 var createFileCursorStore = (deps) => {
   const { dir, fs } = deps;
   const pathFor = (id) => join6(dir, cursorFilename(id));
@@ -36486,7 +36488,7 @@ var createNarrowSet = () => {
 
 // packages/mcp/release-shutdown.ts
 var DEFAULT_TIMEOUT_MS = 5000;
-var raceReleaseAgainstTimeout = (release, timeoutMs = DEFAULT_TIMEOUT_MS) => release.pipe(tapDefect2((defect) => logError(`release failed: ${pretty(die2(defect))}`)), catchDefect2(() => void_3), timeoutOption2(millis(timeoutMs)), flatMap4((result) => isNone2(result) ? logError(`release timed out after ${timeoutMs}ms`) : void_3));
+var raceReleaseAgainstTimeout = (release, timeoutMs = DEFAULT_TIMEOUT_MS) => release.pipe(tapCauseIf2(hasDies2, (cause) => logError(`release failed: ${pretty(cause)}`)), catchDefect2(() => void_3), timeoutOption2(millis(timeoutMs)), flatMap4((result) => isNone2(result) ? logError(`release timed out after ${timeoutMs}ms`) : void_3));
 
 // packages/mcp/subscription-restore.ts
 var isTopicLevel = (intent) => intent.kind !== "channel";
@@ -36539,8 +36541,7 @@ var traceRetiredDiscards = (owner, intents) => forEach2(filter2(intents, isRetir
 var decodeSubscriptionsFile = (owner, raw) => decodeEffect2(SubscriptionsFileSchema)(raw).pipe(tap2((intents) => traceRetiredDiscards(owner, intents)), map6(filter2((intent) => !isRetired(intent))));
 var FILENAME_SAFE3 = /[^a-zA-Z0-9._-]/g;
 var subscriptionFilename = (owner) => `${owner.replace(FILENAME_SAFE3, "_")}.json`;
-var isNotFound3 = (error) => error._tag === "PlatformError" && error.reason._tag === "NotFound";
-var readSubscriptions = (fs, owner, path) => fs.readFileString(path).pipe(flatMap4((raw) => decodeSubscriptionsFile(owner, raw)), asSome2, catchIf2(isNotFound3, () => succeed7(none2())));
+var readSubscriptions = (fs, owner, path) => fs.readFileString(path).pipe(flatMap4((raw) => decodeSubscriptionsFile(owner, raw)), asSome2, catchReason2("PlatformError", "NotFound", () => succeed7(none2())));
 var createFileSubscriptionStore = (deps) => {
   const { dir, fs, owner } = deps;
   const pathFor = (key) => join7(dir, subscriptionFilename(key));

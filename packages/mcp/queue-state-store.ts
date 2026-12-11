@@ -78,9 +78,6 @@ const QueueStateFileSchema = Schema.fromJsonString(
 const decodeQueueStateFile = Schema.decodeUnknownEffect(QueueStateFileSchema)
 const encodeQueueStateFile = Schema.encodeEffect(QueueStateFileSchema)
 
-const isNotFound = (error: PlatformError | Schema.SchemaError): boolean =>
-  error._tag === 'PlatformError' && error.reason._tag === 'NotFound'
-
 /**
  * Read and decode the state file at `path`. A missing file becomes
  * `Option.none`; a present-but-unparseable file fails with the decode's
@@ -93,7 +90,9 @@ const readState = (
   fs.readFileString(path).pipe(
     Effect.flatMap(decodeQueueStateFile),
     Effect.asSome,
-    Effect.catchIf(isNotFound, () => Effect.succeed(Option.none<EventQueueCursor>())),
+    Effect.catchReason('PlatformError', 'NotFound', () =>
+      Effect.succeed(Option.none<EventQueueCursor>()),
+    ),
   )
 
 export const createFileQueueStateStore = (deps: FileQueueStateStoreDeps): QueueStateStore => {

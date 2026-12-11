@@ -1,4 +1,5 @@
 import { messageOf } from '@commy/core/messageOf'
+import { NonNegativeFiniteSchema } from '@commy/core/ports'
 import {
   Cause,
   Data,
@@ -94,7 +95,7 @@ const envelopeSchema = Schema.Struct({
   result: Schema.optional(Schema.Literals(['success', 'error'])),
   msg: Schema.optional(Schema.String),
   code: Schema.optional(Schema.String),
-  'retry-after': Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+  'retry-after': Schema.optional(NonNegativeFiniteSchema),
 })
 
 type Envelope = typeof envelopeSchema.Type
@@ -201,9 +202,6 @@ const MIN_RATE_LIMIT_WAIT_MS = 100
 
 const isRateLimited = (err: ZulipApiError): boolean => err.status === 429
 
-/** When the realm first refused this call, so the budget counts every attempt's own time too. */
-type RateLimitState = Option.Option<number>
-
 /**
  * Custom Schedule consumed by `Effect.retry` to implement the time-budgeted
  * 429 recovery. The schedule reads each `ZulipApiError` that
@@ -219,27 +217,23 @@ type RateLimitState = Option.Option<number>
  * real timers) for policy assertions.
  */
 export const rateLimitSchedule = (): Schedule.Schedule<Duration.Duration, ZulipApiError> =>
-  Schedule.fromStep(
-    Effect.sync(() => {
-      let state: RateLimitState = Option.none()
-      return (now: number, err: ZulipApiError) => {
-        const firstRefusedAt = Option.getOrElse(state, () => now)
-        const waitedMs = now - firstRefusedAt
-        const remaining = RATE_LIMIT_RETRY_BUDGET_MS - waitedMs
-        if (!isRateLimited(err) || remaining <= 0) {
-          return Cause.done(Duration.millis(waitedMs))
-        }
-        const requested =
-          err.retryAfter === undefined
-            ? DEFAULT_RATE_LIMIT_WAIT_MS
-            : Math.max(err.retryAfter * 1_000, MIN_RATE_LIMIT_WAIT_MS)
-        const waitMs = Math.min(requested, remaining)
-        state = Option.some(firstRefusedAt)
-        return Effect.succeed([Duration.millis(waitedMs + waitMs), Duration.millis(waitMs)] as [
-          Duration.Duration,
-          Duration.Duration,
-        ])
+  Schedule.fromStepWithMetadata(
+    Effect.succeed(({ input: err, elapsed }: Schedule.InputMetadata<ZulipApiError>) => {
+      // `elapsed` counts from the first refusal, so the budget covers every
+      // attempt's own time as well as the waits between them.
+      const remaining = RATE_LIMIT_RETRY_BUDGET_MS - elapsed
+      if (!isRateLimited(err) || remaining <= 0) {
+        return Cause.done(Duration.millis(elapsed))
       }
+      const requested =
+        err.retryAfter === undefined
+          ? DEFAULT_RATE_LIMIT_WAIT_MS
+          : Math.max(err.retryAfter * 1_000, MIN_RATE_LIMIT_WAIT_MS)
+      const waitMs = Math.min(requested, remaining)
+      return Effect.succeed([Duration.millis(elapsed + waitMs), Duration.millis(waitMs)] as [
+        Duration.Duration,
+        Duration.Duration,
+      ])
     }),
   )
 

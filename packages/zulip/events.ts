@@ -35,6 +35,7 @@ import {
   decodeThreadName,
   decodeTimestamp,
   mentionsIdentity,
+  NonNegativeFiniteSchema,
 } from '@commy/core/ports'
 import { Duration, Effect, Equal, Option, Ref, Result, Schedule, Schema, Stream } from 'effect'
 import type { ZulipApiError, ZulipHttp } from './http.ts'
@@ -329,7 +330,7 @@ export const zulipMessageContentSchema = Schema.Struct({
   display_recipient: Schema.String,
   subject: Schema.NonEmptyString,
   content: Schema.String,
-  timestamp: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  timestamp: NonNegativeFiniteSchema,
 })
 const decodeZulipMessageContent = Schema.decodeUnknownEffect(zulipMessageContentSchema)
 

@@ -11,7 +11,7 @@ const DEFAULT_TIMEOUT_MS = 5000
  *   - exceeded budget        → "release timed out after <N>ms"
  *   - threw / defected       → "release failed: <Cause.pretty>"
  *
- * `Effect.tapDefect` renders a thrown release via `Cause.pretty`, then
+ * `Effect.tapCauseIf` renders a thrown release's cause via `Cause.pretty`, then
  * `Effect.catchDefect` recovers it to void so a failed release never
  * aborts the surrounding shutdown — the substrate layer's `close()`
  * finalizer must still run regardless. `Effect.timeoutOption`
@@ -40,8 +40,8 @@ export const raceReleaseAgainstTimeout = (
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
 ): Effect.Effect<void> =>
   release.pipe(
-    Effect.tapDefect((defect) =>
-      Effect.logError(`release failed: ${Cause.pretty(Cause.die(defect))}`),
+    Effect.tapCauseIf(Cause.hasDies, (cause) =>
+      Effect.logError(`release failed: ${Cause.pretty(cause)}`),
     ),
     Effect.catchDefect(() => Effect.void),
     Effect.timeoutOption(Duration.millis(timeoutMs)),

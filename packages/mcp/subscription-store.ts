@@ -155,9 +155,6 @@ const FILENAME_SAFE = /[^a-zA-Z0-9._-]/g
  */
 const subscriptionFilename = (owner: string): string => `${owner.replace(FILENAME_SAFE, '_')}.json`
 
-const isNotFound = (error: PlatformError | Schema.SchemaError): boolean =>
-  error._tag === 'PlatformError' && error.reason._tag === 'NotFound'
-
 /**
  * Read and decode the subscription file at `path`. A missing file becomes
  * `Option.none`; a present-but-unparseable file fails with the decode's
@@ -174,7 +171,9 @@ const readSubscriptions = (
   fs.readFileString(path).pipe(
     Effect.flatMap((raw) => decodeSubscriptionsFile(owner, raw)),
     Effect.asSome,
-    Effect.catchIf(isNotFound, () => Effect.succeed(Option.none<ReadonlyArray<SubscribeIntent>>())),
+    Effect.catchReason('PlatformError', 'NotFound', () =>
+      Effect.succeed(Option.none<ReadonlyArray<SubscribeIntent>>()),
+    ),
   )
 
 export const createFileSubscriptionStore = (deps: FileSubscriptionStoreDeps): SubscriptionStore => {

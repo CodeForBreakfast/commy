@@ -74,6 +74,15 @@ test('parseEnv fails with EnvConfigError when all required vars are missing', ()
     }),
   ))
 
+test('parseEnv says a missing required var is not set', () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { ZULIP_SITE: _zulipSite, ...rest } = fullEnv
+      const err = yield* expectParseEnvError(rest)
+      expect(err.message).toContain('ZULIP_SITE: ZULIP_SITE is not set')
+    }),
+  ))
+
 test('parseEnv fails with EnvConfigError when only ZULIP_SITE is missing', () =>
   Effect.runPromise(
     Effect.gen(function* () {

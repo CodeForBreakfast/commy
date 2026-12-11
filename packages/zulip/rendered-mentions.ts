@@ -1,5 +1,5 @@
 import { decodeGroupName, Mention } from '@commy/core/ports'
-import { Array as Arr, Data, Effect, Equal, Option, Result, type Schema } from 'effect'
+import { Array as Arr, Data, Effect, Equal, Filter, Option, Result, type Schema } from 'effect'
 import type { ZulipApiError } from './http.ts'
 import type { MentionDirectory } from './mentions.ts'
 import { mayMention, type RenderedContentLookup } from './rendered-content.ts'
@@ -101,8 +101,9 @@ const classifySpan = (
  * Spans that are not mentions — Zulip renders plenty — yield nothing.
  */
 export const mentionSpans = (rendered: string): ReadonlyArray<MentionSpan> =>
-  Arr.getSomes(
-    Arr.map([...rendered.matchAll(SPAN_TAG)], ([, rawAttributes, text]) =>
+  Arr.filterMap(
+    [...rendered.matchAll(SPAN_TAG)],
+    Filter.fromPredicateOption(([, rawAttributes, text]) =>
       classifySpan(attributesOf(rawAttributes ?? ''), text ?? ''),
     ),
   )
