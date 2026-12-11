@@ -90,7 +90,7 @@ adapter's manual-DI config (comms-ui2).
 | Smell | What it is | Native shape | Docs slug |
 |---|---|---|---|
 | `oop-construction` | `new`-able class deriving state, methods return Effect | `make` Effect, or `Context.Service`+`Layer` | requirements-management/ |
-| `manual-di` | dependency as constructor arg / config field / **threaded param** (incl. a `ConfigProvider`/env/clock/client source parameterised so prod & tests share one path) | declare in `R` via `yield* Tag`; **provide a real Layer in prod and a fixture Layer at the test boundary** — `ConfigProvider.fromEnv`-in-prod / `fromEnvRecord`-in-tests, never threaded | requirements-management/ |
+| `manual-di` | dependency as constructor arg / config field / **threaded param** (incl. a `ConfigProvider`/env/clock/client source parameterised so prod & tests share one path) | declare in `R` via `yield* Service`; **provide a real Layer in prod and a fixture Layer at the test boundary** — `ConfigProvider.fromEnv`-in-prod / `fromEnvRecord`-in-tests through `ConfigProvider.layer` or `Effect.provideService`, never threaded | requirements-management/ |
 | `throw-in-effect` | `throw` / throwing brand / `*Sync` inside an Effect-returning fn | `Effect.fail` / `Data.TaggedError` / `Schema.decodeUnknownEffect` | error-management/expected-errors |
 | `internal-bridge` | `run*`/`tryPromise`/`decodeUnknownSync` at an internal seam | run only at the app edge; `HttpClient` at the network edge | getting-started/running-effects |
 | `mutable-state` | reassigned `let`/field as state across an Effect boundary | `Ref` / `SynchronizedRef` | state-management/ |
@@ -113,7 +113,7 @@ at the gate; a refuted true smell is invisible. Each finding carries `blastRadiu
 | `nullable-return` | `T \| null` / `\| undefined` as "maybe absent" | `Option<T>` (`Option.fromNullishOr` + combinators) | data-types/option |
 | `sentinel-or-throw` | sentinel (`-1`/`''`/`null`) or `throw` for expected absence in a **pure/sync** fn | `Option` / `Result` | data-types/result |
 | `flag-stringly-state` | booleans + optional fields, or ad-hoc string tags, allowing illegal states | `Data.taggedEnum` + `Match.exhaustive` | data-types/data |
-| `bare-primitive` | domain value as bare `string`/`number`, constraints enforced ad hoc | branded / refined type (`Schema.brand`, `Brand`, `Schema.NonEmptyString`…) | code-style/branded-types |
+| `bare-primitive` | domain value as bare `string`/`number`, constraints enforced ad hoc | branded / refined type (`Schema.brand`, `Brand.nominal`, `Schema.NonEmptyString`…) | code-style/branded-types |
 | `in-place-mutation` | `push`/`splice`/`sort`/property writes building **pure data** | immutable build / persistent `Chunk`/`HashMap` / plain `readonly` objects | data-types/chunk |
 | `hand-equality` | field-by-field or `JSON.stringify` equality / stringified dedup | `Equal.equals` over plain objects, which Effect 4 compares by value, or `Data.Class` (value equality + `Hash`) | trait/equal |
 | `data-first-helper` | helper wrapped in `(x) => f(cfg, x)` inside `pipe` because its signature is data-first | data-last (curried) signature / `dual` — clean `pipe` composition | code-style/dual |
@@ -149,7 +149,7 @@ question and must be checked before flagging.
 |---|---|---|---|
 | `sequential-not-concurrent` | independent effects run one-after-another (latency = sum, not max) | `Effect.all`/`forEach` with `{ concurrency }` — *only* when genuinely independent | concurrency/basic-concurrency |
 | `unbounded-fanout` | `concurrency:"unbounded"` / fork-per-item over an externally-sized collection on a shared service | a **bounded** `{ concurrency: n }` / `Semaphore` (Zulip rate-limit hazard) | concurrency/basic-concurrency |
-| `unsupervised-fork` | bare `Effect.forkChild` — fiber not scoped/joined, failures + interruption lost | `forkScoped` / `forkDetach` with failures observed; often `Effect.all`/`race` | concurrency/fibers |
+| `unsupervised-fork` | forked fiber never joined/awaited, so failures are lost; a `forkChild` cut off when its short-lived parent ends; a `forkDetach` with no handle, which leaks | `forkScoped` / `forkIn` / `FiberSet` with failures observed; `forkDetach` only for work that must outlive its parent, handle held; often `Effect.all`/`race` | concurrency/fibers |
 | `unvalidated-boundary` | untrusted external data via `as`/`JSON.parse` with **no** decode | `Schema.decodeUnknownEffect` at the edge | schema/getting-started |
 | `untyped-error-channel` | `E` is `Error`/`unknown`/string, or `Effect.catch`/`orDie`/`ignore` swallows a recoverable typed failure | tagged `Data.TaggedError` union + `catchTag`/`Match`; handle, don't downgrade | error-management/two-error-types |
 

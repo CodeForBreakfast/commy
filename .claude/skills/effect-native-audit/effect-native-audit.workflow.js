@@ -87,11 +87,11 @@ const STRUCTURAL_SMELLS = [
     key: 'manual-di',
     grep: "a dependency (httpClient, clock, logger, db, client, ConfigProvider/config source, env object) carried as a constructor arg or as a field/parameter on a config/options object, resolved at one layer and threaded down — INCLUDING a provider parameterised so the SAME code path takes the real value in prod and a fixture in tests (e.g. a layer/function taking an `env`/`provider` arg fed the real source in prod and a fixture in tests)",
     smell:
-      'A dependency carried as a constructor argument, config-object field, or threaded parameter instead of provided through the Effect DI mechanism (declared in the requirements R channel, provided by a Layer). Composition is manual DI threading, not `yield* Tag` / Layer provision, so the requirement is not type-enforced — the thing can be built without its dependency. This is GENERAL, not config-specific: the idiomatic way to provide ANY dependency is a real Layer in prod and a fixture Layer at the TEST boundary — never a parameter threaded through the construction path to unify the two. A telltale instance is a `ConfigProvider` (or any env / clock / client / logger source) parameterised so prod passes the real source and tests pass a fixture through the SAME function: prod should provide the real source directly (e.g. `ConfigProvider.fromEnv`, the live service Layer) and tests should override at their OWN boundary (e.g. `ConfigProvider.fromEnvRecord` via `ConfigProvider.layer`, a fixture service Layer). The threaded parameter, an `as`-cast that reads the raw source in prod (`process.env as EnvLike`), and any converter that exists only to feed the unified path are all artifacts of the smell.',
+      'A dependency carried as a constructor argument, config-object field, or threaded parameter instead of provided through the Effect DI mechanism (declared in the requirements R channel, provided by a Layer). Composition is manual DI threading, not `yield* Service` / Layer provision, so the requirement is not type-enforced — the thing can be built without its dependency. This is GENERAL, not config-specific: the idiomatic way to provide ANY dependency is a real Layer in prod and a fixture Layer at the TEST boundary — never a parameter threaded through the construction path to unify the two. A telltale instance is a `ConfigProvider` (or any env / clock / client / logger source) parameterised so prod passes the real source and tests pass a fixture through the SAME function: prod should provide the real source directly (e.g. `ConfigProvider.fromEnv`, the live service Layer) and tests should override at their OWN boundary (e.g. `ConfigProvider.fromEnvRecord` via `ConfigProvider.layer` or `Effect.provideService(ConfigProvider.ConfigProvider, …)`, a fixture service Layer). The threaded parameter, an `as`-cast that reads the raw source in prod (`process.env as EnvLike`), and any converter that exists only to feed the unified path are all artifacts of the smell.',
     nativeShape:
-      'Provide the dependency via the Effect DI mechanism, splitting prod and test at the EDGE rather than threading a parameter: prod composes the real Layer (`ConfigProvider.layer(ConfigProvider.fromEnv())`, the live `Context.Service` service Layer); tests override at the test boundary (`ConfigProvider.layer(ConfigProvider.fromEnvRecord(fixture))`, a fixture Layer). The construction Effect.gen does `const dep = yield* DepTag`; the dependency leaves the config/constructor/parameter list; composition cannot type-check without a Layer providing it. (Canonicals: HttpClient as a ZulipAdapterConfig field, comms-ui2 Part B; a ConfigProvider threaded as an `env` parameter instead of `fromEnv`-in-prod / `fromEnvRecord`-in-tests.)',
+      'Provide the dependency via the Effect DI mechanism, splitting prod and test at the EDGE rather than threading a parameter: prod composes the real Layer (`ConfigProvider.layer(ConfigProvider.fromEnv())`, the live `Context.Service` service Layer); tests override at the test boundary (`ConfigProvider.layer(ConfigProvider.fromEnvRecord(fixture))` or `Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnvRecord(fixture))`, a fixture Layer). The construction Effect.gen does `const dep = yield* Dep`; the dependency leaves the config/constructor/parameter list; composition cannot type-check without a Layer providing it. (Canonicals: HttpClient as a ZulipAdapterConfig field, comms-ui2 Part B; a ConfigProvider threaded as an `env` parameter instead of `fromEnv`-in-prod / `fromEnvRecord`-in-tests.)',
     docs: 'requirements-management',
-    nativeRef: 'Effect requirements channel (R), Context.Service, Layer, ConfigProvider.layer, ConfigProvider.fromEnv / fromEnvRecord',
+    nativeRef: 'Effect requirements channel (R), Context.Service, Layer, ConfigProvider.layer, Effect.provideService(ConfigProvider.ConfigProvider, …), ConfigProvider.fromEnv / fromEnvRecord',
   },
   {
     key: 'throw-in-effect',
@@ -185,9 +185,9 @@ const MODELLING_SMELLS = [
     smell:
       'A domain concept with real constraints (a channel id, an auth token, a URL, a non-empty name, a positive count) typed as bare `string`/`number`, so nothing stops an arbitrary string flowing where a validated one is required, and validation is re-checked (or forgotten) at each use site. The type carries no guarantee.',
     nativeShape:
-      'A branded / refined type: Schema.brand or Brand.nominal for a nominal distinction, Schema.NonEmptyString / Schema.isPattern / Schema.URLFromString / Schema.Int+Schema.isGreaterThan(0) for a refinement decoded once at the boundary, returning Effect<Brand, Schema.SchemaError>. Interior code then receives the guarantee in its type. NOTE: a transient local string with no domain meaning is not this smell.',
+      'A branded / refined type: Schema.brand, or Brand.nominal for a nominal distinction with no runtime check; Schema.NonEmptyString / Schema.URLFromString / Schema.String.check(Schema.isPattern(re)) / Schema.Int.check(Schema.isGreaterThan(0)) for a refinement decoded once at the boundary, returning Effect<Brand, Schema.SchemaError>. Interior code then receives the guarantee in its type. NOTE: a transient local string with no domain meaning is not this smell.',
     docs: 'code-style/branded-types',
-    nativeRef: 'Schema.brand, Brand.nominal/make, Schema.NonEmptyString/isPattern/URLFromString',
+    nativeRef: 'Schema.brand, Brand.nominal, Schema.NonEmptyString/URLFromString, Schema.check with isPattern/isGreaterThan',
   },
   {
     key: 'in-place-mutation',
@@ -256,13 +256,13 @@ const BEHAVIOUR_SMELLS = [
   },
   {
     key: 'unsupervised-fork',
-    grep: "Effect.forkChild / Effect.forkDetach-less background work: a bare Effect.forkChild whose Fiber is neither joined, awaited, nor scoped, so its lifetime is not bound to anything and its failures/interruption go nowhere",
+    grep: "background work forked and left unobserved: a bare Effect.forkChild / Effect.forkDetach whose Fiber is never joined or awaited, so its failure goes nowhere; a forkChild inside a short-lived parent, whose work is interrupted when the parent ends; or a forkDetach with no handle kept, so nothing ever interrupts it",
     smell:
-      'A fiber started with bare `Effect.forkChild` that is not bound to a scope and whose result is never joined/awaited — its lifetime is unmanaged, its failure is silently dropped, and it may outlive or leak past the work that spawned it (or be interrupted without its cleanup running).',
+      'A fiber forked and never joined or awaited, so its failure is silently dropped (v4 has no forkWithErrorHandler). A bare `Effect.forkChild` is supervised by its parent and interrupted when the parent ends, so inside a short-lived parent its work is silently cut off. A bare `Effect.forkDetach` is not supervised: with no handle kept and no interrupt, it outlives the work that spawned it and leaks.',
     nativeShape:
-      'Bind the fiber\'s lifetime: Effect.forkScoped (tied to the enclosing Scope, interrupted on scope close) or Effect.forkDetach for a deliberate long-lived background fiber, with its failures observed (Fiber.join / Fiber.await, or a supervised pattern). Often the real intent is Effect.all/race, not a manual fork at all. NOTE: a fork that IS already scoped/detached with handled failures is fine.',
+      'Bind the fiber to the lifetime it needs, with its failures observed (Fiber.join / Fiber.await, or FiberSet.join and its FiberMap / FiberHandle siblings): Effect.forkScoped or Effect.forkIn (interrupted when that Scope closes), or a FiberSet / FiberMap / FiberHandle for a managed set of background fibers. Keep Effect.forkDetach for work that must deliberately outlive its parent, with its handle held and its exit observed. Often the real intent is Effect.all/race, not a manual fork at all. NOTE: a fork whose lifetime is already bound and whose failures are handled is fine.',
     docs: 'concurrency/fibers',
-    nativeRef: 'Effect.forkScoped, Effect.forkDetach, Fiber.join/await, Effect.all/race',
+    nativeRef: 'Effect.forkScoped, Effect.forkIn, FiberSet / FiberMap / FiberHandle, Effect.forkDetach, Fiber.join/await, Effect.all/race',
   },
   {
     key: 'unvalidated-boundary',
@@ -300,7 +300,7 @@ const FINDING_FIELDS = {
   line: { type: 'number', description: 'first line of the rolled-our-own block' },
   kind: { type: 'string', enum: ['native-replacement', 'idiom', 'structural', 'modelling', 'behaviour'] },
   rolled: { type: 'string', description: 'what our code does today — the rolled helper, or for kind=structural the current OOP/imperative shape, or for kind=modelling the current data/state representation, or for kind=behaviour the current concurrency/failure/trust behaviour' },
-  native: { type: 'string', description: 'the Effect form it maps to — a helper like Schedule.exponential, or for kind=structural the Effect-native shape (make Effect, Tag+Layer, acquireRelease...), or for kind=modelling the honest representation (Option, Data.taggedEnum, branded type...), or for kind=behaviour the native dynamic form (Effect.all { concurrency }, forkScoped, Schema.decodeUnknownEffect, tagged E)' },
+  native: { type: 'string', description: 'the Effect form it maps to — a helper like Schedule.exponential, or for kind=structural the Effect-native shape (make Effect, Service+Layer, acquireRelease...), or for kind=modelling the honest representation (Option, Data.taggedEnum, branded type...), or for kind=behaviour the native dynamic form (Effect.all { concurrency }, forkScoped, Schema.decodeUnknownEffect, tagged E)' },
   confidence: { type: 'string', enum: ['high', 'low'] },
   why: { type: 'string', description: 'docs-grounded justification that the swap/rewrite preserves behaviour' },
   sourceRef: { type: 'string', description: 'Effect source path + export, or for kind=structural/modelling/behaviour the native API the shape uses' },
@@ -682,7 +682,7 @@ REFUTE (refuted=true) only when one of these holds — the smell is not real. Th
   This is THE common false positive — verify the dependency before confirming.
 - unbounded-fanout: refute if the collection is provably small/fixed, or the concurrent work touches
   no shared/contended resource (no rate-limit hazard).
-- unsupervised-fork: refute if the fork is ALREADY forkScoped/forkDetach with its failures observed,
+- unsupervised-fork: refute if the fork is ALREADY bound (forkScoped/forkIn/FiberSet, or a forkDetach whose handle is held) with its failures observed,
   or the result IS joined/awaited.
 - unvalidated-boundary: refute if the data source is genuinely trusted/internal (already decoded
   upstream), the cast is to a type the program owns end-to-end, OR a *Sync decode actually exists

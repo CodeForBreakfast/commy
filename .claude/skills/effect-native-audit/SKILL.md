@@ -33,7 +33,7 @@ Sweep the codebase on **four axes** for code that isn't Effect-native — three
 - **Behaviour** (dynamics) — native-but-*misused* or policy code: how effects
   **run**, **fail**, and what they **trust**. Independent effects run sequentially
   that could be `Effect.all`-concurrent, an unbounded fan-out onto a shared service
-  (the Zulip rate-limit hazard), a bare `Effect.forkChild` whose fiber leaks, untrusted
+  (the Zulip rate-limit hazard), a forked fiber whose failure nobody observes, untrusted
   data crossing the edge via `as`/`JSON.parse` with no `Schema` decode, an `E`
   channel typed `Error`/`unknown` or an `Effect.catch` that swallows a recoverable
   failure. The construct is already Effect-native — the smell is the *policy*. Each
