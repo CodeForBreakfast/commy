@@ -170,7 +170,7 @@ wheels = [
 
 [[package]]
 name = "commy-hermes"
-version = "0.26.6"
+version = "0.27.0"
 source = { editable = "." }
 
 [package.dev-dependencies]
