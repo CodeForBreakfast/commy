@@ -24,7 +24,7 @@
     },
     "clients/claude-code": {
       "name": "commy-plugin",
-      "version": "0.26.6",
+      "version": "0.27.0",
       "dependencies": {
         "@commy/mcp": "workspace:*",
       },
@@ -39,7 +39,7 @@
     },
     "packages/mcp": {
       "name": "@commy/mcp",
-      "version": "0.26.6",
+      "version": "0.27.0",
       "dependencies": {
         "@commy/core": "workspace:*",
         "@commy/zulip": "workspace:*",
