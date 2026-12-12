@@ -39,7 +39,7 @@
   "devDependencies": {
     "@commy/testing": "workspace:*",
     "@biomejs/biome": "2.6.10",
-    "@effect/tsgo": "0.75.0",
+    "@effect/tsgo": "0.76.0",
     "bun-types": "1.4.5",
     "turbo": "2.11.13",
     "typescript": "7.0.2"
