@@ -26,9 +26,9 @@
     "@commy/mcp": "workspace:*",
     "@commy/memory": "workspace:*",
     "@commy/zulip": "workspace:*",
-    "@effect/platform-node": "4.2.0",
+    "@effect/platform-node": "4.2.1",
     "@modelcontextprotocol/sdk": "1.32.2",
-    "effect": "4.2.0"
+    "effect": "4.2.1"
   },
   "overrides": {
     "hono": "^4.13.23",
