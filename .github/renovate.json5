@@ -32,6 +32,20 @@
   // dependency — otherwise its updates would go unmanaged.
   ignorePaths: ["packages/core/package.json"],
 
+  // The release workflow upgrades the publish CLI with an exact
+  // `npm install -g npm@<version>`. No built-in manager reads that line, so
+  // this one does, and the packageRules below (age gate, minor/major hold)
+  // apply to it like any other dependency.
+  customManagers: [
+    {
+      customType: "regex",
+      managerFilePatterns: ["/^\\.github/workflows/release\\.yml$/"],
+      matchStrings: ["npm install -g npm@(?<currentValue>\\S+)"],
+      depNameTemplate: "npm",
+      datasourceTemplate: "npm",
+    },
+  ],
+
   packageRules: [
     {
       // Supply-chain-attack protection: never act on a release until it has

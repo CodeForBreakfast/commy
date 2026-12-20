@@ -148,7 +148,8 @@ jobs:
       # rather than `@latest`: a publish run is exactly when grabbing the newest
       # release blind would defeat the supply-chain caution this repo's pinning
       # buys — and any npm >= 11.5.1 satisfies OIDC, so this floor never needs
-      # to move on its own. Bump it deliberately when a newer npm is wanted.
+      # to move on its own. Renovate moves it through a custom manager in
+      # .github/renovate.json5, behind the repo's 7-day release-age gate.
       - name: Upgrade npm for trusted publishing
         run: npm install -g npm@11.17.0
       # No NODE_AUTH_TOKEN: with id-token write + a registered trusted publisher,
