@@ -151,7 +151,7 @@ jobs:
       # to move on its own. Renovate moves it through a custom manager in
       # .github/renovate.json5, behind the repo's 7-day release-age gate.
       - name: Upgrade npm for trusted publishing
-        run: npm install -g npm@11.17.0
+        run: npm install -g npm@11.21.3
       # No NODE_AUTH_TOKEN: with id-token write + a registered trusted publisher,
       # npm exchanges the OIDC token itself and attaches provenance by default.
       # This step stays in release.yml (filename unchanged) — the OIDC pin is on
