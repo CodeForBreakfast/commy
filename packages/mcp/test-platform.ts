@@ -4,6 +4,7 @@ import type { FileSystem } from 'effect'
 import { ConfigProvider, Effect, Layer, Option } from 'effect'
 import type { ChildProcessSpawner } from 'effect/process'
 import { envConfigProvider } from './bootstrap.ts'
+import { CallHandOverTag } from './call-hand-over.ts'
 import { type QueueStateStore, QueueStateStoreTag } from './queue-state-store.ts'
 import type { SessionIdValue } from './session-id.ts'
 
@@ -54,6 +55,15 @@ export const createInMemoryQueueStateStore = (): QueueStateStore => {
       }),
   }
 }
+
+/**
+ * For the boot tests whose calls carry the session in their arguments. The
+ * live one would sweep the runner's own state home.
+ */
+export const noCallHandOverLayer: Layer.Layer<CallHandOverTag> = Layer.succeed(CallHandOverTag, {
+  take: () => Effect.succeedNone,
+  sweep: Effect.void,
+})
 
 /**
  * The boot-time store every substituted-adapter harness needs and none of them

@@ -34369,7 +34369,7 @@ var seatMoved = () => new UnboundEphemeralSession({
   message: "commy: this seat has moved to a newer session, so work started for an " + "earlier session no longer binds."
 });
 var unboundStub = Object.assign(() => fail7(new UnboundEphemeralSession({
-  message: "commy: ephemeral mode requires a session_id. In Claude Code the " + "plugin's PreToolUse hook hands it over beside the call, and nothing " + "arrived for this one. For non-CC clients, pass session_id " + "explicitly in the tool call arguments."
+  message: "commy: ephemeral mode requires a session_id. In Claude Code the " + "plugin's PreToolUse hook hands it over beside the call, and nothing " + "arrived for this one: either the hook failed, or this Claude Code " + "does not name the call in its request metadata. For non-CC clients, " + "pass session_id explicitly in the tool call arguments."
 })), {
   current: () => {
     return;
@@ -34740,13 +34740,20 @@ var decodeCallMeta = decodeUnknownOption2(Struct({
   "claudecode/toolUseId": String7.check(isPattern2(/^[\w-]+$/))
 }));
 var ABANDONED_AFTER = days(7);
+
+class CallHandOverTag extends Service()("CallHandOver") {
+}
 var createCallHandOver = (deps) => {
   const { dir, fs } = deps;
-  const takeFile = (path) => fs.readFileString(path).pipe(tap2(() => fs.remove(path)), flatMap4(decodeCallingSession), catchReason2("PlatformError", "NotFound", () => succeed7({})));
+  const readIfLeft = (path) => fs.readFileString(path).pipe(asSome2, catchReason2("PlatformError", "NotFound", () => succeedNone2));
+  const takeFile = (path) => readIfLeft(path).pipe(tap2(() => ignore2(fs.remove(path))), flatMap4(match({
+    onNone: () => succeedNone2,
+    onSome: (contents) => asSome2(decodeCallingSession(contents))
+  })));
   const removeIfAbandoned = (path, now) => fs.stat(path).pipe(flatMap4(({ mtime }) => exists(mtime, (written) => now - written.getTime() > toMillis(ABANDONED_AFTER)) ? fs.remove(path) : void_3), catchReason2("PlatformError", "NotFound", () => void_3));
   return {
     take: (meta) => match(decodeCallMeta(meta), {
-      onNone: () => succeed7({}),
+      onNone: () => succeedNone2,
       onSome: (call) => takeFile(join6(dir, call["claudecode/toolUseId"]))
     }),
     sweep: all3([currentTimeMillis2, fs.readDirectory(dir)]).pipe(flatMap4(([now, names]) => forEach2(names, (name) => removeIfAbandoned(join6(dir, name), now), {
@@ -34756,6 +34763,7 @@ var createCallHandOver = (deps) => {
   };
 };
 var callHandOverDirConfig = commyStateDirConfig("calls");
+var FileCallHandOverLive = effect(CallHandOverTag, all3([FileSystem, orDie2(callHandOverDirConfig)]).pipe(map6(([fs, dir]) => createCallHandOver({ dir, fs }))));
 
 // packages/mcp/events.ts
 var IDENTITY_ID_META_KEYS = ["sender_id", "by_id"];
@@ -37486,8 +37494,11 @@ var registerTools = (server, deps) => {
       throw new Error(`${def.name}: unknown argument(s): ${unknownKeys.join(", ")}. Valid arguments: ${advertisedKeys.join(", ")}`);
     }
     try {
-      const handedOver = deps.takeHandOver === undefined ? {} : await runEdge(deps.takeHandOver(request.params._meta));
-      const structuredContent = await def.handler({ ...args, ...handedOver });
+      const handedOver = deps.takeHandOver === undefined || def.hostSuppliedArgs === undefined ? none2() : await runEdge(deps.takeHandOver(request.params._meta));
+      const structuredContent = await def.handler({
+        ...args,
+        ...getOrElse(handedOver, () => ({}))
+      });
       return {
         content: [{ type: "text", text: JSON.stringify(structuredContent) }],
         structuredContent
@@ -37563,10 +37574,7 @@ var makeProgram = (params = {}) => scoped2(gen2(function* () {
   yield* reportNothingToResume;
   const feedSessionId = (sessionId) => succeed5(sessionIdDeferred, sessionId).pipe(asVoid2);
   const fs = yield* FileSystem;
-  const callHandOver = createCallHandOver({
-    dir: yield* orDie2(callHandOverDirConfig),
-    fs
-  });
+  const callHandOver = yield* CallHandOverTag;
   yield* callHandOver.sweep.pipe(catch_2((error) => logWarning(`commy plugin: could not sweep abandoned calls: ${error.message}`)), forkScoped2);
   for (const [name, base] of [
     ["COMMY_DOWNLOAD_DIR", parsed.downloadDir],
@@ -37674,7 +37682,7 @@ var makeProgram = (params = {}) => scoped2(gen2(function* () {
     ensureSessionSubscriptions,
     persistSessionSubscriptions,
     feedSessionId,
-    takeHandOver: callHandOver.take,
+    takeHandOver: parsed.botName === undefined ? callHandOver.take : (meta) => callHandOver.take(meta).pipe(orElseSucceed2(() => none2())),
     canEditMessages,
     downloadFile: (ref) => gen2(function* () {
       const result = yield* adapter.downloadFile(ref);
@@ -37766,7 +37774,7 @@ var makeProgram = (params = {}) => scoped2(gen2(function* () {
   });
   yield* raceFirst2(parsed.botName !== undefined ? signInPersistentSeat(parsed.botName).pipe(andThen2(serve)) : parsed.subscribe !== undefined ? signInEphemeralSeat.pipe(andThen2(serve)) : serve, params.shutdownSignal ?? never2);
 }));
-var AppLayer = mergeAll2(ZulipAdapterLive, FileCursorStoreLive, FileSubscriptionStoreLive, stderrLoggerLayer).pipe(provideMerge(FileQueueStateStoreLive), provideMerge(SessionIdLive), provideMerge(ResumeOutcomeLive), provideMerge(SessionBinderLive));
+var AppLayer = mergeAll2(ZulipAdapterLive, FileCursorStoreLive, FileSubscriptionStoreLive, FileCallHandOverLive, stderrLoggerLayer).pipe(provideMerge(FileQueueStateStoreLive), provideMerge(SessionIdLive), provideMerge(ResumeOutcomeLive), provideMerge(SessionBinderLive));
 var PlatformLive = mergeAll2(layer(envConfigProvider()), layer13, layer12);
 var MainLive = provideMerge(AppLayer, PlatformLive);
 var clientDisconnect = (stdin) => callback2((resume) => {

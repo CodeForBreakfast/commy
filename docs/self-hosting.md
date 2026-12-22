@@ -258,7 +258,7 @@ Claude Code seats are unaffected: Claude Code puts `CLAUDE_CODE_SESSION_ID` in
 the MCP child's environment at spawn, so the id is known before the seat's first
 subscribe, and the plugin's hook hands over the current id with each call. The
 hook and the server meet in `$XDG_STATE_HOME/commy/calls`, so both must see the
-same `XDG_STATE_HOME`, and it must be writable.
+same `XDG_STATE_HOME`, which must be a writable absolute path.
 
 ## Inbound is host work
 

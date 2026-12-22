@@ -4,10 +4,10 @@ import hooks from './hooks.json'
 
 const PLUGIN_SLUG = 'commy'
 const EXPECTED_PREFIX = `mcp__plugin_${PLUGIN_SLUG}_${PLUGIN_SLUG}__`
-// Every tool the matcher must stamp. `edit_message` was missing here for as
+// Every tool the matcher must cover. `edit_message` was missing here for as
 // long as the list was hand-kept; `subscribe` / `unsubscribe` join it because
 // declaring interest now mints (comms-g5zh.3). The set-level invariant —
-// matcher == the tools whose schema declares session_id — is asserted in
+// matcher == the tools that accept a session_id — is asserted in
 // `hooks-manifest.test.ts`; this list is the per-name spelling check.
 const ATTRIBUTION_TOOLS = [
   ['post'],
@@ -67,7 +67,7 @@ test('matcher does not match arbitrary other MCP tools (no over-broad capture)',
   const re = new RegExp(`^${matcher}$`)
   expect(re.test('mcp__plugin_discord_discord__reply')).toBe(false)
   // `subscribe` used to stand here as the example of a tool the matcher must
-  // NOT capture. It is now stamped deliberately (comms-g5zh.3 — subscribe
+  // NOT capture. It is now covered deliberately (comms-g5zh.3 — subscribe
   // mints), so the guarantee is restated against a tool that genuinely never
   // binds: `read_thread` is a read, and a read never mints.
   expect(re.test(`${EXPECTED_PREFIX}read_thread`)).toBe(false)

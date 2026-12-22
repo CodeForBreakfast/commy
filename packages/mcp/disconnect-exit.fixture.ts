@@ -30,7 +30,7 @@ import { clientDisconnect, makeProgram } from './server.ts'
 import { SessionBinderLive } from './session-binder.ts'
 import { SessionIdLive } from './session-id.ts'
 import { SubscriptionStoreTag } from './subscription-store.ts'
-import { testBootStoresLayer } from './test-platform.ts'
+import { noCallHandOverLayer, testBootStoresLayer } from './test-platform.ts'
 
 const inMemoryCursorStore = {
   read: () => Effect.succeedNone,
@@ -82,6 +82,7 @@ NodeRuntime.runMain(
           Layer.succeed(CursorStoreTag, inMemoryCursorStore),
           Layer.succeed(SubscriptionStoreTag, inMemorySubscriptionStore),
           testBootStoresLayer(),
+          noCallHandOverLayer,
           SessionIdLive,
           SessionBinderLive,
           ResumeOutcomeLive,

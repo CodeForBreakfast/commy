@@ -1,5 +1,15 @@
 import { join } from 'node:path'
-import { Clock, type Config, Duration, Effect, type FileSystem, Option, Schema } from 'effect'
+import {
+  Clock,
+  type Config,
+  Context,
+  Duration,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Schema,
+} from 'effect'
 import type { PlatformError } from 'effect/PlatformError'
 import { commyStateDirConfig } from './state-home.ts'
 
@@ -13,8 +23,7 @@ const CallingSession = Schema.Struct({
   cwd: Schema.optionalKey(Schema.String),
 })
 
-/** Empty when nothing was handed over. */
-export type HandedOver = Partial<typeof CallingSession.Type>
+export type CallingSession = typeof CallingSession.Type
 
 const decodeCallingSession = Schema.decodeUnknownEffect(Schema.fromJsonString(CallingSession))
 
@@ -38,10 +47,16 @@ export interface CallHandOver {
    * has a file of its own, so concurrent sessions and subagents cannot take
    * each other's.
    */
-  take(meta: unknown): Effect.Effect<HandedOver, PlatformError | Schema.SchemaError>
+  take(
+    meta: unknown,
+  ): Effect.Effect<Option.Option<CallingSession>, PlatformError | Schema.SchemaError>
   /** Remove what was left for calls that were refused and so never arrived. */
   readonly sweep: Effect.Effect<void, PlatformError>
 }
+
+export class CallHandOverTag extends Context.Service<CallHandOverTag, CallHandOver>()(
+  'CallHandOver',
+) {}
 
 export const createCallHandOver = (deps: {
   readonly dir: string
@@ -49,11 +64,23 @@ export const createCallHandOver = (deps: {
 }): CallHandOver => {
   const { dir, fs } = deps
 
-  const takeFile = (path: string): Effect.Effect<HandedOver, PlatformError | Schema.SchemaError> =>
+  const readIfLeft = (path: string): Effect.Effect<Option.Option<string>, PlatformError> =>
     fs.readFileString(path).pipe(
-      Effect.tap(() => fs.remove(path)),
-      Effect.flatMap(decodeCallingSession),
-      Effect.catchReason('PlatformError', 'NotFound', () => Effect.succeed({})),
+      Effect.asSome,
+      Effect.catchReason('PlatformError', 'NotFound', () => Effect.succeedNone),
+    )
+
+  // A file that will not go is the sweep's to remove, not a reason to refuse
+  // the call.
+  const takeFile = (path: string) =>
+    readIfLeft(path).pipe(
+      Effect.tap(() => Effect.ignore(fs.remove(path))),
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.succeedNone,
+          onSome: (contents) => Effect.asSome(decodeCallingSession(contents)),
+        }),
+      ),
     )
 
   const removeIfAbandoned = (path: string, now: number): Effect.Effect<void, PlatformError> =>
@@ -72,7 +99,7 @@ export const createCallHandOver = (deps: {
   return {
     take: (meta) =>
       Option.match(decodeCallMeta(meta), {
-        onNone: () => Effect.succeed({}),
+        onNone: () => Effect.succeedNone,
         onSome: (call) => takeFile(join(dir, call['claudecode/toolUseId'])),
       }),
     sweep: Effect.all([Clock.currentTimeMillis, fs.readDirectory(dir)]).pipe(
@@ -89,3 +116,11 @@ export const createCallHandOver = (deps: {
 
 /** The plugin's hook resolves the same directory in `hooks/hand-over-call.ts`. */
 export const callHandOverDirConfig: Config.Config<string> = commyStateDirConfig('calls')
+
+export const FileCallHandOverLive: Layer.Layer<CallHandOverTag, never, FileSystem.FileSystem> =
+  Layer.effect(
+    CallHandOverTag,
+    Effect.all([FileSystem.FileSystem, Effect.orDie(callHandOverDirConfig)]).pipe(
+      Effect.map(([fs, dir]) => createCallHandOver({ dir, fs })),
+    ),
+  )

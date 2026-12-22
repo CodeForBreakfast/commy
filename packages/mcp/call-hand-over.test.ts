@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, expect, test } from 'bun:test'
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -11,7 +12,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { NodeServices } from '@effect/platform-node'
-import { Effect, FileSystem } from 'effect'
+import { Effect, FileSystem, Option } from 'effect'
 import { type CallHandOver, createCallHandOver } from './call-hand-over.ts'
 
 const root = mkdtempSync(join(tmpdir(), 'commy-call-hand-over-'))
@@ -37,12 +38,11 @@ test('a call takes what was left for it, once', async () => {
   leave('toolu_a', JSON.stringify({ session_id: 'a', cwd: '/a' }))
   leave('toolu_b', JSON.stringify({ session_id: 'b' }))
 
-  expect(await withHandOver((h) => h.take(metaFor('toolu_a')))).toEqual({
-    session_id: 'a',
-    cwd: '/a',
-  })
+  expect(await withHandOver((h) => h.take(metaFor('toolu_a')))).toEqual(
+    Option.some({ session_id: 'a', cwd: '/a' }),
+  )
   expect(readdirSync(dir)).toEqual(['toolu_b'])
-  expect(await withHandOver((h) => h.take(metaFor('toolu_a')))).toEqual({})
+  expect(await withHandOver((h) => h.take(metaFor('toolu_a')))).toEqual(Option.none())
 })
 
 test.each([
@@ -50,15 +50,27 @@ test.each([
   ['metadata naming no call', { progressToken: 2 }],
   ['a call nothing was left for', metaFor('toolu_unknown')],
 ])('%s takes nothing', async (_, meta) => {
-  expect(await withHandOver((h) => h.take(meta))).toEqual({})
+  expect(await withHandOver((h) => h.take(meta))).toEqual(Option.none())
 })
 
 test('a call id that is a path cannot reach a file outside the directory', async () => {
   const outside = join(root, 'outside')
   writeFileSync(outside, JSON.stringify({ session_id: 'a' }))
 
-  expect(await withHandOver((h) => h.take(metaFor('../outside')))).toEqual({})
+  expect(await withHandOver((h) => h.take(metaFor('../outside')))).toEqual(Option.none())
   expect(existsSync(outside)).toBe(true)
+})
+
+test('a file that cannot be removed is still taken', async () => {
+  leave('toolu_a', JSON.stringify({ session_id: 'a' }))
+  chmodSync(dir, 0o500)
+  try {
+    expect(await withHandOver((h) => h.take(metaFor('toolu_a')))).toEqual(
+      Option.some({ session_id: 'a' }),
+    )
+  } finally {
+    chmodSync(dir, 0o700)
+  }
 })
 
 test('a file that does not hold a session fails the call rather than passing for no session', async () => {

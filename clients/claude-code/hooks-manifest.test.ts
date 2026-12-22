@@ -43,7 +43,7 @@ import hooksManifest from './hooks/hooks.json'
  * (`setThreadResolved`, `setChannelDescription`), which no line-wise scan
  * resolves honestly. `adapterVerbsReachingBoundHttp` below guards the pin, so a
  * verb that joins or leaves the seam fails this suite rather than silently
- * widening the set a tool has to be stamped for.
+ * widening the set a tool has to be covered for.
  */
 const BOUND_VERBS = [
   'post',
@@ -130,7 +130,7 @@ const ATTACHMENT_DEP_ADAPTER_MEMBER: Readonly<Record<string, string>> = {
  * Tools that reach `boundHttp` through an inbox verb while sitting outside the
  * matcher, so the hook never runs for them and the bind seam sees no session id.
  *
- * EMPTY, and it has to stay that way. An unstamped inbox verb cannot inherit an
+ * EMPTY, and it has to stay that way. An uncovered inbox verb cannot inherit an
  * earlier call's seat, because `boundHttp` consults the binder on every call
  * and refuses outright when the context carries no session id. It simply FAILS.
  *
@@ -432,17 +432,17 @@ test('the tools reaching a bound attachment verb are exactly upload_file', async
 // every binding path — the failure mode comms-65nj recorded, where a guard
 // filed in May 2026 against exactly this drift stayed green for eight months
 // because its compared set was scoped one level too low.
-test('the tools that bind via an inbox verb but are unstamped are exactly the recorded set', async () => {
+test('the tools that bind via an inbox verb but are outside the matcher are exactly the recorded set', async () => {
   const facts = toolFactsFromToolsSource(await toolsSource())
   const matched = alternationToolsFromMatcher(handOverMatcher(hooksManifest))
-  const unstamped = [...facts]
+  const uncovered = [...facts]
     .filter(([, f]) =>
       [...f.inboxVerbs].some((v) => (BOUND_INBOX_VERBS as ReadonlyArray<string>).includes(v)),
     )
     .map(([name]) => name)
     .filter((name) => !matched.has(name))
     .sort()
-  expect(unstamped).toEqual([...G5ZH3_MATCHER_PENDING])
+  expect(uncovered).toEqual([...G5ZH3_MATCHER_PENDING])
 })
 
 test('the matcher carries no tool that never reaches boundHttp and never binds', async () => {
@@ -450,7 +450,7 @@ test('the matcher carries no tool that never reaches boundHttp and never binds',
   const matched = alternationToolsFromMatcher(handOverMatcher(hooksManifest))
   // `current_identity` is in the matcher without reaching boundHttp: it reads
   // the binding passively and feeds the session-id deferred by asking. That is
-  // a legitimate reason to be stamped, so it is named rather than derived.
+  // a legitimate reason to be covered, so it is named rather than derived.
   const orphans = [...matched]
     .filter((name) => name !== 'current_identity')
     .filter((name) => {
@@ -458,7 +458,7 @@ test('the matcher carries no tool that never reaches boundHttp and never binds',
       if (f === undefined) return true
       // Any receiver counts. A tool binds through the publisher verbs, the
       // inbox verbs or an attachment dep; asking only about the first would
-      // call a legitimately-stamped `subscribe` an orphan.
+      // call a legitimately covered `subscribe` an orphan.
       return (
         ![...f.verbs].some((v) => (BOUND_VERBS as ReadonlyArray<string>).includes(v)) &&
         ![...f.inboxVerbs].some((v) => (BOUND_INBOX_VERBS as ReadonlyArray<string>).includes(v)) &&

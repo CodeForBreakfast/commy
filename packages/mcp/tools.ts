@@ -216,7 +216,7 @@ export interface RegisterToolsDeps {
   ) => Effect.Effect<void>
   /**
    * Persist the current narrow set after a `subscribe`/`unsubscribe`
-   * mutation. Id-blind: the session_id is never stamped on these calls, so
+   * mutation. Id-blind: these handlers never read the call's session_id, so
    * the persist polls the shared session-id deferred internally and writes
    * only when the id is already known — no argument crosses this seam.
    * Best-effort — never fails the tool call. A bare lazy Effect (not a
@@ -227,9 +227,9 @@ export interface RegisterToolsDeps {
   readonly persistSessionSubscriptions?: Effect.Effect<void>
   /**
    * Hand a call's session_id to the shared session-id `Deferred`
-   * (comms-k7cv). Every hooked tool (post/edit_message/react/unreact/
-   * current_identity) feeds it; the feed is idempotent (first-writer-wins), so
-   * the first hooked call of the MCP child fills the deferred for every awaiter.
+   * (comms-k7cv). Every call that carries one feeds it; the feed is idempotent
+   * (first-writer-wins), so the first such call of the MCP child fills the
+   * deferred for every awaiter.
    * The boot feeder in `server.ts` fills it earlier when the host injects
    * `CLAUDE_CODE_SESSION_ID`; this per-call feed covers a host that doesn't.
    * Omitted in tests that don't exercise the session-id latch.
@@ -530,8 +530,8 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
    * twelve Claude Code's PreToolUse matcher covers today, but the two sets are
    * separate questions and are allowed to differ: this one also serves the
    * non-CC ephemeral host that supplies the UUID itself, which is a
-   * listen-first seat's only route to an identity. A host stamping the arg on
-   * a tool CC never stamps must not be told the argument is unknown.
+   * listen-first seat's only route to an identity. A host supplying the arg to
+   * a tool the matcher leaves out must not be told the argument is unknown.
    *
    * The value is a UUID. A raw value that isn't routes through the cache's
    * unbound stub rather than minting a malformed `cc-<project>-<garbage>`
@@ -1456,7 +1456,7 @@ export const registerTools = (server: Server, deps: RegisterToolsDeps): ToolsCac
     const args = (request.params.arguments ?? {}) as Readonly<Record<string, unknown>>
     // Two sets, and the difference between them is the point. What the tool
     // ADVERTISES is what a caller may write; what it ACCEPTS additionally
-    // includes the arguments the host stamps in out of band. So the guard
+    // includes the arguments a host supplies out of band. So the guard
     // admits `hostSuppliedArgs` while the error still names only the advertised
     // ones — an unknown-argument message that listed `session_id` as valid
     // would put the parameter back on the surface this removed it from.
@@ -1470,10 +1470,13 @@ export const registerTools = (server: Server, deps: RegisterToolsDeps): ToolsCac
     }
     try {
       const handedOver =
-        deps.takeHandOver === undefined
-          ? {}
+        deps.takeHandOver === undefined || def.hostSuppliedArgs === undefined
+          ? Option.none()
           : await runEdge(deps.takeHandOver(request.params._meta))
-      const structuredContent = await def.handler({ ...args, ...handedOver })
+      const structuredContent = await def.handler({
+        ...args,
+        ...Option.getOrElse(handedOver, () => ({})),
+      })
       return {
         content: [{ type: 'text' as const, text: JSON.stringify(structuredContent) }],
         structuredContent: structuredContent as Record<string, unknown>,

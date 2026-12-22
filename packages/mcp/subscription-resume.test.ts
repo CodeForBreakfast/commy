@@ -33,7 +33,7 @@ import { registerTools } from './tools.ts'
 // session_id becoming known: `restoreSubscriptions` is forked once at boot and
 // parks on the session-bound store's internal `Deferred.await` until any source
 // fills the shared session-id — the boot-env feeder for a listen-only seat, or a
-// stamped tool call carrying the id. No session_id threads through its signature;
+// tool call carrying the id. No session_id threads through its signature;
 // filling the shared deferred is the whole trigger.
 //
 // Because restore loads asynchronously, subscribe/unsubscribe deltas can arrive
@@ -304,8 +304,7 @@ test('a seat with no realm rows and no topic record comes back empty', () =>
 
 // The persist path: subscribe/unsubscribe write the current narrow-set
 // snapshot to the session-keyed store after each mutation. But the
-// PreToolUse matcher never stamps `session_id` on subscribe/unsubscribe, so
-// persist cannot read the id from its own args — it must be id-blind. It polls
+// persist seam takes no session id, so it must be id-blind. It polls
 // the shared session-id deferred and writes only when the id is already known
 // (fed by the boot-env feeder or a prior hooked tool call), no-op otherwise.
 // Writing unconditionally would park on the store's `Deferred.await` for a
@@ -383,9 +382,9 @@ const buildPersistRig = (): Effect.Effect<PersistRig, never, Scope.Scope> =>
 // id-blind subscribe because a subscription was written under the SHARED MINTER
 // and needed no identity of its own. comms-g5zh.3 retires that: a subscription
 // is realm state under the seat's own principal, so subscribe mints, and the
-// matcher now stamps it. The reversal is deliberate and ratified (Graeme,
+// matcher now covers it. The reversal is deliberate and ratified (Graeme,
 // 2026-07-31); see the commit message.
-test('subscribe carries a stamped session_id and persists the snapshot under it', () =>
+test('subscribe carries a session_id and persists the snapshot under it', () =>
   Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
@@ -414,7 +413,7 @@ test('subscribe carrying no session_id is refused promptly rather than parking',
     Effect.scoped(
       Effect.gen(function* () {
         const rig = yield* buildPersistRig()
-        // No stamped id and an UNFED deferred: a non-CC host that supplies
+        // No id on the call and an UNFED deferred: a non-CC host that supplies
         // neither. Declaring interest needs a principal to hold the
         // subscription, and this seat cannot name one — so the seam refuses.
         //

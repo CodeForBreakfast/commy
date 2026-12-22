@@ -191,8 +191,9 @@ const unboundStub: EnsureBound<UnboundEphemeralSession> = Object.assign(
         message:
           'commy: ephemeral mode requires a session_id. In Claude Code the ' +
           "plugin's PreToolUse hook hands it over beside the call, and nothing " +
-          'arrived for this one. For non-CC clients, pass session_id ' +
-          'explicitly in the tool call arguments.',
+          'arrived for this one: either the hook failed, or this Claude Code ' +
+          'does not name the call in its request metadata. For non-CC clients, ' +
+          'pass session_id explicitly in the tool call arguments.',
       }),
     ),
   {

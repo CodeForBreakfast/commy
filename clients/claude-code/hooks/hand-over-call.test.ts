@@ -1,5 +1,13 @@
 import { afterAll, beforeEach, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -91,4 +99,23 @@ test.each([
 ])('an event with %s leaves nothing and lets the call go ahead', async (_, stdin) => {
   expect(await runHook(stdin)).toBe('')
   expect(existsSync(join(stateHome, 'commy'))).toBe(false)
+})
+
+test('a state home that cannot be written fails the hook without the exit code that blocks a call', async () => {
+  const notADirectory = join(stateHome, 'file')
+  writeFileSync(notADirectory, '')
+  const proc = Bun.spawn(['node', HOOK], {
+    stdin: new Blob([event()]),
+    stdout: 'pipe',
+    stderr: 'pipe',
+    env: { PATH: process.env['PATH'] ?? '', XDG_STATE_HOME: notADirectory },
+  })
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+  expect(stdout).toBe('')
+  expect(stderr).toContain('ENOTDIR')
+  expect(exitCode).toBe(1)
 })

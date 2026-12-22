@@ -14,6 +14,10 @@ floor is set by the PreToolUse hook, which relies on node's native TypeScript
 type-stripping to run its `.ts` entrypoint directly.) Bun and Nix are how this
 repo is *developed*, not how the plugin *runs* — neither is needed to consume it.
 
+A Claude Code that names each call in its MCP request metadata, as
+`claudecode/toolUseId`. Version 2.1.355 does. Without it, an ephemeral seat has
+no identity to post under, and its calls are refused with an error that says so.
+
 The plugin carries its server as `bundle/server.js`, a single file with every
 dependency inlined, and its `.mcp.json` starts it with `node`, with `cwd` set to
 `${CLAUDE_PLUGIN_ROOT}`. Nothing is fetched from npm when a session starts, and

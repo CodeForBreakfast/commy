@@ -42,7 +42,7 @@
  * session where the server looks, those tests are what notice.
  */
 import { afterAll, expect, test } from 'bun:test'
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { captureLogger } from '@commy/core/logging'
@@ -51,6 +51,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { Deferred, Effect, Layer, Option, Predicate, Ref, Stream } from 'effect'
 import { parseEnv, substrateAdapterLayer } from './bootstrap.ts'
+import { FileCallHandOverLive } from './call-hand-over.ts'
 import { CursorStoreTag } from './cursor-store.ts'
 import { completeAsSubstrate } from './memory-substrate.ts'
 import { ResumeOutcome as ResumeOutcomeTag } from './resume-outcome.ts'
@@ -68,6 +69,7 @@ const HOOKS_MANIFEST_PATH = join(PLUGIN_ROOT, 'hooks', 'hooks.json')
 
 /** The state home every session on one machine shares. */
 const STATE_HOME = mkdtempSync(join(tmpdir(), 'commy-deployed-state-'))
+const CALLS_DIR = join(STATE_HOME, 'commy', 'calls')
 afterAll(() => rmSync(STATE_HOME, { recursive: true, force: true }))
 
 /** Claude Code namespaces a plugin's MCP tools; the matchers are written against this shape. */
@@ -260,6 +262,7 @@ const bootDeployedSeat = async (
             Layer.succeed(ResumeOutcomeTag, resumeOutcome),
             Layer.succeed(SessionBinderTag, binderRef),
             testBootStoresLayer(),
+            FileCallHandOverLive,
             captureLogger([]),
           ),
           testPlatformLayer({ ...CLAUDE_CODE_CHILD_ENV, ...restart.env }),
@@ -346,16 +349,15 @@ const manifestWithoutPostInMatcher = (manifest: HooksManifest): HooksManifest =>
 test('a call leaves nothing behind once the server has taken what was handed over', async () => {
   const cwd = nonRepoCwd()
   const seat = await bootDeployedSeat(await readShippedHooksManifest())
-  const calls = join(STATE_HOME, 'commy', 'calls')
   try {
     const send = await seat.prepareCall(
       'post',
       { channel_name: 'home', body: 'hello' },
       { sessionId: SID_CONVERSATION, cwd: cwd.path },
     )
-    expect(readdirSync(calls)).toHaveLength(1)
+    expect(readdirSync(CALLS_DIR)).toHaveLength(1)
     await send()
-    expect(readdirSync(calls)).toEqual([])
+    expect(readdirSync(CALLS_DIR)).toEqual([])
   } finally {
     await seat.shutdown()
     cwd.remove()
@@ -421,6 +423,62 @@ test('a session keeps its seat when its cwd changes, and /clear then names the n
   } finally {
     await seat.shutdown()
     cwd.remove()
+  }
+})
+
+/** Truncate every hand-over now waiting, as a hook that ran out of disk would. */
+const truncateWaitingHandOvers = () => {
+  for (const name of readdirSync(CALLS_DIR)) writeFileSync(join(CALLS_DIR, name), '')
+}
+
+test('an unreadable hand-over refuses an ephemeral call, even one that names a session itself', async () => {
+  const cwd = nonRepoCwd()
+  const seat = await bootDeployedSeat(await readShippedHooksManifest())
+  try {
+    const send = await seat.prepareCall(
+      'post',
+      { channel_name: 'home', body: 'never sent', session_id: SID_AFTER_CLEAR },
+      { sessionId: SID_CONVERSATION, cwd: cwd.path },
+    )
+    truncateWaitingHandOvers()
+    expect(await refusalMessage(send())).toContain('SchemaError')
+    expect(await seat.boundName()).toBeUndefined()
+  } finally {
+    await seat.shutdown()
+    cwd.remove()
+  }
+})
+
+test('an unreadable hand-over does not refuse a persistent seat, which needs none', async () => {
+  const cwd = nonRepoCwd()
+  const seat = await bootDeployedSeat(await readShippedHooksManifest(), {
+    env: { COMMY_BOT_NAME: 'configured-bot' },
+  })
+  try {
+    const send = await seat.prepareCall(
+      'post',
+      { channel_name: 'home', body: 'hello' },
+      { sessionId: SID_CONVERSATION, cwd: cwd.path },
+    )
+    truncateWaitingHandOvers()
+    expect((await send()).isError).toBeFalsy()
+    expect(await seat.boundName()).toBe('configured-bot')
+  } finally {
+    await seat.shutdown()
+    cwd.remove()
+  }
+})
+
+test('booting removes what an abandoned call left behind', async () => {
+  const abandoned = join(CALLS_DIR, 'toolu_abandoned')
+  writeFileSync(abandoned, '{}')
+  utimesSync(abandoned, 0, 0)
+  const seat = await bootDeployedSeat(await readShippedHooksManifest())
+  try {
+    for (let i = 0; i < 200 && readdirSync(CALLS_DIR).length > 0; i++) await Bun.sleep(10)
+    expect(readdirSync(CALLS_DIR)).toEqual([])
+  } finally {
+    await seat.shutdown()
   }
 })
 

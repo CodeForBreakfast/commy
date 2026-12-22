@@ -47,7 +47,7 @@ import {
   subscribeFromEnv,
   ZulipAdapterLive,
 } from './bootstrap.ts'
-import { callHandOverDirConfig, createCallHandOver } from './call-hand-over.ts'
+import { CallHandOverTag, FileCallHandOverLive } from './call-hand-over.ts'
 import { catchUpChannels } from './channels-catch-up.ts'
 import { CursorStoreTag, FileCursorStoreLive } from './cursor-store.ts'
 import { createEnsureBound } from './ensure-bound.ts'
@@ -446,6 +446,7 @@ export const makeProgram = (
   | SubstrateAdapter
   | CursorStoreTag
   | SubscriptionStoreTag
+  | CallHandOverTag
   | QueueStateStoreTag
   | SessionIdTag
   | ResumeOutcomeTag
@@ -540,10 +541,7 @@ export const makeProgram = (
       // captured once from context (NodeServices.layer, provided in the
       // app layer) instead of self-providing a platform layer per call.
       const fs = yield* FileSystem.FileSystem
-      const callHandOver = createCallHandOver({
-        dir: yield* Effect.orDie(callHandOverDirConfig),
-        fs,
-      })
+      const callHandOver = yield* CallHandOverTag
       yield* callHandOver.sweep.pipe(
         Effect.catch((error) =>
           Effect.logWarning(`commy plugin: could not sweep abandoned calls: ${error.message}`),
@@ -742,7 +740,7 @@ export const makeProgram = (
         Effect.provide(loggerLayer),
       )
       // An ephemeral seat's record is keyed on its session id, and
-      // subscribe/unsubscribe never carry one, so poll the shared deferred
+      // subscribe/unsubscribe do not read the one they carry, so poll the shared deferred
       // rather than await it — write the snapshot only when the id is already
       // known (fed by the boot-env feeder or a prior hooked call), no-op
       // otherwise. Awaiting instead would park the user's call on a
@@ -981,7 +979,12 @@ export const makeProgram = (
         ensureSessionSubscriptions,
         persistSessionSubscriptions,
         feedSessionId,
-        takeHandOver: callHandOver.take,
+        // A persistent seat's identity does not depend on the calling session,
+        // so a hand-over it cannot read is no reason to refuse the call.
+        takeHandOver:
+          parsed.botName === undefined
+            ? callHandOver.take
+            : (meta) => callHandOver.take(meta).pipe(Effect.orElseSucceed(() => Option.none())),
         canEditMessages,
         downloadFile: (ref) =>
           Effect.gen(function* () {
@@ -1237,6 +1240,7 @@ const AppLayer: Layer.Layer<
   | SubstrateAdapter
   | CursorStoreTag
   | SubscriptionStoreTag
+  | CallHandOverTag
   | SessionIdTag
   | QueueStateStoreTag
   | ResumeOutcomeTag
@@ -1247,6 +1251,7 @@ const AppLayer: Layer.Layer<
   ZulipAdapterLive,
   FileCursorStoreLive,
   FileSubscriptionStoreLive,
+  FileCallHandOverLive,
   stderrLoggerLayer,
 ).pipe(
   Layer.provideMerge(FileQueueStateStoreLive),
@@ -1292,6 +1297,7 @@ export const MainLive: Layer.Layer<
   | SubstrateAdapter
   | CursorStoreTag
   | SubscriptionStoreTag
+  | CallHandOverTag
   | QueueStateStoreTag
   | SessionIdTag
   | ResumeOutcomeTag

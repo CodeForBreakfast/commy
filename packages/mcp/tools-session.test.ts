@@ -178,7 +178,7 @@ test('current_identity with a non-UUID session_id returns unbound', () =>
     ),
   ))
 
-// The obtaining side (comms-k7cv.4): every PreToolUse-stamped tool hands its
+// The obtaining side (comms-k7cv.4): every tool the PreToolUse matcher covers hands its
 // session_id to the shared SessionId deferred via the `feedSessionId` dep.
 // current_identity is the load-bearing case — a passive read that feeds
 // WITHOUT acquiring, so a listen-only-ish seat that only calls current_identity
@@ -376,7 +376,7 @@ test('current_identity without session_id returns unbound, even when a prior ses
     Effect.scoped(
       Effect.gen(function* () {
         // After a session has bound an identity, a current_identity call from a
-        // *different* conversation whose hook fails to inject session_id must not
+        // *different* conversation whose hook fails to hand its id over must not
         // surface the prior session's seat. Reads unbound — the fresh conversation
         // will mint its own seat on its first attribution call.
         const rig = yield* buildSessionRig()
