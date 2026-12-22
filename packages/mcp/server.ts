@@ -1217,8 +1217,8 @@ export const makeProgram = (
 /**
  * Production app Layer: the substrate adapter (Zulip,
  * `close()` as a finalizer), the file-backed cursor store, the file-backed
- * subscription store, the shared session-id `Deferred`, and the stderr
- * logger. Reads `HttpClient` +
+ * subscription store, the per-call hand-over from the plugin's hook, the
+ * shared session-id `Deferred`, and the stderr logger. Reads `HttpClient` +
  * `FileSystem` from context — the platform layers are fed in once at the
  * edge so the Zulip adapter and stores inject the held services
  * at construction rather than self-providing a layer per call. The

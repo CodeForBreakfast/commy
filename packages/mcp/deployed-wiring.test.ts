@@ -42,7 +42,7 @@
  * session where the server looks, those tests are what notice.
  */
 import { afterAll, expect, test } from 'bun:test'
-import { mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { captureLogger } from '@commy/core/logging'
@@ -471,6 +471,7 @@ test('an unreadable hand-over does not refuse a persistent seat, which needs non
 
 test('booting removes what an abandoned call left behind', async () => {
   const abandoned = join(CALLS_DIR, 'toolu_abandoned')
+  mkdirSync(CALLS_DIR, { recursive: true })
   writeFileSync(abandoned, '{}')
   utimesSync(abandoned, 0, 0)
   const seat = await bootDeployedSeat(await readShippedHooksManifest())

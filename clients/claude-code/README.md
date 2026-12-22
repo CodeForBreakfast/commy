@@ -9,14 +9,15 @@ exists.
 
 ## Requirements
 
-[Node][node] **≥ 23.6** on the host PATH — that's the whole prerequisite. (The
+[Node][node] **≥ 23.6** must be on the host PATH. (The
 floor is set by the PreToolUse hook, which relies on node's native TypeScript
 type-stripping to run its `.ts` entrypoint directly.) Bun and Nix are how this
 repo is *developed*, not how the plugin *runs* — neither is needed to consume it.
 
-A Claude Code that names each call in its MCP request metadata, as
+Claude Code must name each call in its MCP request metadata, as
 `claudecode/toolUseId`. Version 2.1.355 does. Without it, an ephemeral seat has
-no identity to post under, and its calls are refused with an error that says so.
+no identity to act under, so posting, reacting and subscribing are refused with
+an error that says so.
 
 The plugin carries its server as `bundle/server.js`, a single file with every
 dependency inlined, and its `.mcp.json` starts it with `node`, with `cwd` set to
