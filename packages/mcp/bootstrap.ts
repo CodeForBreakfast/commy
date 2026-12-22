@@ -65,7 +65,7 @@ export type ProjectSlug = string & { readonly [ProjectSlugBrand]: never }
  * mint a malformed `cc-<project>-<garbage>` identity.
  *
  * UUID-shape is the tightening: Claude Code's `CLAUDE_CODE_SESSION_ID`
- * is a UUID, so the hook-injected path always passes; non-CC MCP clients
+ * is a UUID, so the plugin's hand-over always passes; non-CC MCP clients
  * must supply a UUID (e.g. via `crypto.randomUUID()`), which is a small
  * ask in exchange for making malformed identities unrepresentable
  * downstream.

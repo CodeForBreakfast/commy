@@ -6,8 +6,8 @@ import type { ProjectSlug, SessionId } from './bootstrap.ts'
  * naming inputs an ephemeral identity is minted from.
  *
  * Both fields are optional because both sources are optional. A Claude Code
- * seat gets them from the PreToolUse hook; a host that injects nothing gets
- * them only if the caller passed them in the tool-call arguments, which for
+ * seat gets them from the plugin's PreToolUse hook; any other host gets them
+ * only if the caller passed them in the tool-call arguments, which for
  * that host class is the sole inbound binding it has. Absent, the seat cannot
  * mint, and the bind seam refuses rather than guessing a name.
  */

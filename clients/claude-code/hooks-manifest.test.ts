@@ -3,8 +3,8 @@ import { expect, test } from 'bun:test'
 import hooksManifest from './hooks/hooks.json'
 
 /**
- * The PreToolUse hook in `hooks/hooks.json` injects `session_id` (and `cwd`)
- * into MCP tool args before the call reaches the server. Its matcher is a
+ * The PreToolUse hook in `hooks/hooks.json` hands `session_id` (and `cwd`) over
+ * beside a call before the call reaches the server. Its matcher is a
  * hand-curated alternation over tool names.
  *
  * WHAT THIS ASSERTS, and why it changed (comms-g5zh.1). It used to derive
@@ -24,7 +24,7 @@ import hooksManifest from './hooks/hooks.json'
  * RECEIVES, NOT DECLARES (comms-tg70). The rule used to say DECLARE, and traced
  * a `session_id` property on the tool's advertised `inputSchema`. No tool
  * declares one now: `session_id` is host plumbing the model has no way to fill,
- * so it is supplied into `arguments` and accepted by the guard without being
+ * so it is supplied by the host and accepted by the guard without being
  * advertised (`ToolDef.hostSuppliedArgs`). What a bound-path tool must have is
  * unchanged in substance — the id has to REACH it — so the trace moved to the
  * accept-side marker.
@@ -128,7 +128,7 @@ const ATTACHMENT_DEP_ADAPTER_MEMBER: Readonly<Record<string, string>> = {
 
 /**
  * Tools that reach `boundHttp` through an inbox verb while sitting outside the
- * matcher, so the hook never stamps them and the bind seam sees no session id.
+ * matcher, so the hook never runs for them and the bind seam sees no session id.
  *
  * EMPTY, and it has to stay that way. An unstamped inbox verb cannot inherit an
  * earlier call's seat, because `boundHttp` consults the binder on every call
@@ -146,7 +146,7 @@ const G5ZH3_MATCHER_PENDING = [] as const
 
 /**
  * Every tool that accepts a host-supplied `session_id`. TWELVE, the same twelve
- * the PreToolUse matcher stamps today — but the two sets answer different
+ * the PreToolUse matcher covers today — but the two sets answer different
  * questions and are allowed to diverge again: `subscribe` and `unsubscribe`
  * are here for a non-CC ephemeral host that supplies the UUID itself, and a
  * listen-first seat reaches an identity through no other tool. Do not read a
@@ -277,7 +277,7 @@ function toolFactsFromToolsSource(source: string): ReadonlyMap<string, ToolFacts
       if (new RegExp(`^ {4}const ${alias} = deps\\.`).test(line)) continue
       if (new RegExp(`(?<![\\w.])${alias}(?![\\w])`).test(line)) entry.attachmentVerbs.add(member)
     }
-    // The accept-side marker: an argument the host stamps in, admitted by the
+    // The accept-side marker: an argument the host supplies, admitted by the
     // guard in `registerTools` and absent from `inputSchema`.
     if (line.includes('hostSuppliedArgs: hostSuppliedSessionId')) entry.receivesSessionId = true
     // The advertise-side property, which no tool should have (comms-tg70).
@@ -304,13 +304,13 @@ interface PreToolUseEntry {
   readonly hooks: ReadonlyArray<{ readonly args?: ReadonlyArray<string> }>
 }
 
-function injectSessionIdMatcher(manifest: typeof hooksManifest): string {
+function handOverMatcher(manifest: typeof hooksManifest): string {
   const entries: ReadonlyArray<PreToolUseEntry> = manifest.hooks.PreToolUse ?? []
   const found = entries.find((entry) =>
-    entry.hooks.some((h) => (h.args ?? []).some((a) => a.includes('inject-session-id.ts'))),
+    entry.hooks.some((h) => (h.args ?? []).some((a) => a.includes('hand-over-call.ts'))),
   )
   if (found === undefined) {
-    throw new Error('no PreToolUse hook found that runs inject-session-id.ts')
+    throw new Error('no PreToolUse hook found that runs hand-over-call.ts')
   }
   return found.matcher
 }
@@ -368,7 +368,7 @@ test('every tool whose adapter path reaches boundHttp receives session_id', asyn
 
 test('every tool whose adapter path reaches boundHttp is in the PreToolUse matcher', async () => {
   const facts = toolFactsFromToolsSource(await toolsSource())
-  const matched = alternationToolsFromMatcher(injectSessionIdMatcher(hooksManifest))
+  const matched = alternationToolsFromMatcher(handOverMatcher(hooksManifest))
   const missing = [...facts]
     .filter(([, f]) => [...f.verbs].some((v) => (BOUND_VERBS as ReadonlyArray<string>).includes(v)))
     .map(([name]) => name)
@@ -397,7 +397,7 @@ test('every tool whose adapter path reaches boundHttp via an attachment dep rece
 
 test('every tool whose adapter path reaches boundHttp via an attachment dep is in the matcher', async () => {
   const facts = toolFactsFromToolsSource(await toolsSource())
-  const matched = alternationToolsFromMatcher(injectSessionIdMatcher(hooksManifest))
+  const matched = alternationToolsFromMatcher(handOverMatcher(hooksManifest))
   const missing = [...facts]
     .filter(([, f]) =>
       [...f.attachmentVerbs].some((v) =>
@@ -434,7 +434,7 @@ test('the tools reaching a bound attachment verb are exactly upload_file', async
 // because its compared set was scoped one level too low.
 test('the tools that bind via an inbox verb but are unstamped are exactly the recorded set', async () => {
   const facts = toolFactsFromToolsSource(await toolsSource())
-  const matched = alternationToolsFromMatcher(injectSessionIdMatcher(hooksManifest))
+  const matched = alternationToolsFromMatcher(handOverMatcher(hooksManifest))
   const unstamped = [...facts]
     .filter(([, f]) =>
       [...f.inboxVerbs].some((v) => (BOUND_INBOX_VERBS as ReadonlyArray<string>).includes(v)),
@@ -447,7 +447,7 @@ test('the tools that bind via an inbox verb but are unstamped are exactly the re
 
 test('the matcher carries no tool that never reaches boundHttp and never binds', async () => {
   const facts = toolFactsFromToolsSource(await toolsSource())
-  const matched = alternationToolsFromMatcher(injectSessionIdMatcher(hooksManifest))
+  const matched = alternationToolsFromMatcher(handOverMatcher(hooksManifest))
   // `current_identity` is in the matcher without reaching boundHttp: it reads
   // the binding passively and feeds the session-id deferred by asking. That is
   // a legitimate reason to be stamped, so it is named rather than derived.

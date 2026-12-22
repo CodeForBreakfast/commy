@@ -82,5 +82,5 @@ test('command invokes node on PATH against the hook entrypoint — no bun, no Ni
   const hook = preToolUse[0]?.hooks[0]
   expect(hook?.command).toBe('node')
   // biome-ignore lint/suspicious/noTemplateCurlyInString: intentional — testing placeholder rejection
-  expect(hook?.args).toEqual(['${CLAUDE_PLUGIN_ROOT}/hooks/inject-session-id.ts'])
+  expect(hook?.args).toEqual(['${CLAUDE_PLUGIN_ROOT}/hooks/hand-over-call.ts'])
 })

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -10,7 +10,7 @@ import { join } from 'node:path'
 // identically to the source under node, with no bun-runtime surface.
 
 const REPO_ROOT = join(import.meta.dir, '..', '..', '..')
-const HOOK_ENTRY = join('clients', 'claude-code', 'hooks', 'inject-session-id.ts')
+const HOOK_ENTRY = join('clients', 'claude-code', 'hooks', 'hand-over-call.ts')
 
 interface BuildResult {
   readonly dir: string
@@ -37,9 +37,9 @@ interface NodeRun {
   readonly exitCode: number
 }
 
-const runUnderNode = (file: string, stdin: string): NodeRun => {
+const runUnderNode = (file: string, stdin: string, stateHome: string): NodeRun => {
   const proc = Bun.spawnSync(['node', file], {
-    env: { PATH: process.env['PATH'] ?? '' },
+    env: { PATH: process.env['PATH'] ?? '', XDG_STATE_HOME: stateHome },
     stdin: Buffer.from(stdin),
     stdout: 'pipe',
     stderr: 'pipe',
@@ -55,7 +55,7 @@ test('build script bundles the hook for node', () => {
   const pkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')) as {
     scripts?: Record<string, string>
   }
-  expect(pkg.scripts?.['build']).toContain('clients/claude-code/hooks/inject-session-id.ts')
+  expect(pkg.scripts?.['build']).toContain('clients/claude-code/hooks/hand-over-call.ts')
 })
 
 test('the hook bundle builds with no bun runtime surface', () => {
@@ -71,29 +71,17 @@ test('the hook bundle builds with no bun runtime surface', () => {
   }
 })
 
-test('the hook bundle forwards session_id and cwd into updatedInput under node', () => {
+test('the hook bundle hands the session over under node', () => {
   const { dir, outfile } = buildToTmp(HOOK_ENTRY)
+  const stateHome = join(dir, 'state')
   try {
     const run = runUnderNode(
       outfile,
-      JSON.stringify({
-        session_id: 'sess-abcdef',
-        cwd: '/home/x/proj',
-        tool_input: { channel_name: 'home', body: 'hello' },
-      }),
+      JSON.stringify({ session_id: 'sess-abcdef', cwd: '/home/x/proj', tool_use_id: 'toolu_a' }),
+      stateHome,
     )
-    expect(run.exitCode).toBe(0)
-    // Clean stderr — no MODULE_TYPELESS reparse warning, no diagnostics.
-    expect(run.stderr).toBe('')
-    const out = JSON.parse(run.stdout) as {
-      hookSpecificOutput?: { updatedInput?: Record<string, unknown> }
-    }
-    expect(out.hookSpecificOutput?.updatedInput).toEqual({
-      channel_name: 'home',
-      body: 'hello',
-      session_id: 'sess-abcdef',
-      cwd: '/home/x/proj',
-    })
+    expect(run).toEqual({ exitCode: 0, stdout: '', stderr: '' })
+    expect(readdirSync(join(stateHome, 'commy', 'calls'))).toEqual(['toolu_a'])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

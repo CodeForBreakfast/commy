@@ -50,6 +50,7 @@ import {
 import type { PlatformError } from 'effect/PlatformError'
 import type { ProjectSlug, SessionId } from './bootstrap.ts'
 import { parseSessionId } from './bootstrap.ts'
+import type { CallHandOver } from './call-hand-over.ts'
 import type { IdentityCache } from './identity-cache.ts'
 import type { NarrowSet } from './narrow-set.ts'
 import { currentSessionContext, withSessionContext } from './session-context.ts'
@@ -68,13 +69,13 @@ interface ToolDef {
   readonly description: string
   readonly inputSchema: ToolInputSchema
   /**
-   * Arguments the MCP HOST stamps into `arguments` out of band — accepted by
-   * the guard in `registerTools`, never advertised in `inputSchema`.
+   * Arguments the MCP HOST supplies out of band — accepted by the guard in
+   * `registerTools`, never advertised in `inputSchema`.
    *
    * The two are separate on purpose. `session_id` is per-conversation host
-   * plumbing: Claude Code's PreToolUse hook injects it before the call leaves
-   * the client, and a non-CC host supplies it the same way. Neither route
-   * needs the model to see a parameter, and advertising one put a field on the
+   * plumbing: a host puts it in the call's `arguments`, except Claude Code,
+   * whose plugin hands it over beside the call (`call-hand-over.ts`). Neither
+   * route needs the model to see a parameter, and advertising one put a field on the
    * agent's surface that nothing an agent knows could fill
    * (docs/agent-experience.md principle 1).
    *
@@ -225,7 +226,7 @@ export interface RegisterToolsDeps {
    */
   readonly persistSessionSubscriptions?: Effect.Effect<void>
   /**
-   * Hand a PreToolUse-stamped session_id to the shared session-id `Deferred`
+   * Hand a call's session_id to the shared session-id `Deferred`
    * (comms-k7cv). Every hooked tool (post/edit_message/react/unreact/
    * current_identity) feeds it; the feed is idempotent (first-writer-wins), so
    * the first hooked call of the MCP child fills the deferred for every awaiter.
@@ -234,6 +235,12 @@ export interface RegisterToolsDeps {
    * Omitted in tests that don't exercise the session-id latch.
    */
   readonly feedSessionId?: (sessionId: SessionId) => Effect.Effect<void>
+  /**
+   * Take the session the host handed over beside this call. It wins over the
+   * same fields in the call's arguments, which a model can write. Omitted in
+   * tests whose calls carry the session in their arguments.
+   */
+  readonly takeHandOver?: CallHandOver['take']
   readonly downloadFile?: (
     ref: AttachmentRef,
   ) => Effect.Effect<
@@ -520,7 +527,7 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
   /**
    * The tools that accept a host-supplied `session_id` (see
    * {@link ToolDef.hostSuppliedArgs}). TWELVE tools carry it. That is the same
-   * twelve Claude Code's PreToolUse matcher stamps today, but the two sets are
+   * twelve Claude Code's PreToolUse matcher covers today, but the two sets are
    * separate questions and are allowed to differ: this one also serves the
    * non-CC ephemeral host that supplies the UUID itself, which is a
    * listen-first seat's only route to an identity. A host stamping the arg on
@@ -534,13 +541,13 @@ const buildToolDefs = (deps: RegisterToolsDeps, cache: InternalCache): ReadonlyA
   const cwdField = {
     type: 'string',
     description:
-      "Calling session's working directory. In Claude Code, the PreToolUse hook injects this from the harness cwd; non-CC MCP clients may supply their own. Drives the project component of ephemeral cc-<project>-<8> names — without this, or when it is outside any repo, the minted name takes the project of the directory the server was launched in, or is a bare cc-<8> (an operator-forced COMMY_PROJECT slug overrides all of these).",
+      "Calling session's working directory. Claude Code's plugin supplies this itself, so leave it out there; other MCP clients may supply their own. Drives the project component of ephemeral cc-<project>-<8> names — without this, or when it is outside any repo, the minted name takes the project of the directory the server was launched in, or is a bare cc-<8> (an operator-forced COMMY_PROJECT slug overrides all of these).",
   } as const
   // SessionId is a branded type — `parseSessionId` is the single mint point.
   // A non-UUID raw value (model-guessed string, hook misfire) returns
   // `undefined` and routes through the cache's unbound stub, so unvalidated
   // strings cannot reach `composeBotName` and produce a malformed
-  // `cc-<project>-<garbage>` identity. The hook injects session_id from CC's
+  // `cc-<project>-<garbage>` identity. The hook hands over CC's
   // session UUID, which always passes; non-CC clients without a UUID fail
   // loudly at parse time rather than silently minting garbage downstream.
   const readSessionId = (args: Readonly<Record<string, unknown>>): SessionId | undefined =>
@@ -1462,7 +1469,11 @@ export const registerTools = (server: Server, deps: RegisterToolsDeps): ToolsCac
       )
     }
     try {
-      const structuredContent = await def.handler(args)
+      const handedOver =
+        deps.takeHandOver === undefined
+          ? {}
+          : await runEdge(deps.takeHandOver(request.params._meta))
+      const structuredContent = await def.handler({ ...args, ...handedOver })
       return {
         content: [{ type: 'text' as const, text: JSON.stringify(structuredContent) }],
         structuredContent: structuredContent as Record<string, unknown>,

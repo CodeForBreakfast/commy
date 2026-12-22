@@ -47,6 +47,7 @@ import {
   subscribeFromEnv,
   ZulipAdapterLive,
 } from './bootstrap.ts'
+import { callHandOverDirConfig, createCallHandOver } from './call-hand-over.ts'
 import { catchUpChannels } from './channels-catch-up.ts'
 import { CursorStoreTag, FileCursorStoreLive } from './cursor-store.ts'
 import { createEnsureBound } from './ensure-bound.ts'
@@ -531,8 +532,7 @@ export const makeProgram = (
               ),
             )
       yield* reportNothingToResume
-      // Per-tool-call feeder: every PreToolUse-stamped call
-      // (post/edit_message/react/unreact/current_identity) hands its session_id
+      // Per-tool-call feeder: every call that carries a session_id hands it
       // here. Idempotent — after the first writer the rest return false.
       const feedSessionId = (sessionId: SessionId): Effect.Effect<void> =>
         Deferred.succeed(sessionIdDeferred, sessionId).pipe(Effect.asVoid)
@@ -540,6 +540,16 @@ export const makeProgram = (
       // captured once from context (NodeServices.layer, provided in the
       // app layer) instead of self-providing a platform layer per call.
       const fs = yield* FileSystem.FileSystem
+      const callHandOver = createCallHandOver({
+        dir: yield* Effect.orDie(callHandOverDirConfig),
+        fs,
+      })
+      yield* callHandOver.sweep.pipe(
+        Effect.catch((error) =>
+          Effect.logWarning(`commy plugin: could not sweep abandoned calls: ${error.message}`),
+        ),
+        Effect.forkScoped,
+      )
       // COMMY_DOWNLOAD_DIR, when set, roots download_file's per-download temp
       // dir in a directory the caller can Read (its scratchpad) instead of
       // $TMPDIR. A set-but-missing/non-directory base is operator misconfig —
@@ -971,6 +981,7 @@ export const makeProgram = (
         ensureSessionSubscriptions,
         persistSessionSubscriptions,
         feedSessionId,
+        takeHandOver: callHandOver.take,
         canEditMessages,
         downloadFile: (ref) =>
           Effect.gen(function* () {

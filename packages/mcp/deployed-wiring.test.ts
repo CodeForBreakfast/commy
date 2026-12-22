@@ -19,9 +19,10 @@
  *
  *   - the matcher and the hook command come from the real
  *     `clients/claude-code/hooks/hooks.json`;
- *   - the injection is performed by SPAWNING the real
- *     `hooks/inject-session-id.ts` with the manifest's own interpreter, fed a
- *     genuine PreToolUse event on stdin;
+ *   - the hand-over is performed by SPAWNING the real
+ *     `hooks/hand-over-call.ts` with the manifest's own interpreter, fed a
+ *     genuine PreToolUse event on stdin, and read back by the real server out
+ *     of the state home the two share;
  *   - the server is the real `makeProgram`, whose type signature forces this
  *     rig to supply exactly production's requirement set — there is no
  *     friendlier subset available to reach for;
@@ -37,11 +38,11 @@
  * THE NEGATIVE CONTROLS ARE THE POINT. A green suite that would stay green
  * against severed wiring is the exact failure this file exists to end, so the
  * supply channels are severed on purpose below and the calls are asserted to
- * REFUSE. If someone deletes the matcher entry, or the hook stops emitting
- * `updatedInput`, those tests are what notice.
+ * REFUSE. If someone deletes the matcher entry, or the hook stops leaving the
+ * session where the server looks, those tests are what notice.
  */
-import { expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { afterAll, expect, test } from 'bun:test'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { captureLogger } from '@commy/core/logging'
@@ -64,6 +65,10 @@ import { testBootStoresLayer, testPlatformLayer } from './test-platform.ts'
 const REPO_ROOT = join(import.meta.dir, '..', '..')
 const PLUGIN_ROOT = join(REPO_ROOT, 'clients', 'claude-code')
 const HOOKS_MANIFEST_PATH = join(PLUGIN_ROOT, 'hooks', 'hooks.json')
+
+/** The state home every session on one machine shares. */
+const STATE_HOME = mkdtempSync(join(tmpdir(), 'commy-deployed-state-'))
+afterAll(() => rmSync(STATE_HOME, { recursive: true, force: true }))
 
 /** Claude Code namespaces a plugin's MCP tools; the matchers are written against this shape. */
 const toolNameAsClaudeCodeSeesIt = (tool: string): string => `mcp__plugin_commy_commy__${tool}`
@@ -97,20 +102,19 @@ interface PreToolUseEvent {
   readonly cwd?: string
   readonly tool_name: string
   readonly tool_input: Readonly<Record<string, unknown>>
+  readonly tool_use_id: string
 }
 
 /**
- * Reproduce Claude Code's PreToolUse stage: select the hooks whose matcher
- * matches the tool name, run each one, and let `updatedInput` replace the
- * arguments that go on the wire. What a tool receives is decided entirely by
- * the manifest and the hook executable — nothing here knows what
- * `session_id` is for.
+ * Reproduce Claude Code's PreToolUse stage: run each hook whose matcher
+ * matches the tool name. A hook that says anything back could be changing the
+ * call's input, which auto mode refuses, or deciding its permission, which is
+ * the user's to decide. So every call this file makes requires silence.
  */
-const argumentsAfterPreToolUse = async (
+const runPreToolUseHooks = async (
   manifest: HooksManifest,
   event: PreToolUseEvent,
-): Promise<Record<string, unknown>> => {
-  let toolInput: Record<string, unknown> = { ...event.tool_input }
+): Promise<void> => {
   for (const entry of manifest.hooks.PreToolUse ?? []) {
     if (!new RegExp(entry.matcher).test(event.tool_name)) continue
     for (const hook of entry.hooks) {
@@ -119,25 +123,22 @@ const argumentsAfterPreToolUse = async (
         // biome-ignore lint/suspicious/noTemplateCurlyInString: the literal placeholder Claude Code substitutes in a hook manifest
         ...(hook.args ?? []).map((arg) => arg.replaceAll('${CLAUDE_PLUGIN_ROOT}', PLUGIN_ROOT)),
       ]
-      const proc = Bun.spawn(argv, { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' })
-      proc.stdin.write(JSON.stringify({ ...event, tool_input: toolInput }))
+      const proc = Bun.spawn(argv, {
+        stdin: 'pipe',
+        stdout: 'pipe',
+        stderr: 'pipe',
+        env: { ...process.env, XDG_STATE_HOME: STATE_HOME },
+      })
+      proc.stdin.write(JSON.stringify(event))
       await proc.stdin.end()
       const [stdout, stderr, exitCode] = await Promise.all([
         new Response(proc.stdout).text(),
         new Response(proc.stderr).text(),
         proc.exited,
       ])
-      if (exitCode !== 0) {
-        throw new Error(`PreToolUse hook \`${argv.join(' ')}\` exited ${exitCode}: ${stderr}`)
-      }
-      const parsed = JSON.parse(stdout) as {
-        hookSpecificOutput?: { updatedInput?: Record<string, unknown> }
-      }
-      const updated = parsed.hookSpecificOutput?.updatedInput
-      if (updated !== undefined) toolInput = updated
+      expect({ exitCode, stderr, stdout }).toEqual({ exitCode: 0, stderr: '', stdout: '' })
     }
   }
-  return toolInput
 }
 
 /**
@@ -151,6 +152,7 @@ const CLAUDE_CODE_CHILD_ENV: Record<string, string | undefined> = {
   ZULIP_SITE: 'https://zulip.example.com',
   ZULIP_MINTER_EMAIL: 'minter-bot@zulip.example.com',
   ZULIP_MINTER_API_KEY: 'kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk1',
+  XDG_STATE_HOME: STATE_HOME,
 }
 
 interface ToolCallResult {
@@ -160,15 +162,21 @@ interface ToolCallResult {
 
 interface DeployedSeat {
   /**
-   * Call a tool the way a Claude Code seat calls it: the model supplies only
-   * the arguments it can see, the PreToolUse stage adds whatever the shipped
-   * manifest and hook decide to add, and the result goes to the server.
+   * Call a tool the way a Claude Code seat calls it: the PreToolUse stage runs
+   * whatever the manifest says to, then the arguments the model wrote go to the
+   * server as they are, with the call's id in the request's metadata.
    */
   readonly callAsClaudeCode: (
     tool: string,
     modelArgs?: Record<string, unknown>,
     session?: { readonly sessionId?: string; readonly cwd?: string },
   ) => Promise<ToolCallResult>
+  /** Run the PreToolUse stage for a call, and return what sends that call. */
+  readonly prepareCall: (
+    tool: string,
+    modelArgs: Record<string, unknown>,
+    session: { readonly sessionId?: string; readonly cwd?: string },
+  ) => Promise<() => Promise<ToolCallResult>>
   /** The tool names this child advertises — the surface a seat actually sees. */
   readonly listTools: () => Promise<ReadonlyArray<string>>
   /** The name the substrate currently holds a binding for, read below the tool layer. */
@@ -262,16 +270,28 @@ const bootDeployedSeat = async (
 
   await client.connect(clientTransport)
 
+  const prepareCall: DeployedSeat['prepareCall'] = async (tool, modelArgs, session) => {
+    const toolUseId = `toolu_${crypto.randomUUID()}`
+    await runPreToolUseHooks(manifest, {
+      ...(session.sessionId !== undefined ? { session_id: session.sessionId } : {}),
+      ...(session.cwd !== undefined ? { cwd: session.cwd } : {}),
+      tool_name: toolNameAsClaudeCodeSeesIt(tool),
+      tool_input: modelArgs,
+      tool_use_id: toolUseId,
+    })
+    return () =>
+      client.callTool({
+        name: tool,
+        arguments: modelArgs,
+        _meta: { 'claudecode/toolUseId': toolUseId },
+      }) as Promise<ToolCallResult>
+  }
+
   return {
+    prepareCall,
     callAsClaudeCode: async (tool, modelArgs = {}, session = {}) => {
-      const toolName = toolNameAsClaudeCodeSeesIt(tool)
-      const args = await argumentsAfterPreToolUse(manifest, {
-        ...(session.sessionId !== undefined ? { session_id: session.sessionId } : {}),
-        ...(session.cwd !== undefined ? { cwd: session.cwd } : {}),
-        tool_name: toolName,
-        tool_input: modelArgs,
-      })
-      return (await client.callTool({ name: tool, arguments: args })) as ToolCallResult
+      const send = await prepareCall(tool, modelArgs, session)
+      return send()
     },
     listTools: async () => (await client.listTools()).tools.map((tool) => tool.name),
     boundName: async () => {
@@ -323,20 +343,105 @@ const manifestWithoutPostInMatcher = (manifest: HooksManifest): HooksManifest =>
   },
 })
 
-test('the shipped hook injects session_id and cwd into the arguments a matched tool receives', async () => {
+test('a call leaves nothing behind once the server has taken what was handed over', async () => {
+  const cwd = nonRepoCwd()
+  const seat = await bootDeployedSeat(await readShippedHooksManifest())
+  const calls = join(STATE_HOME, 'commy', 'calls')
+  try {
+    const send = await seat.prepareCall(
+      'post',
+      { channel_name: 'home', body: 'hello' },
+      { sessionId: SID_CONVERSATION, cwd: cwd.path },
+    )
+    expect(readdirSync(calls)).toHaveLength(1)
+    await send()
+    expect(readdirSync(calls)).toEqual([])
+  } finally {
+    await seat.shutdown()
+    cwd.remove()
+  }
+})
+
+test('two sessions calling at once on one machine each keep their own identity', async () => {
+  const cwd = nonRepoCwd()
   const manifest = await readShippedHooksManifest()
-  const args = await argumentsAfterPreToolUse(manifest, {
-    session_id: SID_CONVERSATION,
-    cwd: '/home/x/myproject',
-    tool_name: toolNameAsClaudeCodeSeesIt('post'),
-    tool_input: { channel_name: 'home', body: 'hello' },
+  const [first, second] = await Promise.all([
+    bootDeployedSeat(manifest),
+    bootDeployedSeat(manifest),
+  ])
+  const post = { channel_name: 'home', body: 'at the same time' }
+  try {
+    // Both hooks have run before either call is sent, and the calls go out in
+    // the opposite order, so a hand-over that one session could take from
+    // another would be taken here.
+    const sendFirst = await first.prepareCall('post', post, {
+      sessionId: SID_CONVERSATION,
+      cwd: cwd.path,
+    })
+    const sendSecond = await second.prepareCall('post', post, {
+      sessionId: SID_AFTER_CLEAR,
+      cwd: cwd.path,
+    })
+    await Promise.all([sendSecond(), sendFirst()])
+    expect(await first.boundName()).toBe('cc-aaaaaaaa')
+    expect(await second.boundName()).toBe('cc-bbbbbbbb')
+  } finally {
+    await Promise.all([first.shutdown(), second.shutdown()])
+    cwd.remove()
+  }
+})
+
+test('a session and cwd the model writes into a call do not displace the calling session', async () => {
+  const cwd = nonRepoCwd()
+  const seat = await bootDeployedSeat(await readShippedHooksManifest())
+  try {
+    await seat.callAsClaudeCode(
+      'post',
+      { channel_name: 'home', body: 'hello', session_id: SID_AFTER_CLEAR, cwd: REPO_ROOT },
+      { sessionId: SID_CONVERSATION, cwd: cwd.path },
+    )
+    expect(await seat.boundName()).toBe('cc-aaaaaaaa')
+  } finally {
+    await seat.shutdown()
+    cwd.remove()
+  }
+})
+
+test('a session keeps its seat when its cwd changes, and /clear then names the new cwd', async () => {
+  const cwd = nonRepoCwd()
+  const seat = await bootDeployedSeat(await readShippedHooksManifest())
+  const post = { channel_name: 'home', body: 'hello' }
+  try {
+    await seat.callAsClaudeCode('post', post, { sessionId: SID_CONVERSATION, cwd: cwd.path })
+    await seat.callAsClaudeCode('post', post, { sessionId: SID_CONVERSATION, cwd: REPO_ROOT })
+    expect(await seat.boundName()).toBe('cc-aaaaaaaa')
+
+    await seat.callAsClaudeCode('post', post, { sessionId: SID_AFTER_CLEAR, cwd: REPO_ROOT })
+    expect(await seat.boundName()).toMatch(/^cc-.+-bbbbbbbb$/)
+  } finally {
+    await seat.shutdown()
+    cwd.remove()
+  }
+})
+
+test('a persistent seat keeps its configured identity whatever session calls', async () => {
+  const cwd = nonRepoCwd()
+  const seat = await bootDeployedSeat(await readShippedHooksManifest(), {
+    env: { COMMY_BOT_NAME: 'configured-bot' },
   })
-  expect(args).toEqual({
-    channel_name: 'home',
-    body: 'hello',
-    session_id: SID_CONVERSATION,
-    cwd: '/home/x/myproject',
-  })
+  try {
+    for (const sessionId of [SID_CONVERSATION, SID_AFTER_CLEAR]) {
+      await seat.callAsClaudeCode(
+        'post',
+        { channel_name: 'home', body: 'hello' },
+        { sessionId, cwd: cwd.path },
+      )
+      expect(await seat.boundName()).toBe('configured-bot')
+    }
+  } finally {
+    await seat.shutdown()
+    cwd.remove()
+  }
 })
 
 test('post through the shipped hook chain mints this conversation its own seat', async () => {
@@ -356,7 +461,7 @@ test('post through the shipped hook chain mints this conversation its own seat',
   }
 })
 
-test('the injected cwd names the seat after the calling session project, not the plugin', async () => {
+test('the handed-over cwd names the seat after the calling session project, not the plugin', async () => {
   const cwd = nonRepoCwd()
   const seat = await bootDeployedSeat(await readShippedHooksManifest())
   try {
@@ -694,8 +799,8 @@ test('severing the harness feed: a host that supplies no session id gets a refus
       { sessionId: SID_CONVERSATION, cwd: cwd.path },
     )
     expect(await seat.boundName()).toBe('cc-aaaaaaaa')
-    // Same child, same hook, but the harness event carries no session_id — the
-    // hook passes through without `updatedInput`.
+    // Same child, same hook, but the harness event carries no session_id, so the
+    // hook leaves nothing.
     const refusal = await refusalMessage(
       seat.callAsClaudeCode(
         'post',

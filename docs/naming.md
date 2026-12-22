@@ -24,7 +24,7 @@ Two design rules:
 | Persistent identities (e.g. concierges, scheduled skills) | `<role>`                                | `myproject-concierge`, `scheduled-brief` | Persistent. First boot acquires (mints on Zulip); subsequent boots acquire (regenerates key). One name = one logical bot for the lifetime of the project.                                              |
 | Orchestrated crew (named agents under an orchestrator) | `<orchestrator>-<agent>`    | `buildfarm-witness`    | Persistent per orchestrator. Same acquire-on-startup pattern as stable bots. The orchestrator prefix matches whatever canonical identity the orchestrator routes by.                                    |
 | Worker pools (ephemeral, recyclable slots) | `<orchestrator>-worker-<N>`             | `buildfarm-worker-3`   | Ephemeral, recyclable slot. Bounded by pool size; two physical processes can post as the same name over time (acceptable — the message body disambiguates).                                              |
-| Claude Code sessions                       | `cc-[<project>-]<first-8-of-session-uuid>` | `cc-myproject-5c319b9b`, `cc-5c319b9b` | Ephemeral, **lazy-acquired** and **per-conversation** — the suffix derives from the CC `session_id` injected by the plugin's PreToolUse hook, so `/clear` mints a fresh bot. `<project>` is resolved per tool call (see derivation rules below) and embedded in every name the session mints; absent it, names fall back to bare `cc-<8>`. Lurking sessions (read / subscribe only) never mint a bot. `release()` runs on session transition and clean exit only if acquire happened; an out-of-band sweeper handles dirty exits. |
+| Claude Code sessions                       | `cc-[<project>-]<first-8-of-session-uuid>` | `cc-myproject-5c319b9b`, `cc-5c319b9b` | Ephemeral, **lazy-acquired** and **per-conversation** — the suffix derives from the CC `session_id` that the plugin's PreToolUse hook hands to the server, so `/clear` mints a fresh bot. `<project>` is resolved per tool call (see derivation rules below) and embedded in every name the session mints; absent it, names fall back to bare `cc-<8>`. Lurking sessions (read / subscribe only) never mint a bot. `release()` runs on session transition and clean exit only if acquire happened; an out-of-band sweeper handles dirty exits. |
 
 ## Validity rules
 
@@ -44,10 +44,20 @@ ergonomic preference — document the choice in the adapter.
 
 The `<project>` slot in `cc-<project>-<8>` is resolved **per
 attribution-producing tool call**, from the *calling* session's cwd.
-The CC PreToolUse hook injects the harness `cwd` into the tool
-call's `arguments` alongside `session_id`; the plugin reads the cwd
-at the boundary in `tools.ts` and passes the derived project to the
-identity cache.
+The server reads the cwd at the boundary in `tools.ts` and passes the
+derived project to the identity cache.
+
+The plugin's PreToolUse hook hands the harness `cwd` and `session_id`
+over beside the call and leaves the call's `arguments` as the model
+wrote them, because Claude Code's auto mode refuses a call whose input
+a hook changed. The hook writes both to a file under
+`$XDG_STATE_HOME/commy/calls` (default `~/.local/state/commy/calls`),
+named for the call's `tool_use_id`. Claude Code sends the server the
+same id in the request's `_meta`, as `claudecode/toolUseId`, and the
+server removes the file as it reads it. One file per call is what keeps
+two sessions on one machine from taking each other's identity. A client
+other than Claude Code passes `session_id` and `cwd` in the call's
+`arguments` instead.
 
 A child that binds at boot, before any tool call has brought a cwd,
 derives the project from its own launch directory instead. That

@@ -7407,7 +7407,7 @@ var require_dist = __commonJS(function(exports, module) {
 });
 
 // packages/mcp/server.ts
-import { basename as basename3, isAbsolute as isAbsolute2, join as join8, relative, sep } from "node:path";
+import { basename as basename3, isAbsolute as isAbsolute2, join as join9, relative, sep } from "node:path";
 
 // node_modules/.bun/effect@4.2.1/node_modules/effect/dist/Pipeable.js
 var pipeArguments = (self, args) => {
@@ -9796,6 +9796,7 @@ var nanos = (nanos) => make4(nanos);
 var millis = (millis) => make4(millis);
 var seconds = (seconds) => make4(seconds * 1000);
 var minutes = (minutes) => make4(minutes * 60000);
+var days = (days) => make4(days * 86400000);
 var toMillis = (self) => match3(fromInputUnsafe(self), {
   onMillis: identity,
   onNanos: (nanos) => nanosToUnit(nanos, 1e6),
@@ -18465,6 +18466,9 @@ var make19 = make18;
 function isSchema(u) {
   return hasProperty2(u, TypeId18) && u[TypeId18] === TypeId18;
 }
+var optionalKey2 = /* @__PURE__ */ lambda((schema) => make19(optionalKey(schema.ast), {
+  schema
+}));
 var optional2 = /* @__PURE__ */ lambda((self) => {
   const schema = UndefinedOr(self);
   return make19(optional(self.ast), {
@@ -34365,7 +34369,7 @@ var seatMoved = () => new UnboundEphemeralSession({
   message: "commy: this seat has moved to a newer session, so work started for an " + "earlier session no longer binds."
 });
 var unboundStub = Object.assign(() => fail7(new UnboundEphemeralSession({
-  message: "commy: ephemeral mode requires a session_id; the plugin hook " + "should inject it from PreToolUse stdin. For non-CC clients, pass " + "session_id explicitly in the tool call arguments."
+  message: "commy: ephemeral mode requires a session_id. In Claude Code the " + "plugin's PreToolUse hook hands it over beside the call, and nothing " + "arrived for this one. For non-CC clients, pass session_id " + "explicitly in the tool call arguments."
 })), {
   current: () => {
     return;
@@ -34725,6 +34729,34 @@ var subscribeFromEnv = (inbox, narrowSet, parsed) => {
   return forEach2(parsed.subscribe.split(","), (raw) => parseSubscribeTarget(raw.trim()).pipe(tap2((intent) => sync2(() => narrowSet.add(intent)).pipe(andThen2(inbox.subscribe(intentToTarget(intent)))))));
 };
 
+// packages/mcp/call-hand-over.ts
+import { join as join6 } from "node:path";
+var CallingSession = Struct({
+  session_id: String7,
+  cwd: optionalKey2(String7)
+});
+var decodeCallingSession = decodeUnknownEffect2(fromJsonString2(CallingSession));
+var decodeCallMeta = decodeUnknownOption2(Struct({
+  "claudecode/toolUseId": String7.check(isPattern2(/^[\w-]+$/))
+}));
+var ABANDONED_AFTER = days(7);
+var createCallHandOver = (deps) => {
+  const { dir, fs } = deps;
+  const takeFile = (path) => fs.readFileString(path).pipe(tap2(() => fs.remove(path)), flatMap4(decodeCallingSession), catchReason2("PlatformError", "NotFound", () => succeed7({})));
+  const removeIfAbandoned = (path, now) => fs.stat(path).pipe(flatMap4(({ mtime }) => exists(mtime, (written) => now - written.getTime() > toMillis(ABANDONED_AFTER)) ? fs.remove(path) : void_3), catchReason2("PlatformError", "NotFound", () => void_3));
+  return {
+    take: (meta) => match(decodeCallMeta(meta), {
+      onNone: () => succeed7({}),
+      onSome: (call) => takeFile(join6(dir, call["claudecode/toolUseId"]))
+    }),
+    sweep: all3([currentTimeMillis2, fs.readDirectory(dir)]).pipe(flatMap4(([now, names]) => forEach2(names, (name) => removeIfAbandoned(join6(dir, name), now), {
+      concurrency: 8,
+      discard: true
+    })), catchReason2("PlatformError", "NotFound", () => void_3))
+  };
+};
+var callHandOverDirConfig = commyStateDirConfig("calls");
+
 // packages/mcp/events.ts
 var IDENTITY_ID_META_KEYS = ["sender_id", "by_id"];
 var mentionLabel = Mention.$match({
@@ -34848,7 +34880,7 @@ var catchUpChannels = (deps) => gen2(function* () {
 });
 
 // packages/mcp/cursor-store.ts
-import { join as join6 } from "node:path";
+import { join as join7 } from "node:path";
 class CursorStoreTag extends Service()("CursorStore") {
 }
 var FILENAME_SAFE2 = /[^a-zA-Z0-9._-]/g;
@@ -34861,7 +34893,7 @@ var decodeCursorFile = decodeUnknownEffect2(CursorFileSchema);
 var readCursor = (fs, path) => fs.readFileString(path).pipe(flatMap4(decodeCursorFile), map6((file) => some2(file.lastSeenTs)), catchReason2("PlatformError", "NotFound", () => succeed7(none2())));
 var createFileCursorStore = (deps) => {
   const { dir, fs } = deps;
-  const pathFor = (id) => join6(dir, cursorFilename(id));
+  const pathFor = (id) => join7(dir, cursorFilename(id));
   const read = (id) => readCursor(fs, pathFor(id));
   const write = (id, ts) => readCursor(fs, pathFor(id)).pipe(catchTag2("SchemaError", () => succeed7(none2())), flatMap4((prior) => isSome2(prior) && prior.value >= ts ? void_3 : fs.makeDirectory(dir, { recursive: true }).pipe(andThen2(fs.writeFileString(pathFor(id), JSON.stringify({ lastSeenTs: ts }))))));
   return { read, write };
@@ -36557,7 +36589,7 @@ var restoreSubscriptions = (deps) => deps.persisted.pipe(flatMap4((persisted) =>
 var persistSubscriptions = (store, narrowSet) => suspend2(() => store.write(topicLevelIntents(narrowSet.intents())));
 
 // packages/mcp/subscription-store.ts
-import { join as join7 } from "node:path";
+import { join as join8 } from "node:path";
 class SubscriptionStoreTag extends Service()("SubscriptionStore") {
 }
 var SubscribeIntentSchema = Union2([
@@ -36580,7 +36612,7 @@ var subscriptionFilename = (owner) => `${owner.replace(FILENAME_SAFE3, "_")}.jso
 var readSubscriptions = (fs, owner, path) => fs.readFileString(path).pipe(flatMap4((raw) => decodeSubscriptionsFile(owner, raw)), asSome2, catchReason2("PlatformError", "NotFound", () => succeed7(none2())));
 var createFileSubscriptionStore = (deps) => {
   const { dir, fs, owner } = deps;
-  const pathFor = (key) => join7(dir, subscriptionFilename(key));
+  const pathFor = (key) => join8(dir, subscriptionFilename(key));
   const read = () => flatMap4(owner, (key) => readSubscriptions(fs, key, pathFor(key)));
   const write = (intents) => flatMap4(owner, (key) => encodeEffect(SubscriptionsFileSchema)(intents).pipe(orDie2, tap2(() => fs.makeDirectory(dir, { recursive: true })), flatMap4((raw) => fs.writeFileString(pathFor(key), raw))));
   return { read, write };
@@ -36774,7 +36806,7 @@ var buildToolDefs = (deps, cache) => {
   const hostSuppliedSessionId = ["session_id"];
   const cwdField = {
     type: "string",
-    description: "Calling session's working directory. In Claude Code, the PreToolUse hook injects this from the harness cwd; non-CC MCP clients may supply their own. Drives the project component of ephemeral cc-<project>-<8> names — without this, or when it is outside any repo, the minted name takes the project of the directory the server was launched in, or is a bare cc-<8> (an operator-forced COMMY_PROJECT slug overrides all of these)."
+    description: "Calling session's working directory. Claude Code's plugin supplies this itself, so leave it out there; other MCP clients may supply their own. Drives the project component of ephemeral cc-<project>-<8> names — without this, or when it is outside any repo, the minted name takes the project of the directory the server was launched in, or is a bare cc-<8> (an operator-forced COMMY_PROJECT slug overrides all of these)."
   };
   const readSessionId = (args) => getOrUndefined(parseSessionId(args["session_id"]));
   const feedSession = (sessionId) => sessionId === undefined || deps.feedSessionId === undefined ? void_3 : deps.feedSessionId(sessionId);
@@ -37454,7 +37486,8 @@ var registerTools = (server, deps) => {
       throw new Error(`${def.name}: unknown argument(s): ${unknownKeys.join(", ")}. Valid arguments: ${advertisedKeys.join(", ")}`);
     }
     try {
-      const structuredContent = await def.handler(args);
+      const handedOver = deps.takeHandOver === undefined ? {} : await runEdge(deps.takeHandOver(request.params._meta));
+      const structuredContent = await def.handler({ ...args, ...handedOver });
       return {
         content: [{ type: "text", text: JSON.stringify(structuredContent) }],
         structuredContent
@@ -37530,6 +37563,11 @@ var makeProgram = (params = {}) => scoped2(gen2(function* () {
   yield* reportNothingToResume;
   const feedSessionId = (sessionId) => succeed5(sessionIdDeferred, sessionId).pipe(asVoid2);
   const fs = yield* FileSystem;
+  const callHandOver = createCallHandOver({
+    dir: yield* orDie2(callHandOverDirConfig),
+    fs
+  });
+  yield* callHandOver.sweep.pipe(catch_2((error) => logWarning(`commy plugin: could not sweep abandoned calls: ${error.message}`)), forkScoped2);
   for (const [name, base] of [
     ["COMMY_DOWNLOAD_DIR", parsed.downloadDir],
     ["COMMY_UPLOAD_DIR", parsed.uploadDir]
@@ -37636,11 +37674,12 @@ var makeProgram = (params = {}) => scoped2(gen2(function* () {
     ensureSessionSubscriptions,
     persistSessionSubscriptions,
     feedSessionId,
+    takeHandOver: callHandOver.take,
     canEditMessages,
     downloadFile: (ref) => gen2(function* () {
       const result = yield* adapter.downloadFile(ref);
       const dir = yield* fs.makeTempDirectory(parsed.downloadDir === undefined ? { prefix: "commy-dl-" } : { directory: parsed.downloadDir, prefix: "commy-dl-" });
-      const filePath = join8(dir, result.filename);
+      const filePath = join9(dir, result.filename);
       yield* fs.writeFile(filePath, result.data);
       return { filePath, contentType: result.contentType, size: result.data.byteLength };
     }),
