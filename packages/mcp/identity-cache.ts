@@ -47,7 +47,7 @@ export interface IdentityCache {
    *   - `state === undefined` → mint a fresh `EnsureBound` for
    *     `cc-[<project>-]<sid.slice(0,8)>` and store it. `project` is
    *     a per-call arg: the calling session's project,
-   *     derived from the hook-injected cwd at the boundary in
+   *     derived from the call's cwd at the boundary in
    *     `tools.ts`. Process-level project state is gone — that was
    *     the leak source.
    *   - `state.sessionId === sid` → return existing (project arg is
@@ -189,9 +189,11 @@ const unboundStub: EnsureBound<UnboundEphemeralSession> = Object.assign(
     Effect.fail(
       new UnboundEphemeralSession({
         message:
-          'commy: ephemeral mode requires a session_id; the plugin hook ' +
-          'should inject it from PreToolUse stdin. For non-CC clients, pass ' +
-          'session_id explicitly in the tool call arguments.',
+          'commy: ephemeral mode requires a session_id. In Claude Code the ' +
+          "plugin's PreToolUse hook hands it over beside the call, and nothing " +
+          'arrived for this one: either the hook failed, or this Claude Code ' +
+          'does not name the call in its request metadata. For non-CC clients, ' +
+          'pass session_id explicitly in the tool call arguments.',
       }),
     ),
   {

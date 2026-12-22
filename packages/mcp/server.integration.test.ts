@@ -62,7 +62,11 @@ import { SessionId as SessionIdTag, type SessionIdValue } from './session-id.ts'
 import type { SubscribeIntent } from './subscribe-parser.ts'
 import type { SubscriptionStore } from './subscription-store.ts'
 import { SubscriptionStoreTag } from './subscription-store.ts'
-import { createInMemoryQueueStateStore, testPlatformLayer } from './test-platform.ts'
+import {
+  createInMemoryQueueStateStore,
+  noCallHandOverLayer,
+  testPlatformLayer,
+} from './test-platform.ts'
 
 const createMemoryCursorStore = (): CursorStore => {
   const store = new Map<string, TimestampType>()
@@ -415,6 +419,7 @@ const buildHarness = async (overrides: AdapterOverrides = {}): Promise<Harness> 
             Layer.succeed(ResumeOutcomeTag, resumeOutcomeDeferred),
             Layer.succeed(SessionBinderTag, binderRef),
             Layer.succeed(QueueStateStoreTag, createInMemoryQueueStateStore()),
+            noCallHandOverLayer,
             loggerLayer,
           ),
           testPlatformLayer(env),
@@ -558,11 +563,13 @@ test('static audit: no plugin source imports or calls fs-write APIs', () => {
   //   cursor-store.ts        — per-identity mentions cursor under <XDG_STATE_HOME>
   //   subscription-store.ts  — per-session_id narrow-set snapshot under <XDG_STATE_HOME>
   //   queue-state-store.ts   — per-session events-queue state under <XDG_STATE_HOME>
+  //   call-hand-over.ts      — takes and sweeps per-call hand-overs under <XDG_STATE_HOME>
   //   server.ts              — download_file temp files under os.tmpdir()
   const writeAllowlist = new Set([
     'cursor-store.ts',
     'subscription-store.ts',
     'queue-state-store.ts',
+    'call-hand-over.ts',
     'server.ts',
   ])
   const sources = readdirSync(pluginDir).filter(
@@ -585,6 +592,7 @@ test('static audit: no plugin source imports or calls fs-write APIs', () => {
     'mkdirSync',
     'createWriteStream',
     'unlinkSync',
+    'fs.remove',
     'rmdirSync',
     'rmSync',
     'rename',

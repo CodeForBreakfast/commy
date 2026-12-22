@@ -4,11 +4,11 @@ import hooks from './hooks.json'
 
 const PLUGIN_SLUG = 'commy'
 const EXPECTED_PREFIX = `mcp__plugin_${PLUGIN_SLUG}_${PLUGIN_SLUG}__`
-// Every tool the matcher must stamp. `edit_message` was missing here for as
+// Every tool the matcher must cover. `edit_message` was missing here for as
 // long as the list was hand-kept; `subscribe` / `unsubscribe` join it because
-// declaring interest now mints (comms-g5zh.3). The set-level invariant —
-// matcher == the tools whose schema declares session_id — is asserted in
-// `hooks-manifest.test.ts`; this list is the per-name spelling check.
+// declaring interest now mints (comms-g5zh.3). `hooks-manifest.test.ts`
+// asserts that the matcher covers every tool that binds; this list is the
+// per-name spelling check.
 const ATTRIBUTION_TOOLS = [
   ['post'],
   ['edit_message'],
@@ -67,7 +67,7 @@ test('matcher does not match arbitrary other MCP tools (no over-broad capture)',
   const re = new RegExp(`^${matcher}$`)
   expect(re.test('mcp__plugin_discord_discord__reply')).toBe(false)
   // `subscribe` used to stand here as the example of a tool the matcher must
-  // NOT capture. It is now stamped deliberately (comms-g5zh.3 — subscribe
+  // NOT capture. It is now covered deliberately (comms-g5zh.3 — subscribe
   // mints), so the guarantee is restated against a tool that genuinely never
   // binds: `read_thread` is a read, and a read never mints.
   expect(re.test(`${EXPECTED_PREFIX}read_thread`)).toBe(false)
@@ -82,5 +82,5 @@ test('command invokes node on PATH against the hook entrypoint — no bun, no Ni
   const hook = preToolUse[0]?.hooks[0]
   expect(hook?.command).toBe('node')
   // biome-ignore lint/suspicious/noTemplateCurlyInString: intentional — testing placeholder rejection
-  expect(hook?.args).toEqual(['${CLAUDE_PLUGIN_ROOT}/hooks/inject-session-id.ts'])
+  expect(hook?.args).toEqual(['${CLAUDE_PLUGIN_ROOT}/hooks/hand-over-call.ts'])
 })

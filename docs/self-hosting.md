@@ -210,7 +210,7 @@ three credentials plus a stable bot name:
 
 Setting `COMMY_BOT_NAME` flips on persistent mode: the identity is acquired
 eagerly at boot and reused for every call, so the per-session `session_id`/`cwd`
-that the Claude Code plugin injects become irrelevant — no CC coupling for
+that the Claude Code plugin hands over become irrelevant — no CC coupling for
 posting. `COMMY_SUBSCRIBE` is **not needed to post**; a post-only bot wants no
 subscriptions. Point `XDG_STATE_HOME` at a writable directory — the bot persists
 inbound read-cursors under `$XDG_STATE_HOME/commy/cursors` (default
@@ -232,7 +232,7 @@ identity is named from the session id (`cc-[<project>-]<first-8>`), so no
 session id means no name to mint under, and no reception.
 
 This affects one host class: an **ephemeral** host (no `COMMY_BOT_NAME`) that
-injects no session id. Such a seat previously received channel traffic through
+supplies no session id. Such a seat previously received channel traffic through
 the minter's queue, since the minter was subscribed to every public stream and
 listened on behalf of un-minted seats. That crutch is being retired, so the
 seat's inability to identify itself is now visible instead of masked: its
@@ -254,9 +254,11 @@ Two supported ways to avoid it, both already documented above:
   Anything that fails UUID validation is treated as missing: the server returns
   the unbound-stub error rather than minting a malformed `cc-*` identity.
 
-Claude Code seats are unaffected: the plugin injects `CLAUDE_CODE_SESSION_ID`
-into the MCP child's environment at spawn, so the id is known before the seat's
-first subscribe.
+Claude Code seats are unaffected: Claude Code puts `CLAUDE_CODE_SESSION_ID` in
+the MCP child's environment at spawn, so the id is known before the seat's first
+subscribe, and the plugin's hook hands over the current id with each call. The
+hook and the server meet in `$XDG_STATE_HOME/commy/calls`, so both must see the
+same `XDG_STATE_HOME`, which must be a writable absolute path.
 
 ## Inbound is host work
 

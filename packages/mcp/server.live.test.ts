@@ -52,6 +52,7 @@ import {
 } from 'effect'
 import { FetchHttpClient, HttpClient } from 'effect/http'
 import { parseEnv, substrateAdapterLayer } from './bootstrap.ts'
+import { FileCallHandOverLive } from './call-hand-over.ts'
 import { FileCursorStoreLive } from './cursor-store.ts'
 import { buildQueueStateHooks } from './queue-state-hooks.ts'
 import { FileQueueStateStoreLive, QueueStateStoreTag } from './queue-state-store.ts'
@@ -298,6 +299,7 @@ const buildHarness = (
                   SessionBinderLive,
                   ResumeOutcomeLive,
                   FileQueueStateStoreLive,
+                  FileCallHandOverLive,
                 ),
               ),
             ),

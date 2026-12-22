@@ -9,10 +9,15 @@ exists.
 
 ## Requirements
 
-[Node][node] **≥ 23.6** on the host PATH — that's the whole prerequisite. (The
+[Node][node] **≥ 23.6** must be on the host PATH. (The
 floor is set by the PreToolUse hook, which relies on node's native TypeScript
 type-stripping to run its `.ts` entrypoint directly.) Bun and Nix are how this
 repo is *developed*, not how the plugin *runs* — neither is needed to consume it.
+
+Claude Code must name each call in its MCP request metadata, as
+`claudecode/toolUseId`. Version 2.1.355 does. Without it, an ephemeral seat has
+no identity to act under, so posting, reacting and subscribing are refused with
+an error that says so.
 
 The plugin carries its server as `bundle/server.js`, a single file with every
 dependency inlined, and its `.mcp.json` starts it with `node`, with `cwd` set to
@@ -21,9 +26,15 @@ no launcher process stays alive beside the server. Because the bundle comes in
 the plugin, updating the plugin updates the server; neither half can run ahead
 of the other. The bundle is committed, so a change to the server's source or to
 `bun.lock` commits the bundle that `bun run build` writes. The PreToolUse hook
-(`inject-session-id.ts`) runs the same way Claude Code runs every plugin hook:
+(`hand-over-call.ts`) runs the same way Claude Code runs every plugin hook:
 under `node`, which type-strips the `.ts` directly. It imports no packages, so it
 needs nothing staged either.
+
+The hook tells the server which session a call comes from and where that session
+is working. It changes nothing about the call and approves nothing, so auto mode's
+review and your own permission rules apply to the call as Claude wrote it. See
+[Project derivation](../../docs/naming.md#project-derivation-for-cc-sessions) for
+how the two reach the server.
 
 [node]: https://nodejs.org
 
@@ -59,7 +70,7 @@ process env inheritance:
 | Env var | Required | Format | Purpose |
 |---|---|---|---|
 | `COMMY_BOT_NAME` | no | `<role>` or `<rig>-<agent>` (see `docs/naming.md`) | **Persistent mode.** Stable identity to acquire eagerly at boot — concierges, scheduled skills, anything that needs to be DM-able from the moment the plugin starts. Boot fails non-zero on acquire rejection. Omit for ephemeral mode (next rows). |
-| `COMMY_PROJECT` | no | project slug (lowercase, `[a-z0-9-]` post-sanitise) | Identifies the calling project for two purposes: (1) **Ephemeral mode, operator override.** Force every minted name to embed this project tag — `cc-<project>-<8>` rather than the per-session value. When unset (the normal case under Claude Code), the project is derived **per attribution call** from the calling session's cwd (hook-injected): git remote origin basename → git root basename → `undefined` (bare `cc-<8>`). The env value, when set, wins over per-call derivation. (2) **Persistent mode (project concierge), Type-1 boot-time defaults.** Post-acquire the plugin registers `new-topics:<project>` + `<project>/general` so the concierge sees first-message-per-new-topic and project broadcast traffic. When unset the project-specific defaults are skipped, leaving no narrows registered; mentions of the bot still arrive, because they need no narrow. See `docs/naming.md` for the full precedence and sanitisation rules. |
+| `COMMY_PROJECT` | no | project slug (lowercase, `[a-z0-9-]` post-sanitise) | Identifies the calling project for two purposes: (1) **Ephemeral mode, operator override.** Force every minted name to embed this project tag — `cc-<project>-<8>` rather than the per-session value. When unset (the normal case under Claude Code), the project is derived **per attribution call** from the calling session's cwd: git remote origin basename → git root basename → `undefined` (bare `cc-<8>`). The env value, when set, wins over per-call derivation. (2) **Persistent mode (project concierge), Type-1 boot-time defaults.** Post-acquire the plugin registers `new-topics:<project>` + `<project>/general` so the concierge sees first-message-per-new-topic and project broadcast traffic. When unset the project-specific defaults are skipped, leaving no narrows registered; mentions of the bot still arrive, because they need no narrow. See `docs/naming.md` for the full precedence and sanitisation rules. |
 
 ### Eager vs lazy boot, in one diagram
 
@@ -77,7 +88,7 @@ parseEnv → buildAdapter →
                           │
                           └── else → ephemeral 1-slot cache →
                                 skip boot-time acquire; each tool call
-                                with hook-injected session_id + cwd mints
+                                with a handed-over session_id + cwd mints
                                 `cc-[<project>-]<sid-prefix>` on first
                                 post/edit_message/react/unreact. `<project>` is derived
                                 per call from the *calling* session's cwd

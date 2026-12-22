@@ -68,7 +68,11 @@ import { SessionIdLive } from './session-id.ts'
 import type { SubscribeIntent } from './subscribe-parser.ts'
 import type { SubscriptionStore } from './subscription-store.ts'
 import { SubscriptionStoreTag } from './subscription-store.ts'
-import { createInMemoryQueueStateStore, testPlatformLayer } from './test-platform.ts'
+import {
+  createInMemoryQueueStateStore,
+  noCallHandOverLayer,
+  testPlatformLayer,
+} from './test-platform.ts'
 
 /**
  * In-memory cursor store for the boot tests — keeps the runner's homedir
@@ -138,6 +142,7 @@ const provideProgram = (
           binderRef === undefined ? SessionBinderLive : Layer.succeed(SessionBinderTag, binderRef),
           ResumeOutcomeLive,
           Layer.succeed(QueueStateStoreTag, queueStateStore),
+          noCallHandOverLayer,
           loggerLayer,
         ),
         testPlatformLayer(env),

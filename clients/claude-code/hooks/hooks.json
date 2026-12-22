@@ -7,7 +7,7 @@
           {
             "type": "command",
             "command": "node",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/inject-session-id.ts"]
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/hand-over-call.ts"]
           }
         ]
       }

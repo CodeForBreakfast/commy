@@ -7,7 +7,7 @@
       "inputs": [
         "packages/**/*.ts",
         "!packages/**/*.test.ts",
-        "clients/claude-code/hooks/inject-session-id.ts",
+        "clients/claude-code/hooks/hand-over-call.ts",
         "package.json",
         "bun.lock",
         "flake.lock",

@@ -177,8 +177,8 @@ test('tools/list advertises current_identity with optional cwd', () =>
 
 // A human does not type their session id into the compose box
 // (docs/agent-experience.md principle 1). `session_id` is host plumbing: the
-// PreToolUse hook stamps it into `arguments` outside the model's view, and a
-// non-CC host supplies it the same way. Neither needs the parameter ADVERTISED,
+// Claude Code plugin hands it over beside the call, and any other host puts it
+// in `arguments` outside the model's view. Neither needs the parameter ADVERTISED,
 // and advertising it puts a field on the agent's surface that nothing an agent
 // knows could fill.
 //
