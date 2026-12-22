@@ -3,17 +3,10 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-
-    # Reached only by `devShells.maintainer`. Nix fetches flake inputs per
-    # output, so `nix develop` and `nix develop .#ci` — everything a
-    # contributor and CI touch — never fetch, evaluate or build this. No
-    # `inputs.nixpkgs.follows`: beads needs Go 1.26 and this flake's nixpkgs
-    # carries 1.25.
-    beads.url = "github:gastownhall/beads/v1.3.4";
   };
 
   outputs =
-    { nixpkgs, beads, ... }:
+    { nixpkgs, ... }:
     let
       systems = [
         "x86_64-linux"
@@ -114,15 +107,6 @@
           # the gate needs.
           ci = pkgs.mkShell {
             packages = gateTools;
-          };
-          # The default shell plus `bd`. Entering this shell is opt-in: select
-          # it locally with an untracked `.envrc.local` containing
-          # `use flake .#maintainer`.
-          maintainer = pkgs.mkShell {
-            packages = gateTools ++ [
-              pkgs.typescript-language-server
-              beads.packages.${system}.bd
-            ];
           };
         }
       );
