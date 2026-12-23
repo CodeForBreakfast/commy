@@ -41,7 +41,7 @@
     "@biomejs/biome": "2.6.11",
     "@effect/tsgo": "0.78.0",
     "bun-types": "1.4.5",
-    "turbo": "2.11.15",
+    "turbo": "2.11.16",
     "typescript": "7.0.2"
   }
 }
