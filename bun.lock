@@ -18,7 +18,7 @@
         "@commy/testing": "workspace:*",
         "@effect/tsgo": "0.78.0",
         "bun-types": "1.4.5",
-        "turbo": "2.11.15",
+        "turbo": "2.11.16",
         "typescript": "7.0.2",
       },
     },
@@ -150,17 +150,17 @@
 
     "@redis/time-series": ["@redis/time-series@6.4.0", "", { "peerDependencies": { "@redis/client": "^6.4.0" } }, "sha512-5QpeIlX/r0h0//JfJ8h4/Il9i0SGHhnOkdcocOhFDp0pb8VgVCEkxeCkUx8IR3g3rlq+uiPIf4NCueveHS9Vbw=="],
 
-    "@turbo/darwin-64": ["@turbo/darwin-64@2.11.15", "", { "os": "darwin", "cpu": "x64" }, "sha512-blAnL9PI8FSDBWSRd29nj4ejSfNPC+jYN2cdJClvj+lS4DXESbwBdddelcykhVQ+W+KOctYFR7SoKCqB1hHwvw=="],
+    "@turbo/darwin-64": ["@turbo/darwin-64@2.11.16", "", { "os": "darwin", "cpu": "x64" }, "sha512-aAr51BpWcjhMxKGZVvwW7pndXpG1VpZChdxmsCkx1s76QfppWn5Fk+KNdnkZcgssYZ16VtY6+9JAh6YSrZEPLg=="],
 
-    "@turbo/darwin-arm64": ["@turbo/darwin-arm64@2.11.15", "", { "os": "darwin", "cpu": "arm64" }, "sha512-LRTLVdZ9uW52yc7fSQnsvVM9Ka0eCM+BVjYoKzO2u0Z0lGKQUhgT6P4rKODKb+coMzv2Pw7IJbGOCM7CRfLYag=="],
+    "@turbo/darwin-arm64": ["@turbo/darwin-arm64@2.11.16", "", { "os": "darwin", "cpu": "arm64" }, "sha512-tLBvoJGvPmO+nTzmJJo+UENn1n376IngVZYHekygs8cgeVr9cKlDeGAwY+Q8vUbs7LRamO/BETa/VwWe7BWO6Q=="],
 
-    "@turbo/linux-64": ["@turbo/linux-64@2.11.15", "", { "os": [ "linux", "android", ], "cpu": "x64" }, "sha512-SK5v/91F8fJ6ovOgprL8Fpxop4G9q4lobNrSDO4xxso5OnM1XG0GXqgH72o2rqQFOwKSkDhlwGcUY7NpvKfVNw=="],
+    "@turbo/linux-64": ["@turbo/linux-64@2.11.16", "", { "os": [ "linux", "android", ], "cpu": "x64" }, "sha512-i/zM+F63oz669vC7QkpINstE+L/7QiQEImMUBWV6QEcVvjeSr7ZEQmM0o0pW13JYglyc321nEHLRNHj0FGW4nQ=="],
 
-    "@turbo/linux-arm64": ["@turbo/linux-arm64@2.11.15", "", { "os": [ "linux", "android", ], "cpu": "arm64" }, "sha512-ATzLQZg++jxMs4XUw1ogaYLtwodXOQRzEUif7xd69DakvfNo6lYJEgDwgcaVtLIGAXqLRt4eNIOtlhoeajzRww=="],
+    "@turbo/linux-arm64": ["@turbo/linux-arm64@2.11.16", "", { "os": [ "linux", "android", ], "cpu": "arm64" }, "sha512-1dvIrhaHQXxqF4+b7kJ6F+3vul9VlzpveZVvZS/1SA5b6iDsSa1kbpgCdDw3KoYLK0x6MssxzevpEMIvnmsNlQ=="],
 
-    "@turbo/windows-64": ["@turbo/windows-64@2.11.15", "", { "os": "win32", "cpu": "x64" }, "sha512-LgFkFZyL4rDuZ57EvRlnvTilvtel87yrlOmb/hhJzzeE4zxuFjzEWWB68jQ1K/pk0RgvLKI6lRl15hMiwSpDyg=="],
+    "@turbo/windows-64": ["@turbo/windows-64@2.11.16", "", { "os": "win32", "cpu": "x64" }, "sha512-6AA1QU64VK9lrs02s7KjR2NhzKZorpuFMKPFV/VkOY+O0aQ8jplQ0zT3TO2AlDAllZohn6cyu26xrPnT5Eid4A=="],
 
-    "@turbo/windows-arm64": ["@turbo/windows-arm64@2.11.15", "", { "os": "win32", "cpu": "arm64" }, "sha512-KV0AexqRhvcfoqTIf/ajlgshMa6pBNUENruU7rcU8ZBBmSsoiCpKYHOKKC1CykE7qTbyjVzX5tVpFn8NwNNOEg=="],
+    "@turbo/windows-arm64": ["@turbo/windows-arm64@2.11.16", "", { "os": "win32", "cpu": "arm64" }, "sha512-YVaD0/pmFWUXy/CrgI35vASCRpyIAJmvyY7oZ/nXJYtYSFmfrZWErofckpnMaTgJMSAgV1oJr+Pv6/0izMKpeA=="],
 
     "@types/node": ["@types/node@26.6.11", "", { "dependencies": { "undici-types": "~8.9.0" } }, "sha512-uUyQ2XLEz+EXh34lmS3GhKrkqn/8FU7KUiKRpk347At2bmnMVWss45yz8b4FG/tUtmV1tV/+TVkITItPROyeeQ=="],
 
@@ -378,7 +378,7 @@
 
     "toidentifier": ["toidentifier@1.0.1", "", {}, "sha512-o5sSPKEkg/DIQNmH43V0/uerLrpzVedkUh8tGNvaeXpfpuwjKenlSox/2O/BTlZUtEe+JG7s5YhEz608PlAHRA=="],
 
-    "turbo": ["turbo@2.11.15", "", { "optionalDependencies": { "@turbo/darwin-64": "2.11.15", "@turbo/darwin-arm64": "2.11.15", "@turbo/linux-64": "2.11.15", "@turbo/linux-arm64": "2.11.15", "@turbo/windows-64": "2.11.15", "@turbo/windows-arm64": "2.11.15" }, "bin": { "turbo": "bin/turbo" } }, "sha512-2nDMgdKFMaNHm7nqmtk7JDFXLOSG9EzAbSjdT1v1f9CZYAFg9l0tLtopDVpsZaOYPktJV5/ELqMJUjoUT3AGBQ=="],
+    "turbo": ["turbo@2.11.16", "", { "optionalDependencies": { "@turbo/darwin-64": "2.11.16", "@turbo/darwin-arm64": "2.11.16", "@turbo/linux-64": "2.11.16", "@turbo/linux-arm64": "2.11.16", "@turbo/windows-64": "2.11.16", "@turbo/windows-arm64": "2.11.16" }, "bin": { "turbo": "bin/turbo" } }, "sha512-Ut0tuEUux6VniivDtLdxKN/qWNZGck/kVId1niAco5XXt4xJjeUMJ1OubOEf5ueBOGenTy4l/yBB1QBvZZpBsQ=="],
 
     "type-is": ["type-is@2.1.0", "", { "dependencies": { "content-type": "^2.0.0", "media-typer": "^1.1.0", "mime-types": "^3.0.0" } }, "sha512-faYHw0anBbc/kWF3zFTEnxSFOAGUX9GFbOBthvDdLsIlEoWOFOtS0zgCiQYwIskL9iGXZL3kAXD8OoZ4GmMATA=="],
 
