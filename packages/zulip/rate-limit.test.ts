@@ -234,3 +234,36 @@ effectTest(
     }).pipe(Random.withSeed('never-quiet')),
   { layer: TestClock.layer(), timeout: 60_000 },
 )
+
+effectTest(
+  'a retry-after longer than a minute does not stop the client asking again after one',
+  () =>
+    Effect.gen(function* () {
+      const base = yield* makeScriptedRealm
+      const oversized = HttpClient.make((request) =>
+        Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            Response.json({ result: 'error', 'retry-after': 1_000_000 }, { status: 429 }),
+          ),
+        ),
+      )
+      const limiting = yield* Ref.make(true)
+      const { read } = yield* makeSeat(
+        HttpClient.make((request) =>
+          Effect.flatMap(Ref.get(limiting), (on) =>
+            (on ? oversized : base.client).execute(request),
+          ),
+        ),
+      )
+      const refused = yield* Effect.forkChild(Effect.result(read))
+      yield* advance(Duration.seconds(61))
+      expect(Result.isFailure(yield* Fiber.join(refused))).toBe(true)
+
+      yield* Ref.set(limiting, false)
+      const next = yield* Effect.forkChild(Effect.result(read))
+      yield* advance(Duration.seconds(61))
+      expect(Result.isSuccess(yield* Fiber.join(next))).toBe(true)
+    }).pipe(Random.withSeed('oversized-retry-after')),
+  { layer: TestClock.layer(), timeout: 60_000 },
+)

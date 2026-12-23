@@ -56,8 +56,11 @@ const isRateLimited = (err: ZulipApiError): boolean => err.status === 429
 const passedRateLimit = (err: ZulipApiError): boolean =>
   err.status >= 200 && err.status < 500 && !isRateLimited(err)
 
+// Capped, so that one absurd answer cannot silence the client for good.
 const retryAfterMs = (err: ZulipApiError): number =>
-  err.retryAfter === undefined ? DEFAULT_RETRY_AFTER_MS : err.retryAfter * 1_000
+  err.retryAfter === undefined
+    ? DEFAULT_RETRY_AFTER_MS
+    : Math.min(err.retryAfter * 1_000, RATE_LIMIT_RETRY_BUDGET_MS)
 
 // The clock counts whole milliseconds, so a wait for a fraction of one could end
 // before its turn.

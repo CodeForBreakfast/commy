@@ -33304,7 +33304,7 @@ class RateLimitOutlasted extends TaggedError2("RateLimitOutlasted") {
 var Turn = taggedEnum();
 var isRateLimited = (err) => err.status === 429;
 var passedRateLimit = (err) => err.status >= 200 && err.status < 500 && !isRateLimited(err);
-var retryAfterMs = (err) => err.retryAfter === undefined ? DEFAULT_RETRY_AFTER_MS : err.retryAfter * 1000;
+var retryAfterMs = (err) => err.retryAfter === undefined ? DEFAULT_RETRY_AFTER_MS : Math.min(err.retryAfter * 1000, RATE_LIMIT_RETRY_BUDGET_MS);
 var wholeMillis = Math.ceil;
 var makeRateLimitPacer = gen2(function* () {
   const state = yield* make31({ generation: 0, pace: none2() });
