@@ -503,7 +503,7 @@ const expectRateLimitFailure = (stub: StubHttpClient) =>
     expect(cause).toBeInstanceOf(ZulipApiError)
     expect((cause as ZulipApiError).status).toBe(429)
     expect(err.message).toContain(
-      'rate-limited: the realm still refused this call after commy waited',
+      'rate-limited: the realm had not admitted this call after commy waited',
     )
     expect(err.message).toContain('Try again in 50s.')
     expect((err as IdentityError).transient).toBe(true)

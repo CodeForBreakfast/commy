@@ -12927,6 +12927,18 @@ var isEmpty = (self) => self.length === 0;
 var loneSurrogate = /[\uD800-\uDFFF]/u;
 var isWellFormed = (self) => self.isWellFormed?.() ?? !loneSurrogate.test(self);
 
+// node_modules/.bun/effect@4.2.1/node_modules/effect/dist/internal/random.js
+var Random = /* @__PURE__ */ Reference("effect/Random", {
+  defaultValue: () => ({
+    nextIntUnsafe() {
+      return Math.floor(Math.random() * (Number.MAX_SAFE_INTEGER - Number.MIN_SAFE_INTEGER + 1)) + Number.MIN_SAFE_INTEGER;
+    },
+    nextDoubleUnsafe() {
+      return Math.random();
+    }
+  })
+});
+
 // node_modules/.bun/effect@4.2.1/node_modules/effect/dist/Pull.js
 var catchDone = /* @__PURE__ */ dual(2, (effect, f) => catchCauseFilter(effect, filterDoneLeftover, (l) => f(l)));
 var isDoneCause = (cause) => cause.reasons.some(isDoneFailure);
@@ -13181,7 +13193,6 @@ var tapError2 = tapError;
 var tapCause2 = tapCause;
 var tapCauseIf2 = tapCauseIf;
 var retry2 = retry;
-var retryOrElse2 = retryOrElse;
 var ignore2 = ignore;
 var ignoreCause2 = ignoreCause;
 var orElseSucceed2 = orElseSucceed;
@@ -13724,6 +13735,11 @@ var finalize = (self, exit, deferNotify = false) => {
   else
     notify();
 };
+
+// node_modules/.bun/effect@4.2.1/node_modules/effect/dist/Random.js
+var Random2 = Random;
+var randomWith = (f) => withFiber2((fiber) => succeed7(f(fiber.getRef(Random2))));
+var next = /* @__PURE__ */ randomWith((r) => r.nextDoubleUnsafe());
 
 // node_modules/.bun/effect@4.2.1/node_modules/effect/dist/Semaphore.js
 var makeUnsafe4 = (permits) => new SemaphoreImpl(permits);
@@ -33274,6 +33290,107 @@ var readWindow = (options) => {
     return options.cap === undefined ? all : takeRight(all, options.cap);
   }));
 };
+// packages/zulip/rate-limit.ts
+var RATE_LIMIT_RETRY_BUDGET = minutes(1);
+var RATE_LIMIT_RETRY_BUDGET_MS = toMillis(RATE_LIMIT_RETRY_BUDGET);
+var DEFAULT_RETRY_AFTER_MS = 1000;
+var MIN_SPREAD_MS = 250;
+var MAX_SPREAD_MS = 20000;
+var SPREAD_FACTOR = 4;
+var TURN_RECHECK_MS = 1000;
+
+class RateLimitOutlasted extends TaggedError2("RateLimitOutlasted") {
+}
+var Turn = taggedEnum();
+var isRateLimited = (err) => err.status === 429;
+var passedRateLimit = (err) => err.status >= 200 && err.status < 500 && !isRateLimited(err);
+var retryAfterMs = (err) => err.retryAfter === undefined ? DEFAULT_RETRY_AFTER_MS : Math.min(err.retryAfter * 1000, RATE_LIMIT_RETRY_BUDGET_MS);
+var wholeMillis = Math.ceil;
+var makeRateLimitPacer = gen2(function* () {
+  const state = yield* make31({ generation: 0, pace: none2() });
+  const turns = yield* make9(1);
+  const requestTurn = gen2(function* () {
+    const now = yield* currentTimeMillis2;
+    const jitter = yield* next;
+    return yield* modify2(state, (current) => {
+      const granted = Turn.Granted({ generation: current.generation });
+      return match(current.pace, {
+        onNone: () => [granted, current],
+        onSome: (pace) => {
+          if (now >= pace.endsAt)
+            return [granted, { ...current, pace: none2() }];
+          if (now < pace.nextTurnAt) {
+            return [Turn.Wait({ millis: pace.nextTurnAt - now }), current];
+          }
+          const nextTurnAt = wholeMillis(now + jitter * pace.spreadMs);
+          return [granted, { ...current, pace: some2({ ...pace, nextTurnAt }) }];
+        }
+      });
+    });
+  });
+  const awaitTurn = requestTurn.pipe(flatMap4(Turn.$match({
+    Granted: ({ generation }) => succeed7(generation),
+    Wait: ({ millis: millis2 }) => sleep2(Math.min(millis2, TURN_RECHECK_MS)).pipe(andThen2(awaitTurn))
+  })));
+  const recordRefusal = (generation, refusal) => gen2(function* () {
+    const now = yield* currentTimeMillis2;
+    const jitter = yield* next;
+    yield* update(state, (current) => {
+      if (current.generation !== generation)
+        return current;
+      const spreadMs = match(current.pace, {
+        onNone: () => MIN_SPREAD_MS,
+        onSome: (pace) => Math.min(pace.spreadMs * SPREAD_FACTOR, MAX_SPREAD_MS)
+      });
+      const roomAt = now + retryAfterMs(refusal);
+      return {
+        generation: generation + 1,
+        pace: some2({
+          nextTurnAt: wholeMillis(roomAt + jitter * spreadMs),
+          spreadMs,
+          endsAt: roomAt + RATE_LIMIT_RETRY_BUDGET_MS,
+          lastRefusal: refusal
+        })
+      };
+    });
+  });
+  const recordAdmission = (generation) => gen2(function* () {
+    const now = yield* currentTimeMillis2;
+    const jitter = yield* next;
+    yield* update(state, (current) => current.generation !== generation || isNone2(current.pace) ? current : {
+      generation: generation + 1,
+      pace: map(current.pace, (pace) => {
+        const spreadMs = Math.max(pace.spreadMs / SPREAD_FACTOR, MIN_SPREAD_MS);
+        return { ...pace, spreadMs, nextTurnAt: wholeMillis(now + jitter * spreadMs) };
+      })
+    });
+  });
+  const lastRefusal = get7(state).pipe(map6(({ pace }) => map(pace, (p) => p.lastRefusal)));
+  return (send) => {
+    const attempt = (generation) => send.pipe(tap2(() => recordAdmission(generation)), tapError2((err) => {
+      if (isRateLimited(err))
+        return recordRefusal(generation, err);
+      return passedRateLimit(err) ? recordAdmission(generation) : void_3;
+    }));
+    const sendInTurn = (startedAt) => gen2(function* () {
+      const elapsed = (yield* currentTimeMillis2) - startedAt;
+      const turn = yield* turns.withPermit(awaitTurn).pipe(timeoutOption2(Math.max(RATE_LIMIT_RETRY_BUDGET_MS - elapsed, 0)));
+      if (isSome2(turn)) {
+        return yield* attempt(turn.value).pipe(catchIf2(isRateLimited, () => sendInTurn(startedAt)));
+      }
+      const now = yield* currentTimeMillis2;
+      return yield* match(yield* lastRefusal, {
+        onNone: () => sendInTurn(now),
+        onSome: (refusal) => fail7(new RateLimitOutlasted({
+          lastRefusal: refusal,
+          waited: millis(now - startedAt)
+        }))
+      });
+    });
+    return flatMap4(currentTimeMillis2, sendInTurn);
+  };
+});
+
 // packages/zulip/http.ts
 var decodeUrl = decodeUnknownOption2(URLFromString);
 var realmUrlSchema = String7.check(makeFilter2((value) => exists(decodeUrl(value), (url) => url.protocol === "http:" || url.protocol === "https:"), { message: "realmUrl must be a non-empty http(s) URL" })).pipe(brand("RealmUrl"));
@@ -33308,28 +33425,13 @@ var uploadResponseSchema = Struct({
   filename: String7
 });
 var decodeUploadResponse = decodeUnknownEffect2(fromJsonString2(uploadResponseSchema));
-var RATE_LIMIT_RETRY_BUDGET = minutes(1);
-var RATE_LIMIT_RETRY_BUDGET_MS = toMillis(RATE_LIMIT_RETRY_BUDGET);
-var DEFAULT_RATE_LIMIT_WAIT_MS = 1000;
-var MIN_RATE_LIMIT_WAIT_MS = 100;
-var isRateLimited = (err) => err.status === 429;
-var rateLimitSchedule = () => fromStepWithMetadata(succeed7(({ input: err, elapsed }) => {
-  const remaining = RATE_LIMIT_RETRY_BUDGET_MS - elapsed;
-  if (!isRateLimited(err) || remaining <= 0) {
-    return done2(millis(elapsed));
-  }
-  const requested = err.retryAfter === undefined ? DEFAULT_RATE_LIMIT_WAIT_MS : Math.max(err.retryAfter * 1000, MIN_RATE_LIMIT_WAIT_MS);
-  const waitMs = Math.min(requested, remaining);
-  return succeed7([millis(elapsed + waitMs), millis(waitMs)]);
-}));
 var secondsText = (seconds) => `${Math.ceil(seconds * 10) / 10}s`;
-var rateLimitExhausted = (err, waited) => new ZulipApiError({
-  message: `rate-limited: the realm still refused this call after commy waited ` + `${Math.round(toSeconds(waited))}s for it. ` + (err.retryAfter === undefined ? "The realm did not say how long to wait. " : `Try again in ${secondsText(err.retryAfter)}. `) + `(${err.message})`,
+var rateLimitExhausted = ({ lastRefusal: err, waited }) => new ZulipApiError({
+  message: `rate-limited: the realm had not admitted this call after commy waited ` + `${Math.round(toSeconds(waited))}s for it. ` + (err.retryAfter === undefined ? "The realm did not say how long to wait. " : `Try again in ${secondsText(err.retryAfter)}. `) + `(${err.message})`,
   status: err.status,
   code: err.code,
   retryAfter: err.retryAfter
 });
-var retryRateLimited = (send) => send.pipe(retryOrElse2(rateLimitSchedule(), (err, waited) => fail7(isRateLimited(err) ? rateLimitExhausted(err, waited) : err)));
 var parseEnvelope = (text) => {
   if (isEmpty(text))
     return none2();
@@ -33374,8 +33476,10 @@ var makeZulipHttp = (config) => gen2(function* () {
     ...hostHeader === undefined ? {} : { host: hostHeader }
   })));
   const resolvePath = (path) => path.startsWith("/") ? succeed7(base + path) : die3(new TypeError(`ZulipHttp path must start with '/' — received: ${JSON.stringify(path)}`));
+  const paced = yield* makeRateLimitPacer;
+  const whenAdmitted = (send) => paced(send).pipe(catchTag2("RateLimitOutlasted", (outlasted) => fail7(rateLimitExhausted(outlasted))));
   const attempt = (url, request) => httpClient.execute(request).pipe(flatMap4((response) => response.text.pipe(mapError3((cause) => transportError(url, cause)), flatMap4((text) => fromResult2(classifyEnvelope(text, response.status, url))))), catchTag2("HttpClientError", (cause) => fail7(transportError(url, cause))));
-  const sendWithRetry = (url, request) => retryRateLimited(attempt(url, request));
+  const sendWithRetry = (url, request) => whenAdmitted(attempt(url, request));
   const attemptDownload = (realmPath, url, request) => httpClient.execute(request).pipe(flatMap4((response) => {
     if (response.status < 200 || response.status >= 300) {
       return response.text.pipe(mapError3((cause) => transportError(url, cause)), flatMap4((text) => fail7(new ZulipApiError({
@@ -33406,7 +33510,7 @@ var makeZulipHttp = (config) => gen2(function* () {
     downloadRaw: (realmPath) => realmPath.startsWith("/") ? (() => {
       const url = realmRoot + realmPath;
       const request = get9(url);
-      return retryRateLimited(attemptDownload(realmPath, url, request));
+      return whenAdmitted(attemptDownload(realmPath, url, request));
     })() : die3(new TypeError(`ZulipHttp realmPath must start with '/' — received: ${JSON.stringify(realmPath)}`)),
     uploadRaw: (filename, data) => resolvePath("/user_uploads").pipe(flatMap4((url) => {
       const form = new FormData;

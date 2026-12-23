@@ -114,7 +114,6 @@ import {
   isCredentialRejected,
   isTransientZulipError,
   makeZulipHttp,
-  RATE_LIMIT_RETRY_BUDGET,
   ZulipApiError,
 } from './http.ts'
 import {
@@ -125,6 +124,7 @@ import {
 } from './mentions.ts'
 import { messageLimitStateSchema, overlongBodyRejection } from './message-length.ts'
 import { buildMessageRef, permalinkBase, withChannelPermalink } from './permalink.ts'
+import { RATE_LIMIT_RETRY_BUDGET } from './rate-limit.ts'
 import { type RenderedContentLookup, renderedContentForBatch } from './rendered-content.ts'
 import { mentionedUserIds, mentionsOfMessage } from './rendered-mentions.ts'
 import { applyResolvedPrefix, splitTopic } from './resolved-topic.ts'

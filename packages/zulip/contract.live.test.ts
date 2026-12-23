@@ -45,7 +45,7 @@
  *   configuration (transitional Zulip)". It skips the rebind/no-op lifecycle
  *   tests.
  * - **Retry-After** is honoured automatically: the request layer's
- *   `rateLimitSchedule` absorbs 429s for up to a minute from the first refusal.
+ *   `makeRateLimitPacer` waits out 429s for up to a minute per call.
  *
  * **Local-only** — env-gated like `realm.live.test.ts`, excluded from default
  * discovery via `bunfig.toml`, run via `bun run test:live`. With env vars

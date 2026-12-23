@@ -11,9 +11,9 @@
  *
  * Two kinds of test deliberately stay off the stub:
  *
- *  - **Pure-unit tests** (the `rateLimitSchedule` replay, the `RealmUrl` /
- *    `BotEmail` / `ApiKey` brand validators, `decodeUserUploadPath`, the
- *    `ZulipApiError` tag) never touch HTTP at all — they keep their plain
+ *  - **Pure-unit tests** (the `RealmUrl` / `BotEmail` / `ApiKey` brand
+ *    validators, `decodeUserUploadPath`, the `ZulipApiError` tag) never touch
+ *    HTTP at all — they keep their plain
  *    `Effect.runPromise` shape.
  *  - **One irreducible real-socket case** — `a transport failure surfaces as a
  *    ZulipApiError` — needs a genuine platform `TransportError` from a refused
@@ -28,7 +28,6 @@
 
 import { expect, test } from 'bun:test'
 import { effectTest } from '@commy/testing/effect-test'
-import { replayDelays } from '@commy/testing/schedule-replay'
 import {
   type CapturedHttpRequest,
   makeStubHttpClient,
@@ -36,7 +35,7 @@ import {
   type StubResponse,
 } from '@commy/testing/stub-http-client'
 import { settleUnderTestClock } from '@commy/testing/test-clock'
-import { Cause, Duration, Effect, Exit, Fiber, Result, Schema } from 'effect'
+import { Cause, Clock, Duration, Effect, Exit, Fiber, Ref, Result, Schema } from 'effect'
 import { Base64 } from 'effect/encoding'
 import { FetchHttpClient, HttpClient, HttpClientError } from 'effect/http'
 import { TestClock } from 'effect/testing'
@@ -48,7 +47,6 @@ import {
   decodeUserUploadPathSync,
   makeZulipHttp,
   RealmUrl,
-  rateLimitSchedule,
   ZulipApiError,
 } from './http.ts'
 
@@ -439,16 +437,13 @@ test('a transport failure surfaces as a ZulipApiError that preserves the underly
 // --- 429 rate-limit retry ---
 //
 // A 429 carries `retry-after` — backpressure with instructions, not a fatal
-// error. The send path absorbs it: wait the realm's retry-after and retry
-// for up to a minute from the first refusal, so callers never see a transient rate
-// limit. retry-after stays adapter-internal; it never reaches the port.
+// error. The send path absorbs it: wait at least the realm's retry-after and
+// retry for up to a minute, so callers never see a transient rate limit.
+// retry-after stays adapter-internal; it never reaches the port. How many
+// clients share a limit without flooding the realm is in rate-limit.test.ts.
 //
-// Two seams cover this without sleeping real time:
-//   - policy: `rateLimitSchedule()` replayed over a list of
-//     ZulipApiErrors observes the exact wait sequence, purely, no timers.
-//   - end-to-end: drive the stub round-trip under `TestClock`. On the stub the
-//     response is in-memory (no real socket off the test clock, unlike the old
-//     Bun.serve fixture), so the retry sleeps run entirely on the virtual clock.
+// The stub answers in memory, so under `TestClock` the retry sleeps run
+// entirely on the virtual clock.
 
 const rateLimited = (retryAfter?: number): StubResponse => ({
   body:
@@ -463,57 +458,71 @@ const rateLimited = (retryAfter?: number): StubResponse => ({
   status: 429,
 })
 
-const apiError = (status: number, retryAfter: number | undefined): ZulipApiError =>
-  new ZulipApiError({ message: 'rate limited', status, code: 'RATE_LIMIT_HIT', retryAfter })
+// When each request reached the stub, on the virtual clock.
+const recordingSendTimes = (stub: StubHttpClient) =>
+  Effect.gen(function* () {
+    const times = yield* Ref.make<ReadonlyArray<number>>([])
+    const client = HttpClient.mapRequestEffect(stub.client, (request) =>
+      Clock.currentTimeMillis.pipe(
+        Effect.flatMap((now) => Ref.update(times, (all) => [...all, now])),
+        Effect.as(request),
+      ),
+    )
+    return { stub: { ...stub, client }, times: Ref.get(times) }
+  })
 
-// Replay the retry policy over a list of errors and collect the wait it would
-// pick before each retry, without any real (or virtual) time passing.
-const waitsFor = (errors: ReadonlyArray<ZulipApiError>): Effect.Effect<ReadonlyArray<number>> =>
-  replayDelays(rateLimitSchedule(), errors).pipe(
-    Effect.map((delays) => delays.map(Duration.toMillis)),
-  )
+const firstRetryDelay = (refusal: StubResponse) =>
+  Effect.gen(function* () {
+    const base = yield* makeStubHttpClient
+    yield* base.respondSequence('GET', '/api/v1/users/me', [
+      refusal,
+      { body: { result: 'success', user_id: 5, full_name: 'bot' } },
+    ])
+    const { stub, times } = yield* recordingSendTimes(base)
+    const http = yield* makeHttp(stub)
+    yield* settleUnderTestClock(http.get('/users/me', userMeSchema), Duration.millis(10), 1_000)
+    const [first = 0, second = 0] = yield* times
+    return second - first
+  })
 
-test('the retry policy honours the realm retry-after as its wait', () =>
-  Effect.runPromise(
+effectTest(
+  'a refused call retries no sooner than the realm retry-after, and soon after it',
+  () =>
     Effect.gen(function* () {
-      const waits = yield* waitsFor([apiError(429, 0.25)])
-      expect(waits).toEqual([250])
+      const delay = yield* firstRetryDelay(rateLimited(2))
+      expect(delay).toBeGreaterThanOrEqual(2_000)
+      expect(delay).toBeLessThanOrEqual(2_260)
     }),
-  ))
+  { layer: TestClock.layer() },
+)
 
-test('the retry policy falls back to a default wait when retry-after is absent', () =>
-  Effect.runPromise(
+effectTest(
+  'a refused call falls back to a default wait when retry-after is absent',
+  () =>
     Effect.gen(function* () {
-      const waits = yield* waitsFor([apiError(429, undefined)])
-      expect(waits).toEqual([1000])
+      const delay = yield* firstRetryDelay(rateLimited())
+      expect(delay).toBeGreaterThanOrEqual(1_000)
+      expect(delay).toBeLessThanOrEqual(1_260)
     }),
-  ))
+  { layer: TestClock.layer() },
+)
 
-test('the retry policy clamps a single oversized retry-after to the remaining budget', () =>
-  Effect.runPromise(
+effectTest(
+  'a retry-after beyond the budget holds the call for the budget and no longer',
+  () =>
     Effect.gen(function* () {
-      const waits = yield* waitsFor([apiError(429, 600)])
-      expect(waits).toEqual([60_000])
+      const stub = yield* makeStubHttpClient
+      yield* stub.respond('GET', '/api/v1/users/me', rateLimited(600))
+      const http = yield* makeHttp(stub)
+      yield* settleUnderTestClock(
+        Effect.flip(http.get('/users/me', userMeSchema)),
+        Duration.seconds(1),
+        90,
+      )
+      expect(yield* Clock.currentTimeMillis).toBe(60_000)
     }),
-  ))
-
-test('the retry policy spends the budget in equal waits then stops', () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      // Each 5s 429 is honoured until the one-minute budget is exhausted:
-      // twelve 5s waits, then the schedule is done (no thirteenth wait).
-      const waits = yield* waitsFor(Array.from({ length: 13 }, () => apiError(429, 5)))
-      expect(waits).toEqual(Array.from({ length: 12 }, () => 5000))
-    }),
-  ))
-
-test('the retry policy emits no wait for a non-429 error', () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const waits = yield* waitsFor([apiError(400, undefined)])
-      expect(waits).toEqual([])
-    }),
-  ))
+  { layer: TestClock.layer() },
+)
 
 effectTest(
   'GET retries after a 429 (under TestClock) and returns the success body',
@@ -549,8 +558,8 @@ effectTest(
       const http = yield* makeHttp(stub)
       const body = yield* settleUnderTestClock(
         http.get('/users/me', userMeSchema),
-        Duration.seconds(20),
-        4,
+        Duration.seconds(1),
+        60,
       )
       expect(body.user_id).toBe(5)
       expect((yield* stub.captured).length).toBe(3)
@@ -573,8 +582,10 @@ effectTest(
       expect(err).toBeInstanceOf(ZulipApiError)
       expect((err as ZulipApiError).status).toBe(429)
       expect((err as ZulipApiError).retryAfter).toBe(5)
-      // Initial attempt + twelve retries (12 × 5s = the one-minute budget).
-      expect((yield* stub.captured).length).toBe(13)
+      // Twelve 5s waits fill the one-minute budget, before any backoff.
+      const attempts = (yield* stub.captured).length
+      expect(attempts).toBeGreaterThan(2)
+      expect(attempts).toBeLessThanOrEqual(13)
     }),
   { layer: TestClock.layer() },
 )
@@ -592,7 +603,7 @@ effectTest(
         70,
       )
       expect((err as ZulipApiError).message).toBe(
-        'rate-limited: the realm still refused this call after commy waited 60s for it. ' +
+        'rate-limited: the realm had not admitted this call after commy waited 60s for it. ' +
           'Try again in 0.2s. (API rate limit exceeded)',
       )
     }),
@@ -612,7 +623,7 @@ effectTest(
         70,
       )
       expect((err as ZulipApiError).message).toBe(
-        'rate-limited: the realm still refused this call after commy waited 60s for it. ' +
+        'rate-limited: the realm had not admitted this call after commy waited 60s for it. ' +
           'The realm did not say how long to wait. (API rate limit exceeded)',
       )
     }),
@@ -630,8 +641,8 @@ effectTest(
       )
       const http = yield* makeHttp({ ...stub, client: slowRealm })
       const fiber = yield* Effect.forkChild(Effect.flip(http.get('/users/me', userMeSchema)))
-      // The first refusal lands at 4s. A one-minute budget from there, plus
-      // the attempt in flight when it runs out, ends the call well before 75s.
+      // A one-minute budget, plus the attempt in flight when it runs out, ends
+      // the call well before 75s.
       // Poll rather than settle: under a budget that ignored attempt time the
       // call would still be running here, and a join would hang.
       for (let second = 0; second < 75; second++) {
@@ -643,9 +654,10 @@ effectTest(
       expect(settled).toBeDefined()
       const err = yield* Fiber.join(fiber)
       expect((err as ZulipApiError).status).toBe(429)
-      // One attempt every 5s, from refusals at 4s to 64s. A realm that
-      // answered at once would have taken 61 attempts in the same minute.
-      expect((yield* stub.captured).length).toBe(13)
+      // At most one attempt every 5s: four to answer, then the retry-after.
+      const attempts = (yield* stub.captured).length
+      expect(attempts).toBeLessThanOrEqual(13)
+      expect(attempts).toBeGreaterThanOrEqual(4)
     }),
   { layer: TestClock.layer() },
 )
