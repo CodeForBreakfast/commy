@@ -1,19 +1,9 @@
 import { messageOf } from '@commy/core/messageOf'
 import { NonNegativeFiniteSchema } from '@commy/core/ports'
-import {
-  Cause,
-  Data,
-  Duration,
-  Effect,
-  Equal,
-  Option,
-  Result,
-  Schedule,
-  Schema,
-  String as Str,
-} from 'effect'
+import { Data, Duration, Effect, Equal, Option, Result, Schema, String as Str } from 'effect'
 import { Base64 } from 'effect/encoding'
 import { HttpBody, HttpClient, HttpClientRequest } from 'effect/http'
+import { makeRateLimitPacer, type RateLimitOutlasted } from './rate-limit.ts'
 
 const decodeUrl = Schema.decodeUnknownOption(Schema.URLFromString)
 
@@ -175,74 +165,12 @@ const uploadResponseSchema = Schema.Struct({
 
 const decodeUploadResponse = Schema.decodeUnknownEffect(Schema.fromJsonString(uploadResponseSchema))
 
-/**
- * Rate-limit (429) retry policy for one-shot calls. A 429 from Zulip is
- * backpressure, not a fault — it ships a `retry-after`. The send path
- * waits it out and retries so transient limits never surface to callers;
- * only a realm that stays rate-limited past the budget throws.
- *
- * The bound is the time since the realm first refused the call, not an
- * attempt count: under shared-minter contention `retry-after` is sub-second,
- * so a fixed count gives up in a fraction of a second while the contention
- * window lasts seconds. A time budget means a small `retry-after` earns many
- * cheap attempts and a large one clamps to what's left. It counts each
- * attempt's own round-trip as well as the waits, so a slow realm cannot
- * stretch the caller-visible hang past the budget and one final attempt.
- *
- * The budget is Zulip's default rate-limit window, one minute per user. A
- * caller still refused after a whole window has passed is up against
- * demand the bucket cannot meet, which waiting longer does not fix.
- * A refused attempt costs nothing from the bucket, because Zulip's GCRA
- * limiter records only the calls it admits.
- */
-export const RATE_LIMIT_RETRY_BUDGET = Duration.minutes(1)
-const RATE_LIMIT_RETRY_BUDGET_MS = Duration.toMillis(RATE_LIMIT_RETRY_BUDGET)
-const DEFAULT_RATE_LIMIT_WAIT_MS = 1_000
-const MIN_RATE_LIMIT_WAIT_MS = 100
-
-const isRateLimited = (err: ZulipApiError): boolean => err.status === 429
-
-/**
- * Custom Schedule consumed by `Effect.retry` to implement the time-budgeted
- * 429 recovery. The schedule reads each `ZulipApiError` that
- * comes back from the send attempt, decides whether to retry (429 with
- * budget remaining) and what delay to wait (clamped to remaining budget),
- * and returns the chosen delay with each step. Its output is the time since
- * the first refusal, which is what a caller reports once the budget is spent.
- *
- * The wait is left to `Effect.retry`'s Schedule driver, which sleeps for the
- * returned delay via the `Clock` default service — production waits real
- * time, while tests drive it with `TestClock.adjust`. Because the delay rides
- * on each step, `Schedule.toStep` can also replay the wait sequence purely (no
- * real timers) for policy assertions.
- */
-export const rateLimitSchedule = (): Schedule.Schedule<Duration.Duration, ZulipApiError> =>
-  Schedule.fromStepWithMetadata(
-    Effect.succeed(({ input: err, elapsed }: Schedule.InputMetadata<ZulipApiError>) => {
-      // `elapsed` counts from the first refusal, so the budget covers every
-      // attempt's own time as well as the waits between them.
-      const remaining = RATE_LIMIT_RETRY_BUDGET_MS - elapsed
-      if (!isRateLimited(err) || remaining <= 0) {
-        return Cause.done(Duration.millis(elapsed))
-      }
-      const requested =
-        err.retryAfter === undefined
-          ? DEFAULT_RATE_LIMIT_WAIT_MS
-          : Math.max(err.retryAfter * 1_000, MIN_RATE_LIMIT_WAIT_MS)
-      const waitMs = Math.min(requested, remaining)
-      return Effect.succeed([Duration.millis(elapsed + waitMs), Duration.millis(waitMs)] as [
-        Duration.Duration,
-        Duration.Duration,
-      ])
-    }),
-  )
-
 const secondsText = (seconds: number): string => `${Math.ceil(seconds * 10) / 10}s`
 
-const rateLimitExhausted = (err: ZulipApiError, waited: Duration.Duration): ZulipApiError =>
+const rateLimitExhausted = ({ lastRefusal: err, waited }: RateLimitOutlasted): ZulipApiError =>
   new ZulipApiError({
     message:
-      `rate-limited: the realm still refused this call after commy waited ` +
+      `rate-limited: the realm had not admitted this call after commy waited ` +
       `${Math.round(Duration.toSeconds(waited))}s for it. ` +
       (err.retryAfter === undefined
         ? 'The realm did not say how long to wait. '
@@ -252,20 +180,6 @@ const rateLimitExhausted = (err: ZulipApiError, waited: Duration.Duration): Zuli
     code: err.code,
     retryAfter: err.retryAfter,
   })
-
-/**
- * Run one realm call under {@link rateLimitSchedule}. A 429 that outlasts
- * the budget fails with a message naming the wait already spent and the
- * realm's last `retry-after`, because that message is what reaches the agent.
- */
-const retryRateLimited = <A>(
-  send: Effect.Effect<A, ZulipApiError>,
-): Effect.Effect<A, ZulipApiError> =>
-  send.pipe(
-    Effect.retryOrElse(rateLimitSchedule(), (err, waited) =>
-      Effect.fail(isRateLimited(err) ? rateLimitExhausted(err, waited) : err),
-    ),
-  )
 
 const parseEnvelope = (text: string): Option.Option<Envelope> => {
   if (Str.isEmpty(text)) return Option.none()
@@ -421,6 +335,14 @@ export const makeZulipHttp = (
             new TypeError(`ZulipHttp path must start with '/' — received: ${JSON.stringify(path)}`),
           )
 
+    const paced = yield* makeRateLimitPacer
+    const whenAdmitted = <A>(send: Effect.Effect<A, ZulipApiError>) =>
+      paced(send).pipe(
+        Effect.catchTag('RateLimitOutlasted', (outlasted) =>
+          Effect.fail(rateLimitExhausted(outlasted)),
+        ),
+      )
+
     // Single request attempt — read the response body as text, then decide
     // whether it's a ZulipApiError.
     const attempt = (
@@ -442,7 +364,7 @@ export const makeZulipHttp = (
     const sendWithRetry = (
       url: string,
       request: HttpClientRequest.HttpClientRequest,
-    ): Effect.Effect<string, ZulipApiError> => retryRateLimited(attempt(url, request))
+    ): Effect.Effect<string, ZulipApiError> => whenAdmitted(attempt(url, request))
 
     // Single download attempt. A success body is raw bytes, so only a refusal
     // is read as text, to pick up the realm's retry-after.
@@ -545,7 +467,7 @@ export const makeZulipHttp = (
           ? ((): Effect.Effect<RawDownload, ZulipApiError> => {
               const url = realmRoot + realmPath
               const request = HttpClientRequest.get(url)
-              return retryRateLimited(attemptDownload(realmPath, url, request))
+              return whenAdmitted(attemptDownload(realmPath, url, request))
             })()
           : Effect.die(
               new TypeError(

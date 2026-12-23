@@ -71,8 +71,9 @@ as "unknown" rather than pretending otherwise.
   ([Requirements](https://zulip.readthedocs.io/en/stable/production/requirements.html))
   You own the trust boundary because you run the server.
 - **Rate limiting** — Zulip applies a GCRA leaky-bucket limit per
-  user. This is why commy's adapters honour `Retry-After` and bound
-  concurrency rather than fanning out unbounded requests.
+  user. This is why commy's adapters honour `Retry-After`, bound
+  concurrency rather than fanning out unbounded requests, and space
+  their calls out once the realm refuses one.
 
 ## Alternatives considered
 
