@@ -9381,6 +9381,23 @@ var takeRight = /* @__PURE__ */ dual(2, (self, n) => {
   return i === 0 ? [] : input.slice(-i);
 });
 var findFirst2 = findFirst;
+var findLast = /* @__PURE__ */ dual(2, (self, f) => {
+  const input = fromIterable(self);
+  for (let i = input.length - 1;i >= 0; i--) {
+    const a = input[i];
+    const o = f(a, i);
+    if (typeof o === "boolean") {
+      if (o) {
+        return some2(a);
+      }
+    } else {
+      if (isSome2(o)) {
+        return o;
+      }
+    }
+  }
+  return none2();
+});
 var reverse = (self) => Array2.from(self).reverse();
 var sort = /* @__PURE__ */ dual(2, (self, O) => {
   const out = Array2.from(self);
@@ -18569,6 +18586,9 @@ function Literals(literals) {
 }
 var NullOr = /* @__PURE__ */ lambda((self) => Union2([self, Null2]));
 var UndefinedOr = /* @__PURE__ */ lambda((self) => Union2([self, Undefined2]));
+function check(...checks) {
+  return (self) => self.check(...checks);
+}
 function brand(identifier) {
   return (schema) => make19(schema.ast, {
     schema,
@@ -18833,6 +18853,9 @@ var URLSearchParams2 = /* @__PURE__ */ instanceOf(globalThis.URLSearchParams, {
     encode: (params) => params.toString()
   }))
 });
+var NumberFromString = /* @__PURE__ */ String7.annotate({
+  expected: "a string that will be decoded as a number"
+}).pipe(/* @__PURE__ */ decodeTo2(Number6, numberFromString));
 var StringFromUriComponent = /* @__PURE__ */ String7.annotate({
   expected: "a URI component encoded string that will be decoded as a UTF-8 string"
 }).pipe(/* @__PURE__ */ decodeTo2(String7, stringFromUriComponent));
@@ -32726,201 +32749,7 @@ var rejectionFor = (channel, description) => description.length > ZULIP_MAX_DESC
 var toWireDescription = (description) => getOrElse(description, () => "");
 var fromWireDescription = (raw) => raw.length === 0 ? none2() : some2(raw);
 
-// packages/zulip/resolved-topic.ts
-var RESOLVED_TOPIC_PREFIX = "✔ ";
-var isResolvedTopic = (topic) => topic.startsWith(RESOLVED_TOPIC_PREFIX);
-var stripResolvedPrefix = (topic) => isResolvedTopic(topic) ? topic.slice(RESOLVED_TOPIC_PREFIX.length) : topic;
-var splitTopic = (rawTopic) => {
-  const stripped = stripResolvedPrefix(rawTopic);
-  return isResolvedTopic(rawTopic) && stripped.length > 0 ? { name: stripped, resolved: true } : { name: rawTopic, resolved: false };
-};
-var applyResolvedPrefix = (name, resolved) => resolved ? isResolvedTopic(name) ? name : RESOLVED_TOPIC_PREFIX + name : stripResolvedPrefix(name);
-
-// packages/zulip/permalink.ts
-var HASH_REPLACEMENTS = {
-  "%": ".",
-  "!": ".21",
-  "'": ".27",
-  "(": ".28",
-  ")": ".29",
-  "*": ".2A",
-  ".": ".2E"
-};
-var encodeHashComponent = (value) => encodeURIComponent(value).replace(/[%!'()*.]/g, (matched) => HASH_REPLACEMENTS[matched] ?? matched);
-var permalinkBase = (config) => config.hostHeader === undefined ? config.realmUrl.replace(/\/+$/, "") : `https://${config.hostHeader}`;
-var channelSlug = (channel) => `${channel.id}-${encodeHashComponent(channel.name.replaceAll(" ", "-"))}`;
-var channelPermalink = (base, channel) => ChannelPermalinkSchema.make(`${base}/#narrow/channel/${channelSlug(channel)}`);
-var topicPermalink = (base, channel, topic, anchor) => ThreadPermalinkSchema.make(`${channelPermalink(base, channel)}/topic/${encodeHashComponent(topic)}/with/${anchor}`);
-var messagePermalink = (base, channel, id, thread) => MessagePermalinkSchema.make(thread === undefined ? `${channelPermalink(base, channel)}/near/${id}` : `${channelPermalink(base, channel)}/topic/${encodeHashComponent(applyResolvedPrefix(thread.name, thread.resolved))}/near/${id}`);
-var withChannelPermalink = (base, channel) => ({ ...channel, permalink: channelPermalink(base, channel) });
-var buildMessageRef = (base, id, channel, thread) => {
-  const decoratedChannel = withChannelPermalink(base, channel);
-  const permalink = messagePermalink(base, decoratedChannel, id, thread);
-  return thread === undefined ? {
-    id,
-    channel: decoratedChannel,
-    thread: none2(),
-    permalink
-  } : {
-    id,
-    channel: decoratedChannel,
-    thread: some2({
-      name: thread.name,
-      resolved: thread.resolved,
-      permalink: topicPermalink(base, decoratedChannel, thread.name, id)
-    }),
-    permalink
-  };
-};
-
-// packages/zulip/mentions.ts
-var DISAMBIGUATED = /^(?<name>.*)\|(?<id>\d+)$/;
-var MENTION_PATTERN = /@\*\*([^*]+)\*\*|@\*([^*]+)\*/g;
-var CODE_REGIONS = /```[\s\S]*?```|~~~[\s\S]*?~~~|(`+)[\s\S]*?\1/g;
-var withoutCode = (content) => content.replace(CODE_REGIONS, " ");
-var CHANNEL_WILDCARDS = new Set(["all", "everyone", "stream", "channel"]);
-var TOPIC_WILDCARD = "topic";
-var MentionToken = taggedEnum();
-var classifyDoubleAsterisk = (token) => {
-  if (CHANNEL_WILDCARDS.has(token))
-    return MentionToken.ChannelWildcardToken();
-  if (token === TOPIC_WILDCARD)
-    return MentionToken.TopicWildcardToken();
-  return MentionToken.UserToken({ token });
-};
-var mentionTokens = (content) => {
-  const tokens = [];
-  for (const [, doubleAsterisk, singleAsterisk] of withoutCode(content).matchAll(MENTION_PATTERN)) {
-    tokens.push(doubleAsterisk === undefined ? MentionToken.GroupToken({ name: singleAsterisk ?? "" }) : classifyDoubleAsterisk(doubleAsterisk));
-  }
-  return tokens;
-};
-var resolveUser = (token, directory) => {
-  const disambiguated = DISAMBIGUATED.exec(token);
-  if (disambiguated?.groups !== undefined) {
-    const name = disambiguated.groups["name"] ?? "";
-    return fromNullishOr(directory.byUserId(Number(disambiguated.groups["id"]))).pipe(filter((identity) => name === "" || identity.name === name));
-  }
-  return fromNullishOr(directory.byName.get(token.toLowerCase()));
-};
-var unresolvedMentions = (content, directory) => dedupe(filterMap(mentionTokens(content), (token) => value4(token).pipe(tag3("UserToken", ({ token: name }) => isNone2(resolveUser(name, directory)) ? succeed2(name) : failVoid), orElse3(() => failVoid))));
-
-// packages/zulip/rendered-content.ts
-var renderedMessagesSchema = Struct({
-  result: Literal2("success"),
-  messages: ArraySchema(Struct({ id: Int, content: String7 }))
-});
-var mayMention = (content) => !isReadonlyArrayEmpty(mentionTokens(content));
-var NEVER_RENDERED = () => succeedNone2;
-var renderedContentPerMessage = (http) => (messageId) => http.get("/messages", renderedMessagesSchema, {
-  anchor: messageId,
-  num_before: 0,
-  num_after: 0,
-  narrow: "[]",
-  apply_markdown: true
-}).pipe(map6((res) => {
-  const message = res.messages[0];
-  return message === undefined || message.id !== messageId ? none2() : some2(message.content);
-}));
-var renderedContentForBatch = (http, query, messages) => messages.some((m) => mayMention(m.content)) ? http.get("/messages", renderedMessagesSchema, { ...query, apply_markdown: true }).pipe(map6((res) => {
-  const byId = new Map(res.messages.map((m) => [m.id, m.content]));
-  return (messageId) => succeed7(fromNullishOr(byId.get(messageId)));
-})) : succeed7(NEVER_RENDERED);
-
-// packages/zulip/rendered-mentions.ts
-var SPAN_TAG = /<span\b([^>]*)>([^<]*)/g;
-var ATTRIBUTE = /([\w-]+)\s*=\s*"([^"]*)"/g;
-var attributesOf = (rawAttributes) => new Map(map3([...rawAttributes.matchAll(ATTRIBUTE)], ([, name, value]) => [name ?? "", value ?? ""]));
-var ENTITIES = [
-  [/&lt;/g, "<"],
-  [/&gt;/g, ">"],
-  [/&quot;/g, '"'],
-  [/&#39;/g, "'"],
-  [/&amp;/g, "&"]
-];
-var unescapeText = (text) => ENTITIES.reduce((acc, [entity, char]) => acc.replace(entity, char), text);
-var MentionSpan = taggedEnum();
-var SILENT = "silent";
-var TOPIC_WILDCARD2 = "topic-mention";
-var CHANNEL_WILDCARD = "channel-wildcard-mention";
-var GROUP = "user-group-mention";
-var USER = "user-mention";
-var withoutSigil = (text) => unescapeText(text).replace(/^@/, "");
-var classifySpan = (attributes, text) => {
-  const classes = new Set((attributes.get("class") ?? "").split(/\s+/));
-  if (classes.has(SILENT))
-    return none2();
-  if (classes.has(TOPIC_WILDCARD2))
-    return some2(MentionSpan.TopicWildcardSpan());
-  if (classes.has(CHANNEL_WILDCARD))
-    return some2(MentionSpan.ChannelWildcardSpan());
-  if (classes.has(GROUP))
-    return some2(MentionSpan.GroupSpan({ name: withoutSigil(text) }));
-  if (classes.has(USER)) {
-    return some2(MentionSpan.UserSpan({ userId: Number(attributes.get("data-user-id") ?? Number.NaN) }));
-  }
-  return none2();
-};
-var mentionSpans = (rendered) => filterMap([...rendered.matchAll(SPAN_TAG)], fromPredicateOption(([, rawAttributes, text]) => classifySpan(attributesOf(rawAttributes ?? ""), text ?? "")));
-var identityOf = Mention.$match({
-  UserMention: (m) => ({ kind: "user", id: m.identity.id }),
-  GroupMention: (m) => ({ kind: "group", name: m.name }),
-  ChannelWildcardMention: () => ({ kind: "channel-wildcard" }),
-  TopicWildcardMention: () => ({ kind: "topic-wildcard" })
-});
-var toMention = (directory) => MentionSpan.$match({
-  ChannelWildcardSpan: () => succeedSome2(Mention.ChannelWildcardMention()),
-  TopicWildcardSpan: () => succeedSome2(Mention.TopicWildcardMention()),
-  GroupSpan: ({ name }) => decodeGroupName(name).pipe(map6((n) => some2(Mention.GroupMention({ name: n })))),
-  UserSpan: ({ userId }) => succeed7(map(fromNullishOr(directory.byUserId(userId)), (identity) => Mention.UserMention({ identity })))
-});
-var renderedMentions = (rendered, directory) => forEach2(mentionSpans(rendered), toMention(directory)).pipe(map6(getSomes), map6(dedupeWith((a, b) => equals(identityOf(a), identityOf(b)))));
-var mentionedUserIds = (rendered) => filterMap(mentionSpans(rendered), MentionSpan.$match({
-  UserSpan: ({ userId }) => succeed2(userId),
-  GroupSpan: () => failVoid,
-  ChannelWildcardSpan: () => failVoid,
-  TopicWildcardSpan: () => failVoid
-}));
-var mentionsOfMessage = (renderedFor, message, directoryFor) => mayMention(message.content) ? renderedFor(message.id).pipe(flatMap4(match({
-  onNone: () => succeed7([]),
-  onSome: (rendered) => directoryFor(mentionedUserIds(rendered)).pipe(flatMap4((directory) => renderedMentions(rendered, directory)))
-}))) : succeed7([]);
-
-// packages/zulip/events.ts
-var mentionDirectoryOf = (directory) => ({
-  byName: directory.byName,
-  byUserId: (userId) => directory.byId.get(userId)
-});
-var createMessageRefCache = (maxSize = 1e4) => {
-  const map2 = new Map;
-  return {
-    set(id, ref) {
-      if (map2.has(id))
-        map2.delete(id);
-      map2.set(id, ref);
-      if (map2.size > maxSize) {
-        const oldest = map2.keys().next().value;
-        if (oldest !== undefined)
-          map2.delete(oldest);
-      }
-    },
-    get(id) {
-      const ref = map2.get(id);
-      if (ref !== undefined) {
-        map2.delete(id);
-        map2.set(id, ref);
-      }
-      return fromNullishOr(ref);
-    }
-  };
-};
-var createWatermarkStore = () => make31(none2()).pipe(map6((ref) => ({
-  get: () => get7(ref),
-  advance: (next) => update(ref, match({
-    onNone: () => some2(next),
-    onSome: (prev) => next > prev ? some2(next) : some2(prev)
-  }))
-})));
+// packages/zulip/event-queue.ts
 var registerResponseSchema = Struct({
   result: Literal2("success"),
   queue_id: String7,
@@ -32930,366 +32759,45 @@ var eventsResponseSchema = Struct({
   result: Literal2("success"),
   events: ArraySchema(Unknown2)
 });
-var eventEnvelopeSchema = StructWithRest(Struct({
+var closedSchema = Struct({ result: Literal2("success") });
+var openQueue = (http, { eventTypes, rendered, idleTimeoutSecs }) => http.post("/register", registerResponseSchema, {
+  event_types: JSON.stringify(eventTypes),
+  fetch_event_types: JSON.stringify([]),
+  apply_markdown: rendered,
+  ...idleTimeoutSecs === undefined ? {} : { idle_queue_timeout: idleTimeoutSecs }
+}).pipe(map6((res) => ({ queueId: res.queue_id, lastEventId: res.last_event_id })));
+var registerRenderingQueue = (http, idleTimeoutSecs) => openQueue(http, { eventTypes: ["message"], rendered: true, idleTimeoutSecs });
+var registerQueue = (http, idleTimeoutSecs) => gen2(function* () {
+  const renderings = yield* registerRenderingQueue(http, idleTimeoutSecs);
+  const raw = yield* openQueue(http, {
+    eventTypes: ["message", "reaction", "realm", "realm_user"],
+    rendered: false,
+    idleTimeoutSecs
+  }).pipe(onError2(() => http.delete("/events", closedSchema, { queue_id: renderings.queueId }).pipe(ignore2)));
+  return { ...raw, renderings };
+});
+var awaitEvents = (http, { queueId, lastEventId }) => http.get("/events", eventsResponseSchema, { queue_id: queueId, last_event_id: lastEventId }).pipe(map6((res) => res.events));
+var renderedMessageEventSchema = Struct({
   id: Int,
-  type: String7
-}), [Record(String7, Unknown2)]);
-var decodeEventEnvelope = decodeUnknownResult2(eventEnvelopeSchema);
-var zulipMessageContentSchema = Struct({
-  id: Int,
-  sender_id: Int,
-  sender_full_name: String7,
-  stream_id: Int,
-  display_recipient: String7,
-  subject: NonEmptyString,
-  content: String7,
-  timestamp: NonNegativeFiniteSchema
+  type: Literal2("message"),
+  message: Struct({ id: Int, content: String7 })
 });
-var decodeZulipMessageContent = decodeUnknownEffect2(zulipMessageContentSchema);
-var zulipRealmEditingEventSchema = Struct({
-  op: Literal2("update_dict"),
-  data: Struct({
-    allow_message_editing: optional2(Boolean3)
-  })
-});
-var decodeZulipRealmEditingEvent = decodeUnknownResult2(zulipRealmEditingEventSchema);
-var zulipReactionEventSchema = Struct({
-  id: Int,
-  type: Literal2("reaction"),
-  op: Literals(["add", "remove"]),
-  user_id: Int,
-  message_id: Int,
-  emoji_name: String7
-});
-var decodeZulipReactionEvent = decodeUnknownResult2(zulipReactionEventSchema);
-var decodeMessageRef = (message, base) => gen2(function* () {
-  const id = yield* decodeMessageId(String(message.id));
-  const channelId = yield* decodeChannelId(String(message.stream_id));
-  const channelName = yield* decodeChannelName(message.display_recipient);
-  const { name, resolved } = splitTopic(message.subject);
-  const threadName = yield* decodeThreadName(name);
-  return buildMessageRef(base, id, { id: channelId, name: channelName }, { name: threadName, resolved });
-});
-var decodeSenderIdentity = (message, directory) => {
-  const cached = directory.byId.get(message.sender_id);
-  if (cached !== undefined)
-    return succeed7(cached);
-  return gen2(function* () {
-    const id = yield* decodeIdentityId(String(message.sender_id));
-    const name = yield* decodeDisplayName(message.sender_full_name);
-    return { id, name, kind: "unknown" };
-  });
-};
-var messageToInboundEvents = (message, directory, boundIdentity, base, renderedFor) => gen2(function* () {
-  const covered = yield* directory.cover([message.sender_id]);
-  const sender = yield* decodeSenderIdentity(message, covered);
-  const ref = yield* decodeMessageRef(message, base);
-  const body = yield* decodeMessageBody(message.content);
-  const ts = yield* decodeTimestamp(message.timestamp);
-  const portMessage = {
-    ref,
-    sender,
-    body,
-    ts,
-    mentions: yield* mentionsOfMessage(renderedFor, message, (userIds) => covered.cover(userIds).pipe(map6(mentionDirectoryOf))),
-    reactions: []
-  };
-  const out = [{ kind: "message-posted", message: portMessage }];
-  if (boundIdentity !== undefined && mentionsIdentity(portMessage.mentions, boundIdentity.id)) {
-    out.push({
-      kind: "mention-received",
-      message: portMessage,
-      mentions: portMessage.mentions
-    });
-  }
-  return out;
-});
-var channelShapeSchema = Struct({ stream_id: Finite });
-var decodeChannelShape = decodeUnknownResult2(channelShapeSchema);
-var mapMessageEvent = (raw, directory, boundIdentity, base, renderedFor) => {
-  const message = raw["message"];
-  if (isFailure2(decodeChannelShape(message))) {
-    return succeed7([]);
-  }
-  return decodeZulipMessageContent(message).pipe(flatMap4((parsed) => messageToInboundEvents(parsed, directory, boundIdentity, base, renderedFor)));
-};
-var reactionKind = (op) => op === "add" ? "reaction-added" : "reaction-removed";
-var decodeReactionIdentity = (reaction, directory) => {
-  const cached = directory.byId.get(reaction.user_id);
-  if (cached !== undefined)
-    return succeed7(cached);
-  return gen2(function* () {
-    const id = yield* decodeIdentityId(String(reaction.user_id));
-    const name = yield* decodeDisplayName(`user-${reaction.user_id}`);
-    return { id, name, kind: "unknown" };
-  });
-};
-var reactionToInboundEvent = (reaction, directory, target) => gen2(function* () {
-  const by = yield* decodeReactionIdentity(reaction, yield* directory.cover([reaction.user_id]));
-  const emoji = yield* decodeEmoji(reaction.emoji_name);
+var decodeRenderedMessageEvent = decodeUnknownOption2(renderedMessageEventSchema);
+var takeRenderings = (http, position, messageIds) => http.get("/events", eventsResponseSchema, {
+  queue_id: position.queueId,
+  last_event_id: position.lastEventId,
+  dont_block: true
+}).pipe(map6((res) => {
+  const rendered = filterMap(res.events, fromPredicateOption(decodeRenderedMessageEvent));
+  const lastAskedAbout = findLast(rendered, (e) => messageIds.has(e.message.id));
   return {
-    kind: reactionKind(reaction.op),
-    target,
-    emoji,
-    by
+    byMessageId: new Map(rendered.map((e) => [e.message.id, e.message.content])),
+    next: match(lastAskedAbout, {
+      onNone: () => position,
+      onSome: (e) => ({ ...position, lastEventId: e.id })
+    })
   };
-});
-var MAX_QUEUE_TIMEOUT_SECS = 604800;
-var registerQueue = (http, idleTimeoutSecs) => {
-  const baseParams = { event_types: JSON.stringify(["message", "reaction", "realm"]) };
-  const params = idleTimeoutSecs === undefined ? baseParams : { ...baseParams, idle_queue_timeout: idleTimeoutSecs };
-  return http.post("/register", registerResponseSchema, params).pipe(map6((res) => ({ queueId: res.queue_id, lastEventId: res.last_event_id })));
-};
-var populateCacheFromInboundEvents = (cache, events) => {
-  for (const ev of events) {
-    if (ev.kind === "message-posted") {
-      cache.set(ev.message.ref.id, ev.message.ref);
-    }
-  }
-};
-var singleMessageResponseSchema = Struct({
-  result: Literal2("success"),
-  messages: ArraySchema(zulipMessageContentSchema)
-});
-var fetchMessageRef = (http, messageId, base) => http.get("/messages", singleMessageResponseSchema, {
-  anchor: messageId,
-  num_before: 0,
-  num_after: 0,
-  narrow: "[]",
-  apply_markdown: false
-}).pipe(flatMap4((res) => {
-  const message = res.messages[0];
-  if (message === undefined || message.id !== messageId)
-    return succeedNone2;
-  return decodeMessageRef(message, base).pipe(asSome2);
 }));
-var describeError = (err) => messageOf(err);
-var markReplayed = (events) => events.map((ev) => {
-  if (ev.kind === "message-posted" || ev.kind === "mention-received") {
-    return { ...ev, replayed: true };
-  }
-  return ev;
-});
-var defaultRetrySchedule = min4([
-  exponential(seconds(1)),
-  spaced(seconds(30))
-]);
-var RESUME_VERDICT_FALLBACK = seconds(60);
-var UNBOUND_IDLE_INTERVAL = seconds(5);
-var skipWithLog = (line) => logInfo(line).pipe(as2([]));
-var processSingleEvent = (evt, directory, config) => {
-  if (evt.type === "message") {
-    return mapMessageEvent(evt, directory, config.boundIdentity, config.permalinkBase, renderedContentPerMessage(config.http)).pipe(tap2((events) => sync2(() => {
-      if (config.messageRefCache !== undefined) {
-        populateCacheFromInboundEvents(config.messageRefCache, events);
-      }
-    })), catchTag2("SchemaError", (err) => skipWithLog(`commy zulip events: skipping event id=${evt.id} type=${evt.type}: ${err.message}`)));
-  }
-  if (evt.type === "realm" && config.onRealmSettings !== undefined) {
-    const onRealmSettings = config.onRealmSettings;
-    const parsedRealm = decodeZulipRealmEditingEvent(evt);
-    if (isFailure2(parsedRealm)) {
-      return succeed7([]);
-    }
-    const editingAvailable = parsedRealm.success.data.allow_message_editing;
-    return editingAvailable === undefined ? succeed7([]) : onRealmSettings({ editingAvailable }).pipe(as2([]));
-  }
-  if (evt.type === "reaction" && config.messageRefCache !== undefined) {
-    const cache = config.messageRefCache;
-    const parsedReaction = decodeZulipReactionEvent(evt);
-    if (isFailure2(parsedReaction)) {
-      return skipWithLog(`commy zulip events: skipping malformed reaction event id=${evt.id}: ${parsedReaction.failure.message}`);
-    }
-    const reaction = parsedReaction.success;
-    const eventsForTarget = (target) => reactionToInboundEvent(reaction, directory, target).pipe(map6((ev) => [ev]));
-    const resolveTarget = cache.get(String(reaction.message_id)).pipe(match({
-      onSome: eventsForTarget,
-      onNone: () => fetchMessageRef(config.http, reaction.message_id, config.permalinkBase).pipe(flatMap4(match({
-        onNone: () => succeed7([]),
-        onSome: (target) => {
-          cache.set(target.id, target);
-          return eventsForTarget(target);
-        }
-      })))
-    }));
-    return resolveTarget.pipe(catchTag2("SchemaError", (err) => skipWithLog(`commy zulip events: skipping reaction event id=${evt.id}: ${describeError(err)}`)));
-  }
-  return succeed7([]);
-};
-var inboxEvents = (config) => unwrap4(gen2(function* () {
-  const watermark = config.watermarkStore ?? (yield* createWatermarkStore());
-  const breadcrumb = yield* make31({
-    consecutiveFailures: 0,
-    needsBreadcrumb: false
-  });
-  const resumeReported = yield* make31(false);
-  const reportResume = (queueReplayed) => {
-    const onResumeOutcome = config.onResumeOutcome;
-    if (onResumeOutcome === undefined)
-      return void_3;
-    return getAndSet(resumeReported, true).pipe(flatMap4((already) => already ? void_3 : onResumeOutcome(queueReplayed)));
-  };
-  if (config.onResumeOutcome !== undefined) {
-    yield* forkScoped2(sleep2(RESUME_VERDICT_FALLBACK).pipe(andThen2(reportResume(false))));
-  }
-  const recordTransientFailure = (cause) => modify2(breadcrumb, (s) => {
-    const consecutiveFailures = s.consecutiveFailures + 1;
-    return [consecutiveFailures, { consecutiveFailures, needsBreadcrumb: true }];
-  }).pipe(flatMap4((consecutiveFailures) => logInfo(`commy zulip events: transient error (attempt ${consecutiveFailures}): ${describeError(cause)}`)));
-  const recordRecovery = modify2(breadcrumb, (s) => s.needsBreadcrumb ? [some2(s.consecutiveFailures), { consecutiveFailures: 0, needsBreadcrumb: false }] : [none2(), s]).pipe(flatMap4(match({
-    onNone: () => void_3,
-    onSome: (consecutiveFailures) => {
-      const noun = consecutiveFailures === 1 ? "error" : "errors";
-      return logInfo(`commy zulip events: reconnected after ${consecutiveFailures} transient ${noun}`);
-    }
-  })));
-  const queueHttp = config.queueHttp ?? succeed7(config.http);
-  const registerFreshQueue = queueHttp.pipe(flatMap4((http) => registerQueue(http, config.queueIdleTimeoutSecs)), tap2((q) => config.onQueueRegister?.(q) ?? void_3), tap2((q) => logInfo(`commy zulip events: registered queue_id=${q.queueId} last_event_id=${q.lastEventId}`)));
-  const readRegistration = config.currentRegistration ?? succeedNone2;
-  const handleBadQueue = (state) => gen2(function* () {
-    yield* reportResume(false);
-    const since = yield* watermark.get();
-    const freshQueue = yield* registerFreshQueue;
-    const next = { ...state, queue: freshQueue };
-    if (config.replay === undefined || isNone2(since)) {
-      return [[], next];
-    }
-    const gap = yield* result2(config.replay(since.value));
-    if (isFailure2(gap)) {
-      const err = gap.failure;
-      yield* logInfo(`commy zulip events: gap-replay failed after BAD_EVENT_QUEUE_ID (${err._tag}): ${err.message}`);
-      return [[], next];
-    }
-    return [markReplayed(gap.success), next];
-  });
-  const step = (state) => gen2(function* () {
-    const registration = yield* readRegistration;
-    const adoption = filter(registration, (r) => !equals(some2(r.queueId), state.observedRegistrationQueueId));
-    const observed = match(adoption, {
-      onNone: () => state,
-      onSome: (r) => ({
-        queue: r,
-        observedRegistrationQueueId: some2(r.queueId)
-      })
-    });
-    yield* match(adoption, {
-      onNone: () => void_3,
-      onSome: (r) => logInfo(`commy zulip events: adopted queue_id=${r.queueId} last_event_id=${r.lastEventId} replaced=${getOrElse(fromNullishOr(state.queue?.queueId), () => "none")}`)
-    });
-    const currentQueue = observed.queue ?? (yield* registerFreshQueue);
-    const res = yield* queueHttp.pipe(flatMap4((http) => http.get("/events", eventsResponseSchema, {
-      queue_id: currentQueue.queueId,
-      last_event_id: currentQueue.lastEventId
-    })));
-    yield* reportResume(true);
-    const directory = res.events.length > 0 ? yield* config.resolveDirectory() : undefined;
-    let maxId = currentQueue.lastEventId;
-    const mapped = [];
-    const receivedIds = [];
-    for (const rawEvt of res.events) {
-      const envelope = decodeEventEnvelope(rawEvt);
-      if (isFailure2(envelope)) {
-        yield* logInfo(`commy zulip events: skipping event with malformed envelope: ${envelope.failure.message}`);
-        continue;
-      }
-      const evt = envelope.success;
-      receivedIds.push(evt.id);
-      if (evt.id > maxId)
-        maxId = evt.id;
-      if (directory === undefined)
-        continue;
-      const events = yield* processSingleEvent(evt, directory, config);
-      mapped.push(...events);
-    }
-    for (const ev of mapped) {
-      if (ev.kind === "message-posted" || ev.kind === "mention-received") {
-        yield* watermark.advance(ev.message.ts);
-      }
-    }
-    if (config.onQueueAdvance !== undefined && maxId > currentQueue.lastEventId) {
-      yield* config.onQueueAdvance(maxId);
-    }
-    if (receivedIds.length > 0) {
-      yield* logInfo(`commy zulip events: batch queue_id=${currentQueue.queueId} last_event_id=${currentQueue.lastEventId}->${maxId} received=${receivedIds.length} mapped=${mapped.length} ids=[${receivedIds.join(",")}]`);
-    }
-    return [
-      mapped,
-      { ...observed, queue: { queueId: currentQueue.queueId, lastEventId: maxId } }
-    ];
-  }).pipe(catchTag2("ZulipApiError", (e) => {
-    if (e.code === "BAD_EVENT_QUEUE_ID")
-      return handleBadQueue(state);
-    if (e.status === 429) {
-      const retryAfter = e.retryAfter ?? 1;
-      return logWarning(`commy zulip events: rate-limited on /events (429), backing off ${retryAfter}s`).pipe(andThen2(sleep2(seconds(retryAfter))), as2([[], state]));
-    }
-    return fail7(e);
-  }), catchTag2("UnboundEphemeralSession", () => sleep2(UNBOUND_IDLE_INTERVAL).pipe(as2([[], state]))));
-  const stepWithRetry = (state) => step(state).pipe(tapError2(recordTransientFailure), retry2(defaultRetrySchedule), tap2(([events]) => events.length > 0 ? recordRecovery : void_3), map6(([events, nextState]) => [events, some2(nextState)]), orDie2);
-  const initialRegistration = yield* readRegistration;
-  return paginate({
-    queue: config.initialQueue,
-    observedRegistrationQueueId: map(initialRegistration, (r) => r.queueId)
-  }, stepWithRetry);
-}));
-
-// packages/zulip/history-paging.ts
-var inWindow = (window) => (row) => {
-  if (window.since !== undefined && row.timestamp < window.since)
-    return false;
-  if (window.until !== undefined && row.timestamp > window.until)
-    return false;
-  return true;
-};
-var readWindow = (options) => {
-  const keep = inWindow(options.window);
-  const step = (state) => {
-    const query = {
-      ...options.query,
-      anchor: state.anchor,
-      num_before: options.pageSize,
-      num_after: 0
-    };
-    return options.fetchPage(query).pipe(flatMap4((rows) => {
-      const exhausted = { ...state, more: false };
-      if (!isReadonlyArrayNonEmpty(rows))
-        return succeed7(exhausted);
-      const fresh = rows.filter((r) => !has5(state.seen, r.id));
-      if (!isReadonlyArrayNonEmpty(fresh))
-        return succeed7(exhausted);
-      const kept = fresh.filter(keep);
-      const oldestId = min2(Number2)(map3(rows, (r) => r.id));
-      const oldestTs = min2(Number2)(map3(rows, (r) => r.timestamp));
-      const crossedLowerBound = options.window.since !== undefined && oldestTs < options.window.since;
-      const mapped = isReadonlyArrayEmpty(kept) ? succeed7([]) : options.onPage(query, kept);
-      return mapped.pipe(map6((out) => {
-        const collected = state.collected + out.length;
-        const capMet = options.cap !== undefined && collected >= options.cap;
-        return {
-          anchor: oldestId,
-          pagesLeft: state.pagesLeft - 1,
-          seen: rows.reduce((s, r) => add3(s, r.id), state.seen),
-          byPage: [...state.byPage, out],
-          collected,
-          more: state.pagesLeft > 1 && !crossedLowerBound && !capMet
-        };
-      }));
-    }));
-  };
-  const start = {
-    anchor: "newest",
-    pagesLeft: options.maxPages,
-    seen: empty6(),
-    byPage: [],
-    collected: 0,
-    more: options.maxPages > 0
-  };
-  const walk = (state) => state.more ? flatMap4(step(state), walk) : succeed7(state);
-  return walk(start).pipe(map6((state) => {
-    const all = flatten2(reverse(state.byPage));
-    return options.cap === undefined ? all : takeRight(all, options.cap);
-  }));
-};
 // packages/zulip/rate-limit.ts
 var RATE_LIMIT_RETRY_BUDGET = minutes(1);
 var RATE_LIMIT_RETRY_BUDGET_MS = toMillis(RATE_LIMIT_RETRY_BUDGET);
@@ -33456,6 +32964,7 @@ var classifyEnvelope = (text, status, url) => {
 };
 var isCredentialRejected = (err) => err.status === 401;
 var isAccessRefused = (err) => err.status === 403;
+var isQueueGone = (err) => err.code === "BAD_EVENT_QUEUE_ID";
 var TRANSPORT_FAILURE_STATUS = 0;
 var isTransientZulipError = (err) => err.status === TRANSPORT_FAILURE_STATUS || err.status === 429 || err.status === 502 || err.status === 503 || err.status === 504;
 var transportError = (url, cause) => new ZulipApiError({
@@ -33521,6 +33030,630 @@ var makeZulipHttp = (config) => gen2(function* () {
     }))
   };
 });
+
+// packages/zulip/live-directory.ts
+var userChangeSchema = Union2([
+  Struct({
+    op: Literal2("add"),
+    person: Struct({
+      user_id: Int,
+      full_name: String7,
+      is_bot: Boolean3
+    })
+  }),
+  Struct({
+    op: Literal2("update"),
+    person: Struct({ user_id: Int, full_name: String7 })
+  })
+]);
+var decodeUserChange = decodeUnknownOption2(userChangeSchema);
+var memberIdentity = (member) => all3({
+  id: decodeIdentityId(String(member.user_id)),
+  name: decodeDisplayName(member.full_name)
+}).pipe(map6(({ id, name }) => ({ id, name, kind: member.is_bot ? "agent" : "human" })));
+var afterUserChange = (users, event) => match(decodeUserChange(event), {
+  onNone: () => succeed7(users),
+  onSome: (change) => value4(change).pipe(discriminatorsExhaustive2("op")({
+    add: ({ person }) => memberIdentity(person).pipe(map6((identity) => new Map([...users, [person.user_id, identity]]))),
+    update: ({ person }) => all3({
+      id: decodeIdentityId(String(person.user_id)),
+      name: decodeDisplayName(person.full_name)
+    }).pipe(map6(({ id, name }) => {
+      const kind = users.get(person.user_id)?.kind ?? "unknown";
+      return new Map([...users, [person.user_id, { id, name, kind }]]);
+    }))
+  }))
+});
+
+// packages/zulip/resolved-topic.ts
+var RESOLVED_TOPIC_PREFIX = "✔ ";
+var isResolvedTopic = (topic) => topic.startsWith(RESOLVED_TOPIC_PREFIX);
+var stripResolvedPrefix = (topic) => isResolvedTopic(topic) ? topic.slice(RESOLVED_TOPIC_PREFIX.length) : topic;
+var splitTopic = (rawTopic) => {
+  const stripped = stripResolvedPrefix(rawTopic);
+  return isResolvedTopic(rawTopic) && stripped.length > 0 ? { name: stripped, resolved: true } : { name: rawTopic, resolved: false };
+};
+var applyResolvedPrefix = (name, resolved) => resolved ? isResolvedTopic(name) ? name : RESOLVED_TOPIC_PREFIX + name : stripResolvedPrefix(name);
+
+// packages/zulip/permalink.ts
+var HASH_REPLACEMENTS = {
+  "%": ".",
+  "!": ".21",
+  "'": ".27",
+  "(": ".28",
+  ")": ".29",
+  "*": ".2A",
+  ".": ".2E"
+};
+var encodeHashComponent = (value) => encodeURIComponent(value).replace(/[%!'()*.]/g, (matched) => HASH_REPLACEMENTS[matched] ?? matched);
+var permalinkBase = (config) => config.hostHeader === undefined ? config.realmUrl.replace(/\/+$/, "") : `https://${config.hostHeader}`;
+var channelSlug = (channel) => `${channel.id}-${encodeHashComponent(channel.name.replaceAll(" ", "-"))}`;
+var channelPermalink = (base, channel) => ChannelPermalinkSchema.make(`${base}/#narrow/channel/${channelSlug(channel)}`);
+var topicPermalink = (base, channel, topic, anchor) => ThreadPermalinkSchema.make(`${channelPermalink(base, channel)}/topic/${encodeHashComponent(topic)}/with/${anchor}`);
+var messagePermalink = (base, channel, id, thread) => MessagePermalinkSchema.make(thread === undefined ? `${channelPermalink(base, channel)}/near/${id}` : `${channelPermalink(base, channel)}/topic/${encodeHashComponent(applyResolvedPrefix(thread.name, thread.resolved))}/near/${id}`);
+var withChannelPermalink = (base, channel) => ({ ...channel, permalink: channelPermalink(base, channel) });
+var buildMessageRef = (base, id, channel, thread) => {
+  const decoratedChannel = withChannelPermalink(base, channel);
+  const permalink = messagePermalink(base, decoratedChannel, id, thread);
+  return thread === undefined ? {
+    id,
+    channel: decoratedChannel,
+    thread: none2(),
+    permalink
+  } : {
+    id,
+    channel: decoratedChannel,
+    thread: some2({
+      name: thread.name,
+      resolved: thread.resolved,
+      permalink: topicPermalink(base, decoratedChannel, thread.name, id)
+    }),
+    permalink
+  };
+};
+
+// packages/zulip/mentions.ts
+var DISAMBIGUATED = /^(?<name>.*)\|(?<id>\d+)$/;
+var MENTION_PATTERN = /@\*\*([^*]+)\*\*|@\*([^*]+)\*/g;
+var CODE_REGIONS = /```[\s\S]*?```|~~~[\s\S]*?~~~|(`+)[\s\S]*?\1/g;
+var withoutCode = (content) => content.replace(CODE_REGIONS, " ");
+var CHANNEL_WILDCARDS = new Set(["all", "everyone", "stream", "channel"]);
+var TOPIC_WILDCARD = "topic";
+var MentionToken = taggedEnum();
+var classifyDoubleAsterisk = (token) => {
+  if (CHANNEL_WILDCARDS.has(token))
+    return MentionToken.ChannelWildcardToken();
+  if (token === TOPIC_WILDCARD)
+    return MentionToken.TopicWildcardToken();
+  return MentionToken.UserToken({ token });
+};
+var mentionTokens = (content) => {
+  const tokens = [];
+  for (const [, doubleAsterisk, singleAsterisk] of withoutCode(content).matchAll(MENTION_PATTERN)) {
+    tokens.push(doubleAsterisk === undefined ? MentionToken.GroupToken({ name: singleAsterisk ?? "" }) : classifyDoubleAsterisk(doubleAsterisk));
+  }
+  return tokens;
+};
+var resolveUser = (token, directory) => {
+  const disambiguated = DISAMBIGUATED.exec(token);
+  if (disambiguated?.groups !== undefined) {
+    const name = disambiguated.groups["name"] ?? "";
+    return fromNullishOr(directory.byUserId(Number(disambiguated.groups["id"]))).pipe(filter((identity) => name === "" || identity.name === name));
+  }
+  return fromNullishOr(directory.byName.get(token.toLowerCase()));
+};
+var unresolvedMentions = (content, directory) => dedupe(filterMap(mentionTokens(content), (token) => value4(token).pipe(tag3("UserToken", ({ token: name }) => isNone2(resolveUser(name, directory)) ? succeed2(name) : failVoid), orElse3(() => failVoid))));
+
+// packages/zulip/rendered-content.ts
+var renderedMessagesSchema = Struct({
+  result: Literal2("success"),
+  messages: ArraySchema(Struct({ id: Int, content: String7 }))
+});
+var mayMention = (content) => !isReadonlyArrayEmpty(mentionTokens(content));
+var NEVER_RENDERED = () => succeedNone2;
+var renderedContentPerMessage = (http) => (messageId) => http.get("/messages", renderedMessagesSchema, {
+  anchor: messageId,
+  num_before: 0,
+  num_after: 0,
+  narrow: "[]",
+  apply_markdown: true
+}).pipe(map6((res) => {
+  const message = res.messages[0];
+  return message === undefined || message.id !== messageId ? none2() : some2(message.content);
+}));
+var renderedContentForBatch = (http, query, messages) => messages.some((m) => mayMention(m.content)) ? http.get("/messages", renderedMessagesSchema, { ...query, apply_markdown: true }).pipe(map6((res) => {
+  const byId = new Map(res.messages.map((m) => [m.id, m.content]));
+  return (messageId) => succeed7(fromNullishOr(byId.get(messageId)));
+})) : succeed7(NEVER_RENDERED);
+
+// packages/zulip/rendered-mentions.ts
+var SPAN_TAG = /<span\b([^>]*)>([^<]*)/g;
+var ATTRIBUTE = /([\w-]+)\s*=\s*"([^"]*)"/g;
+var attributesOf = (rawAttributes) => new Map(map3([...rawAttributes.matchAll(ATTRIBUTE)], ([, name, value]) => [name ?? "", value ?? ""]));
+var ENTITIES = [
+  [/&lt;/g, "<"],
+  [/&gt;/g, ">"],
+  [/&quot;/g, '"'],
+  [/&#39;/g, "'"],
+  [/&amp;/g, "&"]
+];
+var unescapeText = (text) => ENTITIES.reduce((acc, [entity, char]) => acc.replace(entity, char), text);
+var MentionSpan = taggedEnum();
+var SILENT = "silent";
+var TOPIC_WILDCARD2 = "topic-mention";
+var CHANNEL_WILDCARD = "channel-wildcard-mention";
+var GROUP = "user-group-mention";
+var USER = "user-mention";
+var withoutSigil = (text) => unescapeText(text).replace(/^@/, "");
+var decodeUserId = decodeUnknownOption2(NumberFromString.pipe(check(isInt())));
+var classifySpan = (attributes, text) => {
+  const classes = new Set((attributes.get("class") ?? "").split(/\s+/));
+  if (classes.has(SILENT))
+    return none2();
+  if (classes.has(TOPIC_WILDCARD2))
+    return some2(MentionSpan.TopicWildcardSpan());
+  if (classes.has(CHANNEL_WILDCARD))
+    return some2(MentionSpan.ChannelWildcardSpan());
+  if (classes.has(GROUP))
+    return some2(MentionSpan.GroupSpan({ name: withoutSigil(text) }));
+  if (classes.has(USER)) {
+    return map(decodeUserId(attributes.get("data-user-id")), (userId) => MentionSpan.UserSpan({ userId, name: withoutSigil(text) }));
+  }
+  return none2();
+};
+var mentionSpans = (rendered) => filterMap([...rendered.matchAll(SPAN_TAG)], fromPredicateOption(([, rawAttributes, text]) => classifySpan(attributesOf(rawAttributes ?? ""), text ?? "")));
+var identityOf = Mention.$match({
+  UserMention: (m) => ({ kind: "user", id: m.identity.id }),
+  GroupMention: (m) => ({ kind: "group", name: m.name }),
+  ChannelWildcardMention: () => ({ kind: "channel-wildcard" }),
+  TopicWildcardMention: () => ({ kind: "topic-wildcard" })
+});
+var identityFromSpan = (userId, name) => all3({ id: decodeIdentityId(String(userId)), name: decodeDisplayName(name) }).pipe(map6((named) => ({ ...named, kind: "unknown" })));
+var toMention = (directory) => MentionSpan.$match({
+  ChannelWildcardSpan: () => succeedSome2(Mention.ChannelWildcardMention()),
+  TopicWildcardSpan: () => succeedSome2(Mention.TopicWildcardMention()),
+  GroupSpan: ({ name }) => decodeGroupName(name).pipe(map6((n) => some2(Mention.GroupMention({ name: n })))),
+  UserSpan: ({ userId, name }) => match(fromNullishOr(directory.byUserId(userId)), {
+    onSome: succeed7,
+    onNone: () => identityFromSpan(userId, name)
+  }).pipe(map6((identity) => some2(Mention.UserMention({ identity }))))
+});
+var renderedMentions = (rendered, directory) => forEach2(mentionSpans(rendered), toMention(directory)).pipe(map6(getSomes), map6(dedupeWith((a, b) => equals(identityOf(a), identityOf(b)))));
+var mentionedUserIds = (rendered) => filterMap(mentionSpans(rendered), MentionSpan.$match({
+  UserSpan: ({ userId }) => succeed2(userId),
+  GroupSpan: () => failVoid,
+  ChannelWildcardSpan: () => failVoid,
+  TopicWildcardSpan: () => failVoid
+}));
+var mentionsOfMessage = (renderedFor, message, directoryFor) => mayMention(message.content) ? renderedFor(message.id).pipe(flatMap4(match({
+  onNone: () => succeed7([]),
+  onSome: (rendered) => directoryFor(mentionedUserIds(rendered)).pipe(flatMap4((directory) => renderedMentions(rendered, directory)))
+}))) : succeed7([]);
+
+// packages/zulip/events.ts
+var directoryOfUsers = (byId) => {
+  const directory = { byId, cover: () => succeed7(directory) };
+  return directory;
+};
+var createMessageRefCache = (maxSize = 1e4) => {
+  const map2 = new Map;
+  return {
+    set(id, ref) {
+      if (map2.has(id))
+        map2.delete(id);
+      map2.set(id, ref);
+      if (map2.size > maxSize) {
+        const oldest = map2.keys().next().value;
+        if (oldest !== undefined)
+          map2.delete(oldest);
+      }
+    },
+    get(id) {
+      const ref = map2.get(id);
+      if (ref !== undefined) {
+        map2.delete(id);
+        map2.set(id, ref);
+      }
+      return fromNullishOr(ref);
+    }
+  };
+};
+var createWatermarkStore = () => make31(none2()).pipe(map6((ref) => ({
+  get: () => get7(ref),
+  advance: (next) => update(ref, match({
+    onNone: () => some2(next),
+    onSome: (prev) => next > prev ? some2(next) : some2(prev)
+  }))
+})));
+var eventEnvelopeSchema = StructWithRest(Struct({
+  id: Int,
+  type: String7
+}), [Record(String7, Unknown2)]);
+var decodeEventEnvelope = decodeUnknownResult2(eventEnvelopeSchema);
+var zulipMessageContentSchema = Struct({
+  id: Int,
+  sender_id: Int,
+  sender_full_name: String7,
+  stream_id: Int,
+  display_recipient: String7,
+  subject: NonEmptyString,
+  content: String7,
+  timestamp: NonNegativeFiniteSchema
+});
+var decodeZulipMessageContent = decodeUnknownEffect2(zulipMessageContentSchema);
+var zulipRealmEditingEventSchema = Struct({
+  op: Literal2("update_dict"),
+  data: Struct({
+    allow_message_editing: optional2(Boolean3)
+  })
+});
+var decodeZulipRealmEditingEvent = decodeUnknownResult2(zulipRealmEditingEventSchema);
+var zulipReactionEventSchema = Struct({
+  id: Int,
+  type: Literal2("reaction"),
+  op: Literals(["add", "remove"]),
+  user_id: Int,
+  message_id: Int,
+  emoji_name: String7
+});
+var decodeZulipReactionEvent = decodeUnknownResult2(zulipReactionEventSchema);
+var decodeMessageRef = (message, base) => gen2(function* () {
+  const id = yield* decodeMessageId(String(message.id));
+  const channelId = yield* decodeChannelId(String(message.stream_id));
+  const channelName = yield* decodeChannelName(message.display_recipient);
+  const { name, resolved } = splitTopic(message.subject);
+  const threadName = yield* decodeThreadName(name);
+  return buildMessageRef(base, id, { id: channelId, name: channelName }, { name: threadName, resolved });
+});
+var decodeSenderIdentity = (message, directory) => {
+  const cached = directory.byId.get(message.sender_id);
+  if (cached !== undefined)
+    return succeed7(cached);
+  return gen2(function* () {
+    const id = yield* decodeIdentityId(String(message.sender_id));
+    const name = yield* decodeDisplayName(message.sender_full_name);
+    return { id, name, kind: "unknown" };
+  });
+};
+var messageToInboundEvents = (message, directory, boundIdentity, base, renderedFor) => gen2(function* () {
+  const covered = yield* directory.cover([message.sender_id]);
+  const sender = yield* decodeSenderIdentity(message, covered);
+  const ref = yield* decodeMessageRef(message, base);
+  const body = yield* decodeMessageBody(message.content);
+  const ts = yield* decodeTimestamp(message.timestamp);
+  const portMessage = {
+    ref,
+    sender,
+    body,
+    ts,
+    mentions: yield* mentionsOfMessage(renderedFor, message, (userIds) => covered.cover(userIds).pipe(map6(({ byId }) => ({ byUserId: (userId) => byId.get(userId) })))),
+    reactions: []
+  };
+  const out = [{ kind: "message-posted", message: portMessage }];
+  if (boundIdentity !== undefined && mentionsIdentity(portMessage.mentions, boundIdentity.id)) {
+    out.push({
+      kind: "mention-received",
+      message: portMessage,
+      mentions: portMessage.mentions
+    });
+  }
+  return out;
+});
+var channelShapeSchema = Struct({ stream_id: Finite });
+var decodeChannelShape = decodeUnknownResult2(channelShapeSchema);
+var mapMessageEvent = (raw, directory, boundIdentity, base, renderedFor) => {
+  const message = raw["message"];
+  if (isFailure2(decodeChannelShape(message))) {
+    return succeed7([]);
+  }
+  return decodeZulipMessageContent(message).pipe(flatMap4((parsed) => messageToInboundEvents(parsed, directory, boundIdentity, base, renderedFor)));
+};
+var reactionKind = (op) => op === "add" ? "reaction-added" : "reaction-removed";
+var decodeReactionIdentity = (reaction, directory) => {
+  const cached = directory.byId.get(reaction.user_id);
+  if (cached !== undefined)
+    return succeed7(cached);
+  return gen2(function* () {
+    const id = yield* decodeIdentityId(String(reaction.user_id));
+    const name = yield* decodeDisplayName(`user-${reaction.user_id}`);
+    return { id, name, kind: "unknown" };
+  });
+};
+var reactionToInboundEvent = (reaction, directory, target) => gen2(function* () {
+  const by = yield* decodeReactionIdentity(reaction, yield* directory.cover([reaction.user_id]));
+  const emoji = yield* decodeEmoji(reaction.emoji_name);
+  return {
+    kind: reactionKind(reaction.op),
+    target,
+    emoji,
+    by
+  };
+});
+var MAX_QUEUE_TIMEOUT_SECS = 604800;
+var populateCacheFromInboundEvents = (cache, events) => {
+  for (const ev of events) {
+    if (ev.kind === "message-posted") {
+      cache.set(ev.message.ref.id, ev.message.ref);
+    }
+  }
+};
+var singleMessageResponseSchema = Struct({
+  result: Literal2("success"),
+  messages: ArraySchema(zulipMessageContentSchema)
+});
+var fetchMessageRef = (http, messageId, base) => http.get("/messages", singleMessageResponseSchema, {
+  anchor: messageId,
+  num_before: 0,
+  num_after: 0,
+  narrow: "[]",
+  apply_markdown: false
+}).pipe(flatMap4((res) => {
+  const message = res.messages[0];
+  if (message === undefined || message.id !== messageId)
+    return succeedNone2;
+  return decodeMessageRef(message, base).pipe(asSome2);
+}));
+var describeError = (err) => messageOf(err);
+var markReplayed = (events) => events.map((ev) => {
+  if (ev.kind === "message-posted" || ev.kind === "mention-received") {
+    return { ...ev, replayed: true };
+  }
+  return ev;
+});
+var defaultRetrySchedule = min4([
+  exponential(seconds(1)),
+  spaced(seconds(30))
+]);
+var RESUME_VERDICT_FALLBACK = seconds(60);
+var UNBOUND_IDLE_INTERVAL = seconds(5);
+var queuedMessageSchema = Struct({
+  type: Literal2("message"),
+  message: Struct({ id: Int })
+});
+var decodeQueuedMessage = decodeUnknownOption2(queuedMessageSchema);
+var messageIdsIn = (events) => new Set(filterMap(events, fromPredicateOption(decodeQueuedMessage)).map((e) => e.message.id));
+var renderedContentFrom = (queued, http) => {
+  const readFromHistory = renderedContentPerMessage(http);
+  return (messageId) => match(fromNullishOr(queued.byMessageId.get(messageId)), {
+    onSome: succeedSome2,
+    onNone: () => logInfo(`commy zulip events: no queued rendering for message_id=${messageId}, reading it from history`).pipe(andThen2(readFromHistory(messageId)))
+  });
+};
+var skipWithLog = (line) => logInfo(line).pipe(as2([]));
+var processSingleEvent = (evt, directory, renderedFor, config) => {
+  if (evt.type === "message") {
+    return mapMessageEvent(evt, directory, config.boundIdentity, config.permalinkBase, renderedFor).pipe(tap2((events) => sync2(() => {
+      if (config.messageRefCache !== undefined) {
+        populateCacheFromInboundEvents(config.messageRefCache, events);
+      }
+    })), catchTag2("SchemaError", (err) => skipWithLog(`commy zulip events: skipping event id=${evt.id} type=${evt.type}: ${err.message}`)));
+  }
+  if (evt.type === "realm" && config.onRealmSettings !== undefined) {
+    const onRealmSettings = config.onRealmSettings;
+    const parsedRealm = decodeZulipRealmEditingEvent(evt);
+    if (isFailure2(parsedRealm)) {
+      return succeed7([]);
+    }
+    const editingAvailable = parsedRealm.success.data.allow_message_editing;
+    return editingAvailable === undefined ? succeed7([]) : onRealmSettings({ editingAvailable }).pipe(as2([]));
+  }
+  if (evt.type === "reaction" && config.messageRefCache !== undefined) {
+    const cache = config.messageRefCache;
+    const parsedReaction = decodeZulipReactionEvent(evt);
+    if (isFailure2(parsedReaction)) {
+      return skipWithLog(`commy zulip events: skipping malformed reaction event id=${evt.id}: ${parsedReaction.failure.message}`);
+    }
+    const reaction = parsedReaction.success;
+    const eventsForTarget = (target) => reactionToInboundEvent(reaction, directory, target).pipe(map6((ev) => [ev]));
+    const resolveTarget = cache.get(String(reaction.message_id)).pipe(match({
+      onSome: eventsForTarget,
+      onNone: () => fetchMessageRef(config.http, reaction.message_id, config.permalinkBase).pipe(flatMap4(match({
+        onNone: () => succeed7([]),
+        onSome: (target) => {
+          cache.set(target.id, target);
+          return eventsForTarget(target);
+        }
+      })))
+    }));
+    return resolveTarget.pipe(catchTag2("SchemaError", (err) => skipWithLog(`commy zulip events: skipping reaction event id=${evt.id}: ${describeError(err)}`)));
+  }
+  return succeed7([]);
+};
+var inboxEvents = (config) => unwrap4(gen2(function* () {
+  const watermark = config.watermarkStore ?? (yield* createWatermarkStore());
+  const breadcrumb = yield* make31({
+    consecutiveFailures: 0,
+    needsBreadcrumb: false
+  });
+  const resumeReported = yield* make31(false);
+  const reportResume = (queueReplayed) => {
+    const onResumeOutcome = config.onResumeOutcome;
+    if (onResumeOutcome === undefined)
+      return void_3;
+    return getAndSet(resumeReported, true).pipe(flatMap4((already) => already ? void_3 : onResumeOutcome(queueReplayed)));
+  };
+  if (config.onResumeOutcome !== undefined) {
+    yield* forkScoped2(sleep2(RESUME_VERDICT_FALLBACK).pipe(andThen2(reportResume(false))));
+  }
+  const recordTransientFailure = (cause) => modify2(breadcrumb, (s) => {
+    const consecutiveFailures = s.consecutiveFailures + 1;
+    return [consecutiveFailures, { consecutiveFailures, needsBreadcrumb: true }];
+  }).pipe(flatMap4((consecutiveFailures) => logInfo(`commy zulip events: transient error (attempt ${consecutiveFailures}): ${describeError(cause)}`)));
+  const recordRecovery = modify2(breadcrumb, (s) => s.needsBreadcrumb ? [some2(s.consecutiveFailures), { consecutiveFailures: 0, needsBreadcrumb: false }] : [none2(), s]).pipe(flatMap4(match({
+    onNone: () => void_3,
+    onSome: (consecutiveFailures) => {
+      const noun = consecutiveFailures === 1 ? "error" : "errors";
+      return logInfo(`commy zulip events: reconnected after ${consecutiveFailures} transient ${noun}`);
+    }
+  })));
+  const queueHttp = config.queueHttp ?? succeed7(config.http);
+  const registerFreshQueue = queueHttp.pipe(flatMap4((http) => registerQueue(http, config.queueIdleTimeoutSecs)), tap2((q) => config.onQueueRegister?.(q) ?? void_3), tap2((q) => logInfo(`commy zulip events: registered queue_id=${q.queueId} last_event_id=${q.lastEventId}`)));
+  const usersRef = yield* make31(none2());
+  const usersAsOf = (queueId) => get7(usersRef).pipe(map6(filter((held) => held.queueId === queueId)), flatMap4(match({
+    onSome: (held) => succeed7(held.users),
+    onNone: () => config.resolveDirectory().pipe(map6((directory) => directory.byId), tap2((users) => set5(usersRef, some2({ queueId, users }))))
+  })));
+  const recordUserChange = (queueId, evt) => usersAsOf(queueId).pipe(flatMap4((users) => afterUserChange(users, evt)), flatMap4((users) => set5(usersRef, some2({ queueId, users }))));
+  const renderingsBeside = (queue, events) => queueHttp.pipe(flatMap4((http) => takeRenderings(http, queue.renderings, messageIdsIn(events)).pipe(asSome2, catchIf2((e) => e._tag === "ZulipApiError" && isQueueGone(e), () => succeedNone2))));
+  const withNewRenderingQueue = (queue) => queueHttp.pipe(flatMap4((http) => registerRenderingQueue(http, config.queueIdleTimeoutSecs)), tap2((renderings) => logInfo(`commy zulip events: replaced rendering queue_id=${queue.renderings.queueId} with queue_id=${renderings.queueId}`)), map6((renderings) => ({ ...queue, renderings })));
+  const readRegistration = config.currentRegistration ?? succeedNone2;
+  const handleBadQueue = (state) => gen2(function* () {
+    yield* reportResume(false);
+    const since = yield* watermark.get();
+    const freshQueue = yield* registerFreshQueue;
+    const next = { ...state, queue: freshQueue };
+    if (config.replay === undefined || isNone2(since)) {
+      return [[], next];
+    }
+    const gap = yield* result2(config.replay(since.value));
+    if (isFailure2(gap)) {
+      const err = gap.failure;
+      yield* logInfo(`commy zulip events: gap-replay failed after BAD_EVENT_QUEUE_ID (${err._tag}): ${err.message}`);
+      return [[], next];
+    }
+    return [markReplayed(gap.success), next];
+  });
+  const step = (state) => gen2(function* () {
+    const registration = yield* readRegistration;
+    const adoption = filter(registration, (r) => !equals(some2(r.queueId), state.observedRegistrationQueueId));
+    const observed = match(adoption, {
+      onNone: () => state,
+      onSome: (r) => ({
+        queue: r,
+        observedRegistrationQueueId: some2(r.queueId)
+      })
+    });
+    yield* match(adoption, {
+      onNone: () => void_3,
+      onSome: (r) => logInfo(`commy zulip events: adopted queue_id=${r.queueId} last_event_id=${r.lastEventId} replaced=${getOrElse(fromNullishOr(state.queue?.queueId), () => "none")}`)
+    });
+    if (observed.queue === undefined) {
+      return [[], { ...observed, queue: yield* registerFreshQueue }];
+    }
+    const currentQueue = observed.queue;
+    const received = yield* queueHttp.pipe(flatMap4((http) => awaitEvents(http, currentQueue)));
+    yield* reportResume(true);
+    if (isReadonlyArrayEmpty(received)) {
+      return [[], { ...observed, queue: currentQueue }];
+    }
+    const beside = yield* renderingsBeside(currentQueue, received);
+    if (isNone2(beside)) {
+      const queue = yield* withNewRenderingQueue(currentQueue);
+      return [[], { ...observed, queue }];
+    }
+    const renderings = beside.value;
+    const renderedFor = renderedContentFrom(renderings, config.http);
+    let maxId = currentQueue.lastEventId;
+    const mapped = [];
+    const receivedIds = [];
+    for (const rawEvt of received) {
+      const envelope = decodeEventEnvelope(rawEvt);
+      if (isFailure2(envelope)) {
+        yield* logInfo(`commy zulip events: skipping event with malformed envelope: ${envelope.failure.message}`);
+        continue;
+      }
+      const evt = envelope.success;
+      receivedIds.push(evt.id);
+      if (evt.id > maxId)
+        maxId = evt.id;
+      if (evt.type === "realm_user") {
+        yield* recordUserChange(currentQueue.queueId, evt).pipe(catchTag2("SchemaError", (err) => skipWithLog(`commy zulip events: skipping event id=${evt.id} type=${evt.type}: ${err.message}`)));
+        continue;
+      }
+      const directory = directoryOfUsers(yield* usersAsOf(currentQueue.queueId));
+      mapped.push(...yield* processSingleEvent(evt, directory, renderedFor, config));
+    }
+    for (const ev of mapped) {
+      if (ev.kind === "message-posted" || ev.kind === "mention-received") {
+        yield* watermark.advance(ev.message.ts);
+      }
+    }
+    const drained = {
+      queueId: currentQueue.queueId,
+      lastEventId: maxId,
+      renderings: renderings.next
+    };
+    if (config.onQueueAdvance !== undefined && maxId > currentQueue.lastEventId) {
+      yield* config.onQueueAdvance(drained);
+    }
+    if (receivedIds.length > 0) {
+      yield* logInfo(`commy zulip events: batch queue_id=${currentQueue.queueId} last_event_id=${currentQueue.lastEventId}->${maxId} received=${receivedIds.length} mapped=${mapped.length} ids=[${receivedIds.join(",")}]`);
+    }
+    return [mapped, { ...observed, queue: drained }];
+  }).pipe(catchTag2("ZulipApiError", (e) => {
+    if (isQueueGone(e))
+      return handleBadQueue(state);
+    if (e.status === 429) {
+      const retryAfter = e.retryAfter ?? 1;
+      return logWarning(`commy zulip events: rate-limited on /events (429), backing off ${retryAfter}s`).pipe(andThen2(sleep2(seconds(retryAfter))), as2([[], state]));
+    }
+    return fail7(e);
+  }), catchTag2("UnboundEphemeralSession", () => sleep2(UNBOUND_IDLE_INTERVAL).pipe(as2([[], state]))));
+  const stepWithRetry = (state) => step(state).pipe(tapError2(recordTransientFailure), retry2(defaultRetrySchedule), tap2(([events]) => events.length > 0 ? recordRecovery : void_3), map6(([events, nextState]) => [events, some2(nextState)]), orDie2);
+  const initialRegistration = yield* readRegistration;
+  return paginate({
+    queue: config.initialQueue,
+    observedRegistrationQueueId: map(initialRegistration, (r) => r.queueId)
+  }, stepWithRetry);
+}));
+
+// packages/zulip/history-paging.ts
+var inWindow = (window) => (row) => {
+  if (window.since !== undefined && row.timestamp < window.since)
+    return false;
+  if (window.until !== undefined && row.timestamp > window.until)
+    return false;
+  return true;
+};
+var readWindow = (options) => {
+  const keep = inWindow(options.window);
+  const step = (state) => {
+    const query = {
+      ...options.query,
+      anchor: state.anchor,
+      num_before: options.pageSize,
+      num_after: 0
+    };
+    return options.fetchPage(query).pipe(flatMap4((rows) => {
+      const exhausted = { ...state, more: false };
+      if (!isReadonlyArrayNonEmpty(rows))
+        return succeed7(exhausted);
+      const fresh = rows.filter((r) => !has5(state.seen, r.id));
+      if (!isReadonlyArrayNonEmpty(fresh))
+        return succeed7(exhausted);
+      const kept = fresh.filter(keep);
+      const oldestId = min2(Number2)(map3(rows, (r) => r.id));
+      const oldestTs = min2(Number2)(map3(rows, (r) => r.timestamp));
+      const crossedLowerBound = options.window.since !== undefined && oldestTs < options.window.since;
+      const mapped = isReadonlyArrayEmpty(kept) ? succeed7([]) : options.onPage(query, kept);
+      return mapped.pipe(map6((out) => {
+        const collected = state.collected + out.length;
+        const capMet = options.cap !== undefined && collected >= options.cap;
+        return {
+          anchor: oldestId,
+          pagesLeft: state.pagesLeft - 1,
+          seen: rows.reduce((s, r) => add3(s, r.id), state.seen),
+          byPage: [...state.byPage, out],
+          collected,
+          more: state.pagesLeft > 1 && !crossedLowerBound && !capMet
+        };
+      }));
+    }));
+  };
+  const start = {
+    anchor: "newest",
+    pagesLeft: options.maxPages,
+    seen: empty6(),
+    byPage: [],
+    collected: 0,
+    more: options.maxPages > 0
+  };
+  const walk = (state) => state.more ? flatMap4(step(state), walk) : succeed7(state);
+  return walk(start).pipe(map6((state) => {
+    const all = flatten2(reverse(state.byPage));
+    return options.cap === undefined ? all : takeRight(all, options.cap);
+  }));
+};
 
 // packages/zulip/message-length.ts
 var messageLimitStateSchema = Struct({
@@ -33688,14 +33821,6 @@ var toPresence = (status) => {
     return "idle";
   return "offline";
 };
-var toIdentity = (u) => all3({
-  id: decodeIdentityId(String(u.user_id)),
-  name: decodeDisplayName(u.full_name)
-}).pipe(map6(({ id, name }) => ({
-  id,
-  name,
-  kind: u.is_bot ? "agent" : "human"
-})));
 var isActiveOfKind = (kind) => (u) => u.is_active && (kind === "agent" ? u.is_bot : !u.is_bot);
 var heldNarrowOf = (target) => isString(target) ? { channel: target, thread: none2() } : { channel: target.channel, thread: some2(target.thread) };
 var holdsChannel = (state, channelName) => some5(state.heldNarrows, (narrow) => narrow.channel === channelName);
@@ -33753,7 +33878,7 @@ var zulipAdapter = (config) => gen2(function* () {
     const byIdentityId = new Map;
     const active = new Set;
     for (const u of members) {
-      const ident = yield* toIdentity(u);
+      const ident = yield* memberIdentity(u);
       byId.set(ZulipUserRef(u.user_id), ident);
       const name = u.full_name.toLowerCase();
       const held = byName.get(name);
@@ -33980,13 +34105,13 @@ var zulipAdapter = (config) => gen2(function* () {
         onNone: () => renderedMentionIds(`@**${name}**`).pipe(flatMap4((userIds) => isReadonlyArrayEmpty(userIds) ? succeed7([]) : fetchMembersById(userIds)), map6(activeNamed))
       })), flatMap4(match({
         onNone: () => succeed7(none2()),
-        onSome: (match2) => toIdentity(match2).pipe(asSome2)
+        onSome: (match2) => memberIdentity(match2).pipe(asSome2)
       })), mapError3((cause) => identityError("resolve", cause)));
     }
   };
   const directory = {
-    listAgents: () => fetchMembers().pipe(flatMap4((members) => forEach2(members.filter(isActiveOfKind("agent")), toIdentity)), mapError3((cause) => new DirectoryError({ operation: "listAgents", cause }))),
-    listHumans: () => fetchMembers().pipe(flatMap4((members) => forEach2(members.filter(isActiveOfKind("human")), toIdentity)), mapError3((cause) => new DirectoryError({ operation: "listHumans", cause }))),
+    listAgents: () => fetchMembers().pipe(flatMap4((members) => forEach2(members.filter(isActiveOfKind("agent")), memberIdentity)), mapError3((cause) => new DirectoryError({ operation: "listAgents", cause }))),
+    listHumans: () => fetchMembers().pipe(flatMap4((members) => forEach2(members.filter(isActiveOfKind("human")), memberIdentity)), mapError3((cause) => new DirectoryError({ operation: "listHumans", cause }))),
     listChannels: () => listKnownChannels().pipe(mapError3((cause) => new DirectoryError({ operation: "listChannels", cause }))),
     channelDescription: (channel) => resolvePublishChannel(channel).pipe(flatMap4(fetchChannelDescription), mapError3((cause) => cause instanceof UnknownChannel ? cause : new DirectoryError({ operation: "channelDescription", cause }))),
     presence: (identity) => identity.kind === "agent" ? succeed7("unknown") : buildDirectoryLookup().pipe(flatMap4((lookup) => {
@@ -34373,7 +34498,7 @@ var buildQueueStateHooks = (deps) => {
       onSome: () => store.write(id, queue),
       onNone: () => store.read(id).pipe(map6(isNone2), orElseSucceed2(() => true), flatMap4((isFresh) => isFresh ? store.write(id, queue) : void_3))
     })), ignoreCause2)),
-    onQueueAdvance: (lastEventId) => withSession((id) => store.advance(id, lastEventId).pipe(ignoreCause2)),
+    onQueueAdvance: (cursor) => withSession((id) => store.advance(id, cursor).pipe(ignoreCause2)),
     resumeQueue: () => poll(session).pipe(flatMap4(match({
       onNone: () => succeedNone2,
       onSome: (awaitId) => flatMap4(awaitId, (id) => store.read(id).pipe(catchCause2(() => succeedNone2)))
@@ -34396,7 +34521,8 @@ class QueueStateStoreTag extends Service()("QueueStateStore") {
 }
 var FILENAME_SAFE = /[^a-zA-Z0-9._-]/g;
 var stateFilename = (id) => `${id.replace(FILENAME_SAFE, "_")}.json`;
-var QueueStateFileSchema = fromJsonString2(Struct({ queueId: String7, lastEventId: Int }));
+var queuePositionFields = { queueId: String7, lastEventId: Int };
+var QueueStateFileSchema = fromJsonString2(Struct({ ...queuePositionFields, renderings: Struct(queuePositionFields) }));
 var decodeQueueStateFile = decodeUnknownEffect2(QueueStateFileSchema);
 var encodeQueueStateFile = encodeEffect(QueueStateFileSchema);
 var readState = (fs, path) => fs.readFileString(path).pipe(flatMap4(decodeQueueStateFile), asSome2, catchReason2("PlatformError", "NotFound", () => succeed7(none2())));
@@ -34406,11 +34532,11 @@ var createFileQueueStateStore = (deps) => {
   const persist = (path, state) => encodeQueueStateFile(state).pipe(orDie2, flatMap4((json) => fs.makeDirectory(dir, { recursive: true }).pipe(andThen2(fs.writeFileString(path, json)))));
   const read = (id) => readState(fs, pathFor(id));
   const write = (id, state) => persist(pathFor(id), state);
-  const advance = (id, lastEventId) => {
+  const advance = (id, cursor) => {
     const path = pathFor(id);
     return readState(fs, path).pipe(catchTag2("SchemaError", () => succeed7(none2())), flatMap4(match({
       onNone: () => void_3,
-      onSome: (prior) => lastEventId > prior.lastEventId ? persist(path, { queueId: prior.queueId, lastEventId }) : void_3
+      onSome: (prior) => cursor.queueId === prior.queueId && cursor.lastEventId > prior.lastEventId ? persist(path, cursor) : void_3
     })));
   };
   return { read, write, advance };

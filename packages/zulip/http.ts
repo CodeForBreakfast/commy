@@ -230,6 +230,9 @@ export const isCredentialRejected = (err: ZulipApiError): boolean => err.status 
 /** Whether the realm refused the caller access to what it asked for. */
 export const isAccessRefused = (err: ZulipApiError): boolean => err.status === 403
 
+/** Whether the realm no longer holds the event queue it was asked about. */
+export const isQueueGone = (err: ZulipApiError): boolean => err.code === 'BAD_EVENT_QUEUE_ID'
+
 const TRANSPORT_FAILURE_STATUS = 0
 
 /**

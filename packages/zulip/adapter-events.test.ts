@@ -48,6 +48,7 @@ import { TestClock } from 'effect/testing'
 import type { ZulipAdapter } from './adapter.ts'
 import { zulipAdapter } from './adapter.ts'
 import { ApiKey, BotEmail, RealmUrl } from './http.ts'
+import { STUB_RENDERINGS, type StubRendering, withRenderingQueue } from './stub-rendering-queue.ts'
 
 const HERMES = {
   user_id: 9,
@@ -84,6 +85,7 @@ const seedRegister = (stub: StubHttpClient): Effect.Effect<void> =>
 
 const buildAdapter = (
   stub: StubHttpClient,
+  renderings: ReadonlyArray<StubRendering> = [],
 ): Effect.Effect<ZulipAdapter, IdentityError | UnknownIdentity> =>
   Effect.gen(function* () {
     yield* seedUsers(stub, [HERMES, MAINTAINER])
@@ -94,7 +96,7 @@ const buildAdapter = (
       minterApiKey: Redacted.make(yield* ApiKey('minter-key').pipe(Effect.orDie)),
     }
     const adapter = yield* zulipAdapter(config).pipe(
-      Effect.provideService(HttpClient.HttpClient, stub.client),
+      Effect.provideService(HttpClient.HttpClient, withRenderingQueue(stub.client, renderings)),
     )
     yield* adapter.identity.acquire(decodeBotNameSync('hermes-agent'))
     return adapter
@@ -104,6 +106,7 @@ const buildAdapter = (
 // seed NEITHER regenerate NOR mint, so the bind proves it took the attach path.
 const buildAttachAdapter = (
   stub: StubHttpClient,
+  renderings: ReadonlyArray<StubRendering> = [],
 ): Effect.Effect<ZulipAdapter, IdentityError | UnknownIdentity> =>
   Effect.gen(function* () {
     yield* seedUsers(stub, [HERMES, MAINTAINER])
@@ -117,7 +120,7 @@ const buildAttachAdapter = (
       },
     }
     const adapter = yield* zulipAdapter(config).pipe(
-      Effect.provideService(HttpClient.HttpClient, stub.client),
+      Effect.provideService(HttpClient.HttpClient, withRenderingQueue(stub.client, renderings)),
     )
     yield* adapter.identity.acquire(decodeBotNameSync('hermes-agent'))
     return adapter
@@ -130,7 +133,7 @@ const buildAdapterWithQueueConfig = (
   queueConfig: {
     readonly queueIdleTimeoutSecs?: number
     readonly onQueueRegister?: (queue: EventQueueCursor) => Effect.Effect<void>
-    readonly onQueueAdvance?: (lastEventId: number) => Effect.Effect<void>
+    readonly onQueueAdvance?: (cursor: EventQueueCursor) => Effect.Effect<void>
     readonly resumeQueue?: () => Effect.Effect<Option.Option<EventQueueCursor>>
     readonly onResumeOutcome?: (queueReplayed: boolean) => Effect.Effect<void>
   },
@@ -145,7 +148,7 @@ const buildAdapterWithQueueConfig = (
       ...queueConfig,
     }
     const adapter = yield* zulipAdapter(config).pipe(
-      Effect.provideService(HttpClient.HttpClient, stub.client),
+      Effect.provideService(HttpClient.HttpClient, withRenderingQueue(stub.client)),
     )
     yield* adapter.identity.acquire(decodeBotNameSync('hermes-agent'))
     return adapter
@@ -221,6 +224,13 @@ const eventPolls = (stub: StubHttpClient): Effect.Effect<ReadonlyArray<CapturedH
 
 const registerPosts = (stub: StubHttpClient): Effect.Effect<ReadonlyArray<CapturedHttpRequest>> =>
   stub.captured.pipe(Effect.map((reqs) => reqs.filter(isRegisterPost)))
+
+const userReads = (stub: StubHttpClient): Effect.Effect<ReadonlyArray<CapturedHttpRequest>> =>
+  stub.captured.pipe(
+    Effect.map((reqs) =>
+      reqs.filter((r) => r.method === 'GET' && r.url.pathname === '/api/v1/users'),
+    ),
+  )
 
 // Condition-gate (not a sleep): yield to the forked drain until it has issued
 // `n` GET /events polls. Replaces the original real `Effect.sleep` that waited
@@ -405,7 +415,7 @@ effectTest(
         realmUrl: yield* RealmUrl(REALM_URL).pipe(Effect.orDie),
         minterEmail: yield* BotEmail('minter@example.com').pipe(Effect.orDie),
         minterApiKey: Redacted.make(yield* ApiKey('minter-key').pipe(Effect.orDie)),
-      }).pipe(Effect.provideService(HttpClient.HttpClient, stub.client))
+      }).pipe(Effect.provideService(HttpClient.HttpClient, withRenderingQueue(stub.client)))
       const queue = yield* eventQueue(adapter)
 
       // Let the unbound producer idle through several re-checks. Under a latch
@@ -424,8 +434,8 @@ effectTest(
   { layer: TestClock.layer() },
 )
 
-// The reads a batch needs — rendered content, reaction targets — stay on the
-// minter. A read leaves no realm-visible trace, so it needs no principal of
+// The reads a seat still makes — its starting user list, reaction targets —
+// stay on the minter. A read leaves no realm-visible trace, so it needs no principal of
 // its own, and routing it through the seat would spend the seat's rate-limit
 // budget on state that belongs to whoever wrote it.
 effectTest(
@@ -446,11 +456,9 @@ effectTest(
       ])
       const queue = yield* eventQueue(adapter)
       yield* Queue.take(queue)
-      const userReads = (yield* stub.captured).filter(
-        (r) => r.method === 'GET' && r.url.pathname === '/api/v1/users',
-      )
-      expect(userReads).not.toHaveLength(0)
-      for (const req of userReads) {
+      const reads = yield* userReads(stub)
+      expect(reads).not.toHaveLength(0)
+      for (const req of reads) {
         expect(decodeBasicAuth(req.headers.get('Authorization'))).toEqual(minterAuth)
       }
     }),
@@ -474,7 +482,9 @@ effectTest(
       expect(registers).toHaveLength(1)
       expect(new URLSearchParams(registers[0]?.body).get('idle_queue_timeout')).toBe('3600')
       // The eager register persisted the queue — the queueId a resume recovers.
-      expect(registered).toEqual([{ queueId: 'queue-1', lastEventId: 0 }])
+      expect(registered).toEqual([
+        { queueId: 'queue-1', lastEventId: 0, renderings: STUB_RENDERINGS },
+      ])
     }),
   { layer: TestClock.layer() },
 )
@@ -492,7 +502,12 @@ effectTest(
     Effect.gen(function* () {
       const stub = yield* makeStubHttpClient
       const adapter = yield* buildAdapterWithQueueConfig(stub, {
-        resumeQueue: () => Effect.succeedSome({ queueId: 'resumed-q', lastEventId: 41 }),
+        resumeQueue: () =>
+          Effect.succeedSome({
+            queueId: 'resumed-q',
+            lastEventId: 41,
+            renderings: STUB_RENDERINGS,
+          }),
       })
       // The backlog buffered while the seat was dead: the reacted-to message
       // (which seeds the ref cache in-batch) followed by the reaction on it.
@@ -568,7 +583,12 @@ effectTest(
       const stub = yield* makeStubHttpClient
       const outcomes: boolean[] = []
       const adapter = yield* buildAdapterWithQueueConfig(stub, {
-        resumeQueue: () => Effect.succeedSome({ queueId: 'resumed-q', lastEventId: 41 }),
+        resumeQueue: () =>
+          Effect.succeedSome({
+            queueId: 'resumed-q',
+            lastEventId: 41,
+            renderings: STUB_RENDERINGS,
+          }),
         onResumeOutcome: (replayed) => Effect.sync(() => void outcomes.push(replayed)),
       })
       yield* stub.respondSequence('GET', '/api/v1/events', [
@@ -593,7 +613,8 @@ effectTest(
       const stub = yield* makeStubHttpClient
       const outcomes: boolean[] = []
       const adapter = yield* buildAdapterWithQueueConfig(stub, {
-        resumeQueue: () => Effect.succeedSome({ queueId: 'dead-q', lastEventId: 41 }),
+        resumeQueue: () =>
+          Effect.succeedSome({ queueId: 'dead-q', lastEventId: 41, renderings: STUB_RENDERINGS }),
         onResumeOutcome: (replayed) => Effect.sync(() => void outcomes.push(replayed)),
       })
       // Fresh register for the re-registration after the dead resume-poll.
@@ -659,24 +680,16 @@ effectTest(
   () =>
     Effect.gen(function* () {
       const stub = yield* makeStubHttpClient
-      const adapter = yield* buildAttachAdapter(stub)
+      const adapter = yield* buildAttachAdapter(stub, [
+        {
+          messageId: 300,
+          content:
+            '<p>hey <span class="user-mention" data-user-id="9">@hermes-agent</span> thoughts?</p>',
+        },
+      ])
       yield* seedSubscribeOk(stub)
       yield* seedRegister(stub)
       yield* adapter.inbox.subscribe(homeChannel.name)
-      // The mention sigil in the body buys one rendered read; this is what
-      // Zulip answers it with, and it is what decides who was mentioned.
-      yield* stub.respond('GET', '/api/v1/messages', {
-        body: {
-          result: 'success',
-          messages: [
-            {
-              id: 300,
-              content:
-                '<p>hey <span class="user-mention" data-user-id="9">@hermes-agent</span> thoughts?</p>',
-            },
-          ],
-        },
-      })
       yield* stub.respondSequence('GET', '/api/v1/events', [
         {
           body: {
@@ -711,33 +724,16 @@ effectTest(
 
 // Zulip serves GET /users from a realm-wide cache that a concurrent user
 // creation can leave without the new user until the next change to any user.
-// GET /users?user_ids=… reads the database, so it still knows them.
-const seedStaleUserList = (
-  stub: StubHttpClient,
-  cached: ReadonlyArray<unknown>,
-  byIds: ReadonlyArray<unknown>,
-): Effect.Effect<void> =>
-  stub.respondSequence('GET', '/api/v1/users', [
-    { body: { result: 'success', members: cached } },
-    { body: { result: 'success', members: byIds } },
-  ])
+// A seat that started from such a list looks nobody up. Every seat would, on
+// the one credential they share, so it takes the name the event carries.
 
 effectTest(
-  'inbox.events names a sender the cached user list has not caught up with',
+  'inbox.events names a sender its user list lacks from the message, without another read',
   () =>
     Effect.gen(function* () {
       const stub = yield* makeStubHttpClient
       const adapter = yield* buildAdapter(stub)
       yield* seedRegister(stub)
-      const pinnedBot = {
-        user_id: 777,
-        email: 'pinned-bot@example.com',
-        full_name: 'pinned-bot',
-        is_bot: true,
-        is_active: true,
-        role: 400,
-      }
-      yield* seedStaleUserList(stub, [HERMES, MAINTAINER], [pinnedBot])
       yield* stub.respondSequence('GET', '/api/v1/events', [
         {
           body: {
@@ -746,8 +742,8 @@ effectTest(
               messageEvent(
                 5,
                 aZulipMessage({
-                  sender_id: pinnedBot.user_id,
-                  sender_full_name: pinnedBot.full_name,
+                  sender_id: 777,
+                  sender_full_name: 'pinned-bot',
                 }),
               ),
             ],
@@ -755,12 +751,53 @@ effectTest(
         },
         { hang: true },
       ])
+      const readsBefore = (yield* userReads(stub)).length
       const queue = yield* eventQueue(adapter)
       const posted = yield* Queue.take(queue)
-      expect(posted.kind).toBe('message-posted')
-      if (posted.kind === 'message-posted') {
-        expect(posted.message.sender.kind).toBe('agent')
-      }
+      expect(posted).toMatchObject({
+        kind: 'message-posted',
+        message: { sender: { id: '777', name: 'pinned-bot', kind: 'unknown' } },
+      })
+      expect(yield* userReads(stub)).toHaveLength(readsBefore + 1)
+    }),
+  { layer: TestClock.layer() },
+)
+
+// Zulip's reaction event carries the reactor's id and nothing else about them.
+effectTest(
+  'inbox.events names a reactor its user list lacks by their id, without another read',
+  () =>
+    Effect.gen(function* () {
+      const stub = yield* makeStubHttpClient
+      const adapter = yield* buildAdapter(stub)
+      yield* seedRegister(stub)
+      yield* stub.respondSequence('GET', '/api/v1/events', [
+        {
+          body: {
+            result: 'success',
+            events: [
+              messageEvent(5, aZulipMessage({ id: 300 })),
+              {
+                id: 6,
+                type: 'reaction',
+                op: 'add',
+                user_id: 777,
+                message_id: 300,
+                emoji_name: 'wave',
+              },
+            ],
+          },
+        },
+        { hang: true },
+      ])
+      const readsBefore = (yield* userReads(stub)).length
+      const queue = yield* eventQueue(adapter)
+      yield* Queue.take(queue)
+      expect(yield* Queue.take(queue)).toMatchObject({
+        kind: 'reaction-added',
+        by: { id: '777', name: 'user-777', kind: 'unknown' },
+      })
+      expect(yield* userReads(stub)).toHaveLength(readsBefore + 1)
     }),
   { layer: TestClock.layer() },
 )
@@ -770,21 +807,14 @@ effectTest(
   () =>
     Effect.gen(function* () {
       const stub = yield* makeStubHttpClient
-      const adapter = yield* buildAdapter(stub)
-      yield* seedRegister(stub)
-      yield* seedStaleUserList(stub, [MAINTAINER], [HERMES])
-      yield* stub.respond('GET', '/api/v1/messages', {
-        body: {
-          result: 'success',
-          messages: [
-            {
-              id: 300,
-              content:
-                '<p><span class="user-mention" data-user-id="9">@hermes-agent</span> listen</p>',
-            },
-          ],
+      const adapter = yield* buildAdapter(stub, [
+        {
+          messageId: 300,
+          content: '<p><span class="user-mention" data-user-id="9">@hermes-agent</span> listen</p>',
         },
-      })
+      ])
+      yield* seedRegister(stub)
+      yield* seedUsers(stub, [MAINTAINER])
       yield* stub.respondSequence('GET', '/api/v1/events', [
         {
           body: {

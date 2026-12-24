@@ -770,6 +770,7 @@ test('an ephemeral seat that resumes with COMMY_SUBSCRIBE receives on its subscr
     queueStateStore.write(Option.getOrThrow(parseSessionId(lazyEnv.CLAUDE_CODE_SESSION_ID)), {
       queueId: 'queue-1',
       lastEventId: 5,
+      renderings: { queueId: 'queue-2', lastEventId: 3 },
     }),
   )
   const peer: Identity = {

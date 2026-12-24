@@ -1,5 +1,6 @@
-import { decodeGroupName, Mention } from '@commy/core/ports'
-import { Array as Arr, Data, Effect, Equal, Filter, Option, Result, type Schema } from 'effect'
+import type { Identity } from '@commy/core/ports'
+import { decodeDisplayName, decodeGroupName, decodeIdentityId, Mention } from '@commy/core/ports'
+import { Array as Arr, Data, Effect, Equal, Filter, Option, Result, Schema } from 'effect'
 import type { ZulipApiError } from './http.ts'
 import type { MentionDirectory } from './mentions.ts'
 import { mayMention, type RenderedContentLookup } from './rendered-content.ts'
@@ -56,7 +57,7 @@ const unescapeText = (text: string): string =>
  * stops being reported without commy having to know it died.
  */
 export type MentionSpan = Data.TaggedEnum<{
-  readonly UserSpan: { readonly userId: number }
+  readonly UserSpan: { readonly userId: number; readonly name: string }
   readonly GroupSpan: { readonly name: string }
   readonly ChannelWildcardSpan: Record<never, never>
   readonly TopicWildcardSpan: Record<never, never>
@@ -72,6 +73,10 @@ const USER = 'user-mention'
 // The rendered display name reads `@name` when it notifies; the sigil is
 // presentation, not part of the name.
 const withoutSigil = (text: string): string => unescapeText(text).replace(/^@/, '')
+
+const decodeUserId = Schema.decodeUnknownOption(
+  Schema.NumberFromString.pipe(Schema.check(Schema.isInt())),
+)
 
 /**
  * Classify one span by its classes. The wildcard checks come before the plain
@@ -89,8 +94,8 @@ const classifySpan = (
   if (classes.has(CHANNEL_WILDCARD)) return Option.some(MentionSpan.ChannelWildcardSpan())
   if (classes.has(GROUP)) return Option.some(MentionSpan.GroupSpan({ name: withoutSigil(text) }))
   if (classes.has(USER)) {
-    return Option.some(
-      MentionSpan.UserSpan({ userId: Number(attributes.get('data-user-id') ?? Number.NaN) }),
+    return Option.map(decodeUserId(attributes.get('data-user-id')), (userId) =>
+      MentionSpan.UserSpan({ userId, name: withoutSigil(text) }),
     )
   }
   return Option.none()
@@ -118,30 +123,39 @@ const identityOf = Mention.$match({
   TopicWildcardMention: () => ({ kind: 'topic-wildcard' as const }),
 })
 
+type UsersByIdLookup = Pick<MentionDirectory, 'byUserId'>
+
+const identityFromSpan = (
+  userId: number,
+  name: string,
+): Effect.Effect<Identity, Schema.SchemaError> =>
+  Effect.all({ id: decodeIdentityId(String(userId)), name: decodeDisplayName(name) }).pipe(
+    Effect.map((named): Identity => ({ ...named, kind: 'unknown' })),
+  )
+
 const toMention = (
-  directory: MentionDirectory,
+  directory: UsersByIdLookup,
 ): ((span: MentionSpan) => Effect.Effect<Option.Option<Mention>, Schema.SchemaError>) =>
   MentionSpan.$match({
     ChannelWildcardSpan: () => Effect.succeedSome(Mention.ChannelWildcardMention()),
     TopicWildcardSpan: () => Effect.succeedSome(Mention.TopicWildcardMention()),
     GroupSpan: ({ name }) =>
       decodeGroupName(name).pipe(Effect.map((n) => Option.some(Mention.GroupMention({ name: n })))),
-    UserSpan: ({ userId }) =>
-      Effect.succeed(
-        Option.map(Option.fromNullishOr(directory.byUserId(userId)), (identity) =>
-          Mention.UserMention({ identity }),
-        ),
-      ),
+    UserSpan: ({ userId, name }) =>
+      Option.match(Option.fromNullishOr(directory.byUserId(userId)), {
+        onSome: Effect.succeed,
+        onNone: () => identityFromSpan(userId, name),
+      }).pipe(Effect.map((identity) => Option.some(Mention.UserMention({ identity })))),
   })
 
 /**
- * Who a message mentions, according to Zulip. A span whose user id the
- * directory cannot name is dropped — commy can report a mention it cannot
- * name to nobody's benefit — and repeats collapse, order preserved.
+ * Who a message mentions, according to Zulip. A user the directory lacks is
+ * still mentioned, so they are reported under the name Zulip rendered. Repeats
+ * collapse, order preserved.
  */
 export const renderedMentions = (
   rendered: string,
-  directory: MentionDirectory,
+  directory: UsersByIdLookup,
 ): Effect.Effect<ReadonlyArray<Mention>, Schema.SchemaError> =>
   Effect.forEach(mentionSpans(rendered), toMention(directory)).pipe(
     Effect.map(Arr.getSomes),
@@ -176,7 +190,7 @@ export const mentionsOfMessage = (
   message: { readonly id: number; readonly content: string },
   directoryFor: (
     userIds: ReadonlyArray<number>,
-  ) => Effect.Effect<MentionDirectory, ZulipApiError | Schema.SchemaError>,
+  ) => Effect.Effect<UsersByIdLookup, ZulipApiError | Schema.SchemaError>,
 ): Effect.Effect<ReadonlyArray<Mention>, ZulipApiError | Schema.SchemaError> =>
   mayMention(message.content)
     ? renderedFor(message.id).pipe(

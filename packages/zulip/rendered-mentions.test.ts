@@ -103,10 +103,26 @@ test('unescapes entities in a rendered group name', () => {
   ])
 })
 
-test('drops a user mention whose id the directory cannot name', () => {
+test('names a user the directory lacks as Zulip rendered them', () => {
   const dir = directoryFor(GRAEME)
-  const rendered = paragraph('<span class="user-mention" data-user-id="404">@Ghost</span>')
-  expect(mentionsIn(rendered, dir)).toEqual([])
+  const rendered = paragraph('<span class="user-mention" data-user-id="404">@Ghost &amp; Co</span>')
+  expect(mentionsIn(rendered, dir)).toEqual([
+    Mention.UserMention({
+      identity: {
+        id: decodeIdentityIdSync('404'),
+        name: decodeDisplayNameSync('Ghost & Co'),
+        kind: 'unknown',
+      },
+    }),
+  ])
+})
+
+test('ignores a user mention that names no user id', () => {
+  const dir = directoryFor(GRAEME)
+  expect(mentionsIn(paragraph('<span class="user-mention">@Ghost</span>'), dir)).toEqual([])
+  expect(
+    mentionsIn(paragraph('<span class="user-mention" data-user-id="*">@all</span>'), dir),
+  ).toEqual([])
 })
 
 // The asymmetry this bead exists to close: a code-spanned at-name is

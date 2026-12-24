@@ -6,17 +6,17 @@ import type { SessionIdValue } from './session-id.ts'
 /**
  * The queue-state write-half hooks handed to the Zulip adapter: the idle
  * timeout its registers carry, plus the two best-effort persistence callbacks
- * the producer fires. `onQueueRegister` persists the fresh `{queueId,
- * lastEventId}` at a register site — but only when it will not clobber an
- * unconsumed resume candidate (see the guard below); `onQueueAdvance` walks the
- * persisted `lastEventId` forward (monotonic, guarded by the store) on every
- * poll that moves the cursor. Both are total (`Effect<void>`) — the
- * adapter/producer simply call them.
+ * the producer fires. `onQueueRegister` persists the fresh cursor at a
+ * register site — but only when it will not clobber an unconsumed resume
+ * candidate (see the guard below); `onQueueAdvance` walks the persisted cursor
+ * forward (monotonic, guarded by the store) on every poll that moves the
+ * cursor. Both are total (`Effect<void>`) — the adapter/producer simply call
+ * them.
  */
 export interface QueueStateHooks {
   readonly queueIdleTimeoutSecs: number
   readonly onQueueRegister: (queue: EventQueueCursor) => Effect.Effect<void>
-  readonly onQueueAdvance: (lastEventId: number) => Effect.Effect<void>
+  readonly onQueueAdvance: (cursor: EventQueueCursor) => Effect.Effect<void>
   /**
    * Read half: resolves the persisted queue-state a resuming seat should reuse,
    * for the adapter to hand the producer as its `initialQueue`. Polls the shared
@@ -95,8 +95,8 @@ export const buildQueueStateHooks = (deps: {
           Effect.ignoreCause,
         ),
       ),
-    onQueueAdvance: (lastEventId) =>
-      withSession((id) => store.advance(id, lastEventId).pipe(Effect.ignoreCause)),
+    onQueueAdvance: (cursor) =>
+      withSession((id) => store.advance(id, cursor).pipe(Effect.ignoreCause)),
     resumeQueue: () =>
       Deferred.poll(session).pipe(
         Effect.flatMap(
