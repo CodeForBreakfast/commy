@@ -71,6 +71,23 @@ effectTest('recent threads include a private channel the shared account is in', 
   }),
 )
 
+effectTest(
+  'recent threads leave out a private thread older than the posts they look back over',
+  () =>
+    Effect.gen(function* () {
+      const { realm, seat } = yield* setUp
+      const second = decodeChannelNameSync('second')
+      yield* realm.addChannel(second)
+      yield* realm.post(PRIVATE, 'long ago')
+      yield* realm.post(second, 'more recent')
+      yield* Effect.forEach(Arr.range(1, 50), (n) => realm.post(PUBLIC, `newest ${n}`))
+      const poster = (yield* seat.history.readChannel(PUBLIC, {}))[0]?.sender.id
+      if (poster === undefined) return yield* Effect.die('the public posts are missing')
+      const threads = yield* seat.history.recentThreads(poster)
+      expect(threads.map((t) => t.channel)).toEqual([PUBLIC])
+    }),
+)
+
 effectTest('reads that name no channel cost the same however many channels there are', () =>
   Effect.gen(function* () {
     const { realm, seat, historyReads } = yield* setUp

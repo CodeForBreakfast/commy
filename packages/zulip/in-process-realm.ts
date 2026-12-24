@@ -222,6 +222,11 @@ const channelNamed = (state: RealmState, name: string): Option.Option<RealmChann
 const mayReadChannel = (channel: RealmChannel, userId: number): boolean =>
   !channel.isPrivate || HashSet.has(channel.subscribers, userId)
 
+/** A bot may post wherever its owner may, as well as where it may itself. */
+const mayPostTo = (channel: RealmChannel, sender: RealmUser): boolean =>
+  mayReadChannel(channel, sender.userId) ||
+  Option.exists(sender.ownerId, (ownerId) => mayReadChannel(channel, ownerId))
+
 const mayReadMessage = (state: RealmState, m: RealmMessage, userId: number): boolean =>
   mayReadChannel(HashMap.getUnsafe(state.channels, m.streamId), userId)
 
@@ -1318,24 +1323,23 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
           const [id, timestamp] = yield* Effect.all([nextId, now])
           return yield* modify((state) =>
             Option.match(
-              (/^\d+$/.test(to)
-                ? HashMap.get(state.channels, Number(to))
-                : channelNamed(state, to)
-              ).pipe(Option.filter((c) => mayReadChannel(c, call.caller.userId))),
+              /^\d+$/.test(to) ? HashMap.get(state.channels, Number(to)) : channelNamed(state, to),
               {
                 onNone: () => refuse(`Channel '${to}' does not exist`, 'STREAM_DOES_NOT_EXIST'),
                 onSome: (channel) =>
-                  Effect.succeed([
-                    ok({ id }),
-                    storeMessage(state, {
-                      id,
-                      senderId: call.caller.userId,
-                      streamId: channel.streamId,
-                      topic,
-                      content,
-                      timestamp,
-                    }),
-                  ] as const),
+                  mayPostTo(channel, call.caller)
+                    ? Effect.succeed([
+                        ok({ id }),
+                        storeMessage(state, {
+                          id,
+                          senderId: call.caller.userId,
+                          streamId: channel.streamId,
+                          topic,
+                          content,
+                          timestamp,
+                        }),
+                      ] as const)
+                    : refuse(`Not authorized to send to channel '${channel.name}'`),
               },
             ),
           )

@@ -25,8 +25,8 @@ type Identified = { readonly id: number }
 const byId = Order.mapInput(Order.Number, (row: Identified) => row.id)
 
 /**
- * Read messages from every channel the caller may read, oldest first: all the
- * public ones, and the private ones it is in. `read` runs once for each of the
+ * Read messages, oldest first, from every public channel, and those the caller
+ * received in the private channels it is in. `read` runs once for each of the
  * two narrows, however many channels the realm has.
  */
 export const acrossReadableChannels = <Row extends Identified, E, R>(
@@ -37,7 +37,7 @@ export const acrossReadableChannels = <Row extends Identified, E, R>(
       pipe(
         Arr.flatten(reads),
         Arr.sort(byId),
-        // A channel made public or private between the two reads is in both.
+        // A channel made public or private between the two reads can be in both.
         Arr.dedupeAdjacentWith((a, b) => a.id === b.id),
       ),
     ),

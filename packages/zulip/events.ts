@@ -57,7 +57,7 @@ import {
   registerRenderingQueue,
   takeRenderings,
 } from './event-queue.ts'
-import { isBadRequest, isQueueGone, type ZulipApiError, type ZulipHttp } from './http.ts'
+import { isQueueGone, noneWhenNoSuchMessage, type ZulipApiError, type ZulipHttp } from './http.ts'
 import { afterUserChange, type UsersById } from './live-directory.ts'
 import { buildMessageRef } from './permalink.ts'
 import { type RenderedContentLookup, renderedContentPerMessage } from './rendered-content.ts'
@@ -568,11 +568,7 @@ export const fetchMessageRef = (
 ): Effect.Effect<Option.Option<MessageRef>, ZulipApiError | Schema.SchemaError> =>
   http.get(`/messages/${messageId}`, singleMessageResponseSchema, { apply_markdown: false }).pipe(
     Effect.flatMap(({ message }) => decodeMessageRef(message, base)),
-    Effect.asSome,
-    Effect.catchIf(
-      (e) => e._tag === 'ZulipApiError' && isBadRequest(e),
-      () => Effect.succeedNone,
-    ),
+    noneWhenNoSuchMessage,
   )
 
 const describeError = (err: unknown): string => messageOf(err)

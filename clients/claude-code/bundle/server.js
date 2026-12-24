@@ -32992,6 +32992,7 @@ var classifyEnvelope = (text, status, url) => {
 var isCredentialRejected = (err) => err.status === 401;
 var isAccessRefused = (err) => err.status === 403;
 var isBadRequest = (err) => err.status === 400 && err.code === "BAD_REQUEST";
+var noneWhenNoSuchMessage = (read) => read.pipe(asSome2, catchIf2((e) => e._tag === "ZulipApiError" && isBadRequest(e), () => succeedNone2));
 var isQueueGone = (err) => err.code === "BAD_EVENT_QUEUE_ID";
 var TRANSPORT_FAILURE_STATUS = 0;
 var isTransientZulipError = (err) => err.status === TRANSPORT_FAILURE_STATUS || err.status === 429 || err.status === 502 || err.status === 503 || err.status === 504;
@@ -33183,7 +33184,7 @@ var renderedMessageSchema = Struct({
 });
 var mayMention = (content) => !isReadonlyArrayEmpty(mentionTokens(content));
 var NEVER_RENDERED = () => succeedNone2;
-var renderedContentPerMessage = (http) => (messageId) => http.get(`/messages/${messageId}`, renderedMessageSchema, { apply_markdown: true }).pipe(map6(({ message }) => some2(message.content)), catchIf2((e) => e._tag === "ZulipApiError" && isBadRequest(e), () => succeedNone2));
+var renderedContentPerMessage = (http) => (messageId) => http.get(`/messages/${messageId}`, renderedMessageSchema, { apply_markdown: true }).pipe(map6(({ message }) => message.content), noneWhenNoSuchMessage);
 var renderedContentForBatch = (http, query, messages) => messages.some((m) => mayMention(m.content)) ? http.get("/messages", renderedMessagesSchema, { ...query, apply_markdown: true }).pipe(map6((res) => {
   const byId = new Map(res.messages.map((m) => [m.id, m.content]));
   return (messageId) => succeed7(fromNullishOr(byId.get(messageId)));
@@ -33404,7 +33405,7 @@ var singleMessageResponseSchema = Struct({
   result: Literal2("success"),
   message: zulipMessageContentSchema
 });
-var fetchMessageRef = (http, messageId, base) => http.get(`/messages/${messageId}`, singleMessageResponseSchema, { apply_markdown: false }).pipe(flatMap4(({ message }) => decodeMessageRef(message, base)), asSome2, catchIf2((e) => e._tag === "ZulipApiError" && isBadRequest(e), () => succeedNone2));
+var fetchMessageRef = (http, messageId, base) => http.get(`/messages/${messageId}`, singleMessageResponseSchema, { apply_markdown: false }).pipe(flatMap4(({ message }) => decodeMessageRef(message, base)), noneWhenNoSuchMessage);
 var describeError = (err) => messageOf(err);
 var markReplayed = (events) => events.map((ev) => {
   if (ev.kind === "message-posted" || ev.kind === "mention-received") {
@@ -34465,7 +34466,8 @@ var zulipAdapter = (config) => gen2(function* () {
             thread
           });
           let seen = empty4();
-          const newestFirst = reverse(messages);
+          const newest = takeRight(messages, RECENT_THREADS_FETCH_LIMIT);
+          const newestFirst = reverse(newest);
           for (const m of newestFirst) {
             const channel = yield* decodeChannelName(m.display_recipient);
             const thread = yield* decodeThreadName(splitTopic(m.subject).name);

@@ -1,5 +1,10 @@
 import { Array as Arr, Effect, Option, Schema } from 'effect'
-import { isBadRequest, type ZulipApiError, type ZulipHttp, type ZulipParams } from './http.ts'
+import {
+  noneWhenNoSuchMessage,
+  type ZulipApiError,
+  type ZulipHttp,
+  type ZulipParams,
+} from './http.ts'
 import { mentionTokens } from './mentions.ts'
 
 /**
@@ -59,11 +64,8 @@ export const renderedContentPerMessage =
   (http: ZulipHttp): RenderedContentLookup =>
   (messageId) =>
     http.get(`/messages/${messageId}`, renderedMessageSchema, { apply_markdown: true }).pipe(
-      Effect.map(({ message }) => Option.some(message.content)),
-      Effect.catchIf(
-        (e) => e._tag === 'ZulipApiError' && isBadRequest(e),
-        () => Effect.succeedNone,
-      ),
+      Effect.map(({ message }) => message.content),
+      noneWhenNoSuchMessage,
     )
 
 /**

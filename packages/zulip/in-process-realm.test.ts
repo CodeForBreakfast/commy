@@ -156,6 +156,34 @@ effectTest('a private channel is read only by its subscribers, and is not one of
   }),
 )
 
+effectTest('a bot posts to a private channel while its owner is in it', () =>
+  Effect.gen(function* () {
+    const { realm, http } = yield* minterHttp
+    yield* realm.addPrivateChannel('back-room')
+    const { api_key } = yield* http.post('/bots', createdBot, {
+      full_name: 'helper',
+      short_name: 'helper',
+    })
+    const bot = yield* makeZulipHttp({
+      realmUrl: realm.url,
+      email: yield* BotEmail('helper-bot@zulip.example.com'),
+      apiKey: yield* ApiKey(api_key),
+    }).pipe(Effect.provideService(HttpClient.HttpClient, realm.client))
+    const post = bot.post('/messages', sent, {
+      type: 'channel',
+      to: 'back-room',
+      topic: 'design',
+      content: 'from the bot',
+    })
+
+    yield* post
+    yield* http.delete('/users/me/subscriptions', success, {
+      subscriptions: JSON.stringify(['back-room']),
+    })
+    expect(yield* Effect.flip(post)).toMatchObject({ status: 400, code: 'BAD_REQUEST' })
+  }),
+)
+
 effectTest('a request under a wrong key is refused as Zulip refuses it', () =>
   Effect.gen(function* () {
     const { realm } = yield* minterHttp

@@ -238,6 +238,22 @@ export const isAccessRefused = (err: ZulipApiError): boolean => err.status === 4
 export const isBadRequest = (err: ZulipApiError): boolean =>
   err.status === 400 && err.code === 'BAD_REQUEST'
 
+/**
+ * Read a message by id, or None when the realm has no such message to show the
+ * caller. Zulip refuses the id of a deleted message, and of one the caller may
+ * not read, with its general-purpose refusal.
+ */
+export const noneWhenNoSuchMessage = <A, R>(
+  read: Effect.Effect<A, ZulipApiError | Schema.SchemaError, R>,
+): Effect.Effect<Option.Option<A>, ZulipApiError | Schema.SchemaError, R> =>
+  read.pipe(
+    Effect.asSome,
+    Effect.catchIf(
+      (e) => e._tag === 'ZulipApiError' && isBadRequest(e),
+      () => Effect.succeedNone,
+    ),
+  )
+
 /** Whether the realm no longer holds the event queue it was asked about. */
 export const isQueueGone = (err: ZulipApiError): boolean => err.code === 'BAD_EVENT_QUEUE_ID'
 

@@ -2392,9 +2392,12 @@ export const zulipAdapter = (
                     thread,
                   })
                   let seen = HashMap.empty<ReturnType<typeof threadKey>, RecentThread>()
+                  // One read may stop short of where the other reaches, and
+                  // threads found past that point would pass over newer ones.
+                  const newest = Arr.takeRight(messages, RECENT_THREADS_FETCH_LIMIT)
                   // The messages come oldest-first; walk them newest-first so
                   // the first post seen per thread is its latest.
-                  const newestFirst = Arr.reverse(messages)
+                  const newestFirst = Arr.reverse(newest)
                   for (const m of newestFirst) {
                     const channel = yield* decodeChannelName(m.display_recipient)
                     // Surface the clean thread name — a resolved topic's ✔
