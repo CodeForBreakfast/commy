@@ -15,9 +15,11 @@ import {
   decodeChannelNameSync,
   decodeEmojiSync,
   decodeMessageBodySync,
+  decodeThreadNameSync,
   type EventQueueCursor,
   type InboundEvent,
   type Mention,
+  type MessageRef,
 } from '@commy/core/ports'
 import { awaitEvent, eventQueue } from '@commy/testing/contract/helpers'
 import { effectTest } from '@commy/testing/effect-test'
@@ -47,6 +49,8 @@ interface Fleet {
   readonly realm: InProcessRealm
   /** What each listening seat has heard. */
   readonly heard: ReadonlyArray<Queue.Queue<InboundEvent>>
+  /** A message posted before any seat joined the channel. */
+  readonly unseen: MessageRef
   /** An adapter whose own requests are not counted, bound to `name`. */
   readonly speaker: (name: string) => Effect.Effect<ZulipAdapter>
   /** The requests listening seats have sent as the minter since they started. */
@@ -111,6 +115,12 @@ const startFleet = (
         Effect.tap((adapter) => adapter.identity.acquire(decodeBotNameSync(name))),
         Effect.orDie,
       )
+    const speaker = (name: string) => adapterOn(realm.client, name)
+    const unseen = yield* (yield* speaker('early-bird')).publisher
+      .post(CHANNEL, decodeMessageBodySync('is anyone here yet?'), {
+        thread: decodeThreadNameSync('arrivals'),
+      })
+      .pipe(Effect.orDie)
     const counted = countingMinter(realm, paid, traffic)
     const heard = yield* Effect.forEach(Arr.range(1, seats), (n) =>
       Effect.gen(function* () {
@@ -119,11 +129,10 @@ const startFleet = (
         return yield* eventQueue(seat)
       }),
     )
-    const speaker = (name: string) => adapterOn(realm.client, name)
     yield* say(yield* speaker('starter'), 'started')
     yield* Effect.forEach(heard, (seat) => awaitEvent(seat, 'started', isPosted('started')))
     yield* Ref.set(paid, [])
-    return { realm, heard, speaker, paidByMinter: Ref.get(paid) }
+    return { realm, heard, unseen, speaker, paidByMinter: Ref.get(paid) }
   })
 
 /** The event each seat heard that satisfies `predicate`. */
@@ -223,6 +232,29 @@ forOneSeatAndForMany(
       )
       for (const { sender } of messages) {
         expect(sender).toMatchObject({ name: 'alice-the-second', kind: 'agent' })
+      }
+      expect(yield* fleet.paidByMinter).toEqual([])
+    }),
+)
+
+forOneSeatAndForMany(
+  'hearing a reaction to a message the seats have not seen costs the minter nothing',
+  (fleet) =>
+    Effect.gen(function* () {
+      const alice = yield* fleet.speaker('alice')
+      yield* alice.publisher.react(fleet.unseen, decodeEmojiSync('wave')).pipe(Effect.orDie)
+      const reactions = yield* everySeatHears(
+        fleet,
+        'the reaction',
+        (e) => e.kind === 'reaction-added',
+      )
+      expect(reactions).toHaveLength(fleet.heard.length)
+      for (const reaction of reactions) {
+        expect(reaction).toMatchObject({
+          target: fleet.unseen,
+          emoji: 'wave',
+          by: { name: 'alice', kind: 'agent' },
+        })
       }
       expect(yield* fleet.paidByMinter).toEqual([])
     }),

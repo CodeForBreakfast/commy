@@ -1063,7 +1063,7 @@ test(
     runSilently(
       Effect.gen(function* () {
         // The reaction is well-formed; the cache misses; fetchMessageRef hits
-        // /messages and the returned message fails zulipMessageContentSchema
+        // /messages/100 and the returned message fails zulipMessageContentSchema
         // (subject=''). The reaction is logged + skipped and the iterator survives.
         const lines: string[] = []
         let getCalls = 0
@@ -1072,11 +1072,8 @@ test(
           http: fakeHttp({
             onPost: () => ({ result: 'success', queue_id: 'q1', last_event_id: 0 }),
             onGet: (path) => {
-              if (path === '/messages') {
-                return {
-                  result: 'success',
-                  messages: [aChannelMessage({ id: 100, subject: '' })],
-                }
+              if (path === '/messages/100') {
+                return { result: 'success', message: aChannelMessage({ id: 100, subject: '' }) }
               }
               getCalls += 1
               if (getCalls === 1) {
@@ -1106,6 +1103,102 @@ test(
         expect(events).toHaveLength(1)
         expect(events[0]?.kind).toBe('message-posted')
         expect(lines.some((l) => l.includes('id=31') && l.includes('reaction'))).toBe(true)
+      }),
+    ),
+  ITERATOR_TEST_TIMEOUT_MS,
+)
+
+/** A queue holding two reactions to message 100, which no seat has seen, then message 200. */
+const reactionToUnseenMessage = (lookUpTarget: () => unknown): EventsConfig => ({
+  permalinkBase: PERMALINK_BASE,
+  http: fakeHttp({
+    onPost: () => ({ result: 'success', queue_id: 'q1', last_event_id: 0 }),
+    onGet: (path, params) =>
+      path === '/messages/100'
+        ? lookUpTarget()
+        : {
+            result: 'success',
+            events: [
+              ...['tada', 'eyes'].map((emoji_name, i) => ({
+                id: 31 + i,
+                type: 'reaction',
+                op: 'add',
+                user_id: Number(MAINTAINER.id),
+                message_id: 100,
+                emoji_name,
+              })),
+              { id: 33, type: 'message', message: aChannelMessage({ id: 200 }) },
+            ].filter((e) => e.id > Number(params?.['last_event_id'])),
+          },
+  }),
+  resolveDirectory: () => Effect.succeed(directoryFor(HERMES, MAINTAINER)),
+  boundIdentity: HERMES,
+  messageRefCache: createMessageRefCache(),
+})
+
+test(
+  'a reaction to a message the realm no longer holds is dropped, and nothing waits for it',
+  () =>
+    runSilently(
+      Effect.gen(function* () {
+        const { events } = yield* drainOne(
+          reactionToUnseenMessage(() => {
+            throw new ZulipApiError({
+              message: 'Invalid message(s)',
+              status: 400,
+              code: 'BAD_REQUEST',
+              retryAfter: undefined,
+            })
+          }),
+        )
+        expect(events.map((e) => e.kind)).toEqual(['message-posted'])
+      }),
+    ),
+  ITERATOR_TEST_TIMEOUT_MS,
+)
+
+test(
+  'two reactions to one unseen message look it up once',
+  () =>
+    runSilently(
+      Effect.gen(function* () {
+        let lookups = 0
+        const config = reactionToUnseenMessage(() => {
+          lookups += 1
+          return { result: 'success', message: aChannelMessage({ id: 100 }) }
+        })
+        const events = yield* drainN(config, 3)
+        expect(events.map((e) => e.kind)).toEqual([
+          'reaction-added',
+          'reaction-added',
+          'message-posted',
+        ])
+        expect(lookups).toBe(1)
+      }),
+    ),
+  ITERATOR_TEST_TIMEOUT_MS,
+)
+
+test(
+  'a reaction whose target the realm could not serve is delivered once it can',
+  () =>
+    runSilently(
+      Effect.gen(function* () {
+        let lookups = 0
+        const config = reactionToUnseenMessage(() => {
+          lookups += 1
+          if (lookups > 1) return { result: 'success', message: aChannelMessage({ id: 100 }) }
+          throw new ZulipApiError({
+            message: 'gateway blip',
+            status: 502,
+            code: undefined,
+            retryAfter: undefined,
+          })
+        })
+        const { events } = yield* drainOneUnderTestClock(config, 1)
+        expect(events).toMatchObject([
+          { kind: 'reaction-added', emoji: 'tada', target: { id: '100' } },
+        ])
       }),
     ),
   ITERATOR_TEST_TIMEOUT_MS,

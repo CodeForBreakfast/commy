@@ -57,7 +57,7 @@ import {
   registerRenderingQueue,
   takeRenderings,
 } from './event-queue.ts'
-import { isQueueGone, type ZulipApiError, type ZulipHttp } from './http.ts'
+import { isBadRequest, isQueueGone, type ZulipApiError, type ZulipHttp } from './http.ts'
 import { afterUserChange, type UsersById } from './live-directory.ts'
 import { buildMessageRef } from './permalink.ts'
 import { type RenderedContentLookup, renderedContentPerMessage } from './rendered-content.ts'
@@ -92,10 +92,9 @@ const directoryOfUsers = (byId: UsersById): DirectoryLookup => {
  * lookup. The adapter populates this cache as `message-posted` events
  * flow through `events()`, so subsequent reaction events on those same
  * messages resolve in O(1) without an extra round-trip. On a miss the
- * iterator falls back to `GET /messages?anchor=<id>&num_before=0&num_after=0`
- * and write-throughs the result, so reactions on messages
- * the iterator never observed still resolve at the cost of one extra
- * GET per first-time miss.
+ * iterator falls back to `GET /messages/{id}` and write-throughs the result,
+ * so reactions on messages the iterator never observed still resolve at the
+ * cost of one extra GET per first-time miss.
  */
 export interface MessageRefCache {
   set(id: string, ref: MessageRef): void
@@ -157,20 +156,21 @@ export const createWatermarkStore = (): Effect.Effect<WatermarkStore> =>
 
 export interface EventsConfig {
   /**
-   * Minter-credentialled client for the reads this producer cannot avoid: the
-   * target of a reaction, and a rendering its queue has lost. Every seat reads
-   * through this one rate-limited credential, so whatever a seat reads for each
-   * event is multiplied by the seats listening. Take it from the queue instead
-   * wherever the queue carries it.
+   * Minter-credentialled client for the one read this producer cannot avoid: a
+   * rendering its queue has lost. Every seat reads through this one
+   * rate-limited credential, so whatever a seat reads for each event is
+   * multiplied by the seats listening. Take it from the queue instead wherever
+   * the queue carries it.
    */
   readonly http: ZulipHttp
   /**
-   * Client for the calls that touch THE QUEUES THEMSELVES — `GET /events` and
-   * the re-register after a dead queue. An event queue is a capability handle
-   * bound to its owner: Zulip refuses a poll from anyone else
-   * (`zerver/tornado/event_queue.py` `access_client_descriptor` raises
-   * `BadEventQueueIdError` when the caller is not the queue's user), so this
-   * must be the same principal the queue was registered under.
+   * The seat's own client, for the calls that touch THE QUEUES THEMSELVES —
+   * `GET /events` and the re-register after a dead queue — and for looking up
+   * a message the seat has not seen when someone reacts to it. An event queue
+   * is a capability handle bound to its owner: Zulip refuses a poll from
+   * anyone else (`zerver/tornado/event_queue.py` `access_client_descriptor`
+   * raises `BadEventQueueIdError` when the caller is not the queue's user), so
+   * this must be the same principal the queue was registered under.
    *
    * A PASSIVE read of the existing binding, not the bind seam. Polling a queue
    * you already own is not a declaration that the realm is about to hold state
@@ -552,29 +552,28 @@ const populateCacheFromInboundEvents = (
 
 const singleMessageResponseSchema = Schema.Struct({
   result: Schema.Literal('success'),
-  messages: Schema.Array(zulipMessageContentSchema),
+  message: zulipMessageContentSchema,
 })
 
+/**
+ * Where a message lives, or None when the realm has no such message to show.
+ *
+ * Read by id, because `GET /messages` with no channel in its narrow finds only
+ * messages the caller received.
+ */
 export const fetchMessageRef = (
-  http: ZulipHttp,
+  http: Pick<ZulipHttp, 'get'>,
   messageId: number,
   base: string,
 ): Effect.Effect<Option.Option<MessageRef>, ZulipApiError | Schema.SchemaError> =>
-  http
-    .get('/messages', singleMessageResponseSchema, {
-      anchor: messageId,
-      num_before: 0,
-      num_after: 0,
-      narrow: '[]',
-      apply_markdown: false,
-    })
-    .pipe(
-      Effect.flatMap((res) => {
-        const message = res.messages[0]
-        if (message === undefined || message.id !== messageId) return Effect.succeedNone
-        return decodeMessageRef(message, base).pipe(Effect.asSome)
-      }),
-    )
+  http.get(`/messages/${messageId}`, singleMessageResponseSchema, { apply_markdown: false }).pipe(
+    Effect.flatMap(({ message }) => decodeMessageRef(message, base)),
+    Effect.asSome,
+    Effect.catchIf(
+      (e) => e._tag === 'ZulipApiError' && isBadRequest(e),
+      () => Effect.succeedNone,
+    ),
+  )
 
 const describeError = (err: unknown): string => messageOf(err)
 
@@ -666,6 +665,7 @@ const processSingleEvent = (
   directory: DirectoryLookup,
   renderedFor: RenderedContentLookup,
   config: EventsConfig,
+  seatHttp: Pick<ZulipHttp, 'get'>,
 ): Effect.Effect<ReadonlyArray<InboundEvent>, ZulipApiError | Schema.SchemaError> => {
   if (evt.type === 'message') {
     // The per-event brand decode (sender / ref / body / ts) now flows
@@ -727,7 +727,7 @@ const processSingleEvent = (
       Option.match({
         onSome: eventsForTarget,
         onNone: () =>
-          fetchMessageRef(config.http, reaction.message_id, config.permalinkBase).pipe(
+          fetchMessageRef(seatHttp, reaction.message_id, config.permalinkBase).pipe(
             Effect.flatMap(
               Option.match({
                 onNone: () => Effect.succeed([] as ReadonlyArray<InboundEvent>),
@@ -742,8 +742,8 @@ const processSingleEvent = (
     )
     return resolveTarget.pipe(
       // Only Schema parse errors on the cache-miss /messages response and
-      // the reaction's own brand decode get logged+skipped. A ZulipApiError
-      // on /messages bubbles to the outer retry so the substrate's 429/BAD_QUEUE
+      // the reaction's own brand decode get logged+skipped. Any other failure
+      // of that read bubbles to the outer retry so the substrate's 429/BAD_QUEUE
       // recovery still drives.
       Effect.catchTag('SchemaError', (err) =>
         skipWithLog(
@@ -879,8 +879,8 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
         ),
       )
 
-      // The queue's owning principal, resolved per use rather than captured
-      // once: a seat that rebinds (a fresh conversation on the same MCP child)
+      // The queue's owning principal, resolved on every poll rather than
+      // captured once: a seat that rebinds (a fresh conversation on the same MCP child)
       // must not go on polling through the previous bot's credential.
       const queueHttp: Effect.Effect<
         Pick<ZulipHttp, 'get' | 'post' | 'delete'>,
@@ -1052,9 +1052,8 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
             return [[], { ...observed, queue: yield* registerFreshQueue }] as const
           }
           const currentQueue = observed.queue
-          const received = yield* queueHttp.pipe(
-            Effect.flatMap((http) => awaitEvents(http, currentQueue)),
-          )
+          const seatHttp = yield* queueHttp
+          const received = yield* awaitEvents(seatHttp, currentQueue)
           // The poll returned, so the queue this step polled is live. On the
           // first poll that is the resume verdict: the surviving queue is
           // replaying the backlog — report it so history catch-up stands down.
@@ -1104,7 +1103,9 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
               continue
             }
             const directory = directoryOfUsers(yield* usersAsOf(currentQueue.queueId))
-            mapped.push(...(yield* processSingleEvent(evt, directory, renderedFor, config)))
+            mapped.push(
+              ...(yield* processSingleEvent(evt, directory, renderedFor, config, seatHttp)),
+            )
           }
           for (const ev of mapped) {
             if (ev.kind === 'message-posted' || ev.kind === 'mention-received') {

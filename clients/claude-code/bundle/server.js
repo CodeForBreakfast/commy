@@ -32981,6 +32981,7 @@ var classifyEnvelope = (text, status, url) => {
 };
 var isCredentialRejected = (err) => err.status === 401;
 var isAccessRefused = (err) => err.status === 403;
+var isBadRequest = (err) => err.status === 400 && err.code === "BAD_REQUEST";
 var isQueueGone = (err) => err.code === "BAD_EVENT_QUEUE_ID";
 var TRANSPORT_FAILURE_STATUS = 0;
 var isTransientZulipError = (err) => err.status === TRANSPORT_FAILURE_STATUS || err.status === 429 || err.status === 502 || err.status === 503 || err.status === 504;
@@ -33396,20 +33397,9 @@ var populateCacheFromInboundEvents = (cache, events) => {
 };
 var singleMessageResponseSchema = Struct({
   result: Literal2("success"),
-  messages: ArraySchema(zulipMessageContentSchema)
+  message: zulipMessageContentSchema
 });
-var fetchMessageRef = (http, messageId, base) => http.get("/messages", singleMessageResponseSchema, {
-  anchor: messageId,
-  num_before: 0,
-  num_after: 0,
-  narrow: "[]",
-  apply_markdown: false
-}).pipe(flatMap4((res) => {
-  const message = res.messages[0];
-  if (message === undefined || message.id !== messageId)
-    return succeedNone2;
-  return decodeMessageRef(message, base).pipe(asSome2);
-}));
+var fetchMessageRef = (http, messageId, base) => http.get(`/messages/${messageId}`, singleMessageResponseSchema, { apply_markdown: false }).pipe(flatMap4(({ message }) => decodeMessageRef(message, base)), asSome2, catchIf2((e) => e._tag === "ZulipApiError" && isBadRequest(e), () => succeedNone2));
 var describeError = (err) => messageOf(err);
 var markReplayed = (events) => events.map((ev) => {
   if (ev.kind === "message-posted" || ev.kind === "mention-received") {
@@ -33437,7 +33427,7 @@ var renderedContentFrom = (queued, http) => {
   });
 };
 var skipWithLog = (line) => logInfo(line).pipe(as2([]));
-var processSingleEvent = (evt, directory, renderedFor, config) => {
+var processSingleEvent = (evt, directory, renderedFor, config, seatHttp) => {
   if (evt.type === "message") {
     return mapMessageEvent(evt, directory, config.boundIdentity, config.permalinkBase, renderedFor).pipe(tap2((events) => sync2(() => {
       if (config.messageRefCache !== undefined) {
@@ -33464,7 +33454,7 @@ var processSingleEvent = (evt, directory, renderedFor, config) => {
     const eventsForTarget = (target) => reactionToInboundEvent(reaction, directory, target).pipe(map6((ev) => [ev]));
     const resolveTarget = cache.get(String(reaction.message_id)).pipe(match({
       onSome: eventsForTarget,
-      onNone: () => fetchMessageRef(config.http, reaction.message_id, config.permalinkBase).pipe(flatMap4(match({
+      onNone: () => fetchMessageRef(seatHttp, reaction.message_id, config.permalinkBase).pipe(flatMap4(match({
         onNone: () => succeed7([]),
         onSome: (target) => {
           cache.set(target.id, target);
@@ -33548,7 +33538,8 @@ var inboxEvents = (config) => unwrap4(gen2(function* () {
       return [[], { ...observed, queue: yield* registerFreshQueue }];
     }
     const currentQueue = observed.queue;
-    const received = yield* queueHttp.pipe(flatMap4((http) => awaitEvents(http, currentQueue)));
+    const seatHttp = yield* queueHttp;
+    const received = yield* awaitEvents(seatHttp, currentQueue);
     yield* reportResume(true);
     if (isReadonlyArrayEmpty(received)) {
       return [[], { ...observed, queue: currentQueue }];
@@ -33578,7 +33569,7 @@ var inboxEvents = (config) => unwrap4(gen2(function* () {
         continue;
       }
       const directory = directoryOfUsers(yield* usersAsOf(currentQueue.queueId));
-      mapped.push(...yield* processSingleEvent(evt, directory, renderedFor, config));
+      mapped.push(...yield* processSingleEvent(evt, directory, renderedFor, config, seatHttp));
     }
     for (const ev of mapped) {
       if (ev.kind === "message-posted" || ev.kind === "mention-received") {
@@ -34138,7 +34129,7 @@ var zulipAdapter = (config) => gen2(function* () {
       return minterHttp.get(userPresencePath(ref), presenceResponseSchema).pipe(map6((res) => {
         const status = res.presence.aggregated?.status;
         return status === undefined ? "offline" : toPresence(status);
-      }), catchIf2((cause) => cause instanceof ZulipApiError && cause.status === 400 && cause.code === "BAD_REQUEST", () => succeed7("offline")));
+      }), catchIf2((cause) => cause instanceof ZulipApiError && isBadRequest(cause), () => succeed7("offline")));
     }), mapError3((cause) => new DirectoryError({ operation: "presence", cause })))
   };
   const channelOf = (target) => {

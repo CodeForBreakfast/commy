@@ -111,6 +111,7 @@ import {
   BotEmail,
   decodeUserUploadPath,
   isAccessRefused,
+  isBadRequest,
   isCredentialRejected,
   isTransientZulipError,
   makeZulipHttp,
@@ -1395,9 +1396,7 @@ export const zulipAdapter = (
                   // offline, so recover both rather than parse the text.
                   Effect.catchIf(
                     (cause): cause is ZulipApiError =>
-                      cause instanceof ZulipApiError &&
-                      cause.status === 400 &&
-                      cause.code === 'BAD_REQUEST',
+                      cause instanceof ZulipApiError && isBadRequest(cause),
                     () => Effect.succeed<Presence>('offline'),
                   ),
                 )
@@ -2196,8 +2195,9 @@ export const zulipAdapter = (
                 Effect.as(
                   inboxEvents({
                     http: minterHttp,
-                    // The queue itself is the seat's, so polling and
-                    // re-registering it go out under the seat's credential.
+                    // The queue itself is the seat's, so polling it,
+                    // re-registering it and looking up a message one of its
+                    // reactions names go out under the seat's credential.
                     queueHttp: ownerHttp(),
                     permalinkBase: base,
                     resolveDirectory: buildDirectoryLookup,
