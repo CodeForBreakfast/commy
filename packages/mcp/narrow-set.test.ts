@@ -67,13 +67,14 @@ const buildMessagePosted = (
   channelName: string,
   threadName: string | undefined,
   mentions: ReadonlyArray<Identity> = [],
+  ts = 1_700_000_000,
 ): InboundEvent => ({
   kind: 'message-posted',
   message: {
     ref: buildMessageRef(channelName, threadName),
     sender: buildIdentity('user:alice', 'alice'),
     body: decodeMessageBodySync('hi'),
-    ts: decodeTimestampSync(1_700_000_000),
+    ts: decodeTimestampSync(ts),
     mentions: userMentions(mentions),
     reactions: [],
   },
@@ -273,6 +274,16 @@ test('new-topics narrow does not match a second message in an already-seen topic
   set.add(newTopicsIntent('home'))
   expect(set.matches(buildMessagePosted('home', 'fresh-topic'), seat)).toBe(true)
   expect(set.matches(buildMessagePosted('home', 'fresh-topic'), seat)).toBe(false)
+})
+
+test('new-topics narrow matches a message older than any heard in the topic, and none newer', () => {
+  const at = (ts: number) => buildMessagePosted('home', 'fresh-topic', [], ts)
+  const set = createNarrowSet()
+  set.add(newTopicsIntent('home'))
+  expect(set.matches(at(300), seat)).toBe(true)
+  expect(set.matches(at(100), seat)).toBe(true)
+  expect(set.matches(at(200), seat)).toBe(false)
+  expect(set.matches(at(400), seat)).toBe(false)
 })
 
 test('new-topics narrow tracks each topic independently', () => {

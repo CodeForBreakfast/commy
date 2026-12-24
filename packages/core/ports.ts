@@ -382,7 +382,8 @@ export interface ThreadSubscription {
  * "First message" is adapter-private bookkeeping — there is no port-level
  * seen-topics state. Adapters surface a topic exactly once per adapter
  * instance lifetime; persistence across restarts is not guaranteed, the
- * first message after restart may re-fire.
+ * first message after restart may re-fire. A missed message that arrives late
+ * and was sent before any the topic has surfaced is a first message too.
  *
  * Messages without a topic (Memory adapter posts with `thread: undefined`)
  * do not surface via this narrow — "new topic" presupposes a topic name.

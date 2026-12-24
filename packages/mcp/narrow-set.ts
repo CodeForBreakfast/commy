@@ -2,11 +2,13 @@ import type {
   ChannelName,
   IdentityId,
   InboundEvent,
+  Message,
   MessageRef,
   ThreadName,
+  Timestamp,
 } from '@commy/core/ports'
 import { mentionsIdentity } from '@commy/core/ports'
-import { Array as Arr, HashSet, Match, Option } from 'effect'
+import { Array as Arr, HashMap, HashSet, Match, Option } from 'effect'
 import type { SubscribeIntent } from './subscribe-parser.ts'
 
 /**
@@ -152,7 +154,8 @@ const refMatches = (ref: MessageRef, intents: HashSet.HashSet<IntentKey>): boole
 
 export const createNarrowSet = (): NarrowSet => {
   let intents = HashSet.empty<IntentKey>()
-  let seenTopics = HashSet.empty<IntentKey>()
+  /** When the earliest message seen in each topic was sent. */
+  let seenTopics = HashMap.empty<IntentKey, Timestamp>()
   const pending: PendingDelta[] = []
   let recording = false
 
@@ -177,20 +180,23 @@ export const createNarrowSet = (): NarrowSet => {
    * a topic marks it seen (the bot created the topic; replies aren't "new"),
    * and new-topics only matches `message-posted`, so a given message id reaches
    * this path once.
+   *
+   * A missed message can arrive after a live reply to it, so one sent before
+   * any seen in its topic is a first message too.
    */
-  const newTopicsMatches = (ref: MessageRef): boolean =>
+  const newTopicsMatches = ({ ref, ts }: Message): boolean =>
     Option.match(threadKey(ref), {
       onNone: () => false,
       onSome: (tk) => {
         if (!HashSet.has(intents, newTopicsKey(ref))) return false
-        if (HashSet.has(seenTopics, tk)) return false
-        seenTopics = HashSet.add(seenTopics, tk)
+        if (Option.exists(HashMap.get(seenTopics, tk), (earliest) => earliest <= ts)) return false
+        seenTopics = HashMap.set(seenTopics, tk, ts)
         return true
       },
     })
 
-  const messagePostedMatches = (ref: MessageRef): boolean =>
-    refMatches(ref, intents) || newTopicsMatches(ref)
+  const messagePostedMatches = (message: Message): boolean =>
+    refMatches(message.ref, intents) || newTopicsMatches(message)
 
   return {
     add: (intent) => {
@@ -229,8 +235,7 @@ export const createNarrowSet = (): NarrowSet => {
       Match.value(event).pipe(
         Match.discriminatorsExhaustive('kind')({
           'message-posted': (e) =>
-            messagePostedMatches(e.message.ref) ||
-            mentionsIdentity(e.message.mentions, botIdentityId),
+            messagePostedMatches(e.message) || mentionsIdentity(e.message.mentions, botIdentityId),
           'mention-received': (e) =>
             refMatches(e.message.ref, intents) || mentionsIdentity(e.mentions, botIdentityId),
           'reaction-added': (e) => refMatches(e.target, intents),

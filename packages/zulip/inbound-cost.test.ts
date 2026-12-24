@@ -20,23 +20,26 @@ import {
   type InboundEvent,
   type Mention,
   type MessageRef,
+  type SubscriptionTarget,
 } from '@commy/core/ports'
 import { awaitEvent, eventQueue } from '@commy/testing/contract/helpers'
 import { effectTest } from '@commy/testing/effect-test'
 import { webRequestOf } from '@commy/testing/stub-http-client'
 import {
   Array as Arr,
+  Clock,
+  Deferred,
   Duration,
   Effect,
   Layer,
   Option,
-  type Queue,
+  Queue,
   Redacted,
   Ref,
   type Scope,
 } from 'effect'
 import { Base64 } from 'effect/encoding'
-import { HttpClient, HttpClientResponse } from 'effect/http'
+import { HttpClient, type HttpClientRequest, HttpClientResponse } from 'effect/http'
 import { TestClock } from 'effect/testing'
 import { type ZulipAdapter, zulipAdapter } from './adapter.ts'
 import { type InProcessRealm, makeInProcessRealm } from './in-process-realm.ts'
@@ -60,8 +63,8 @@ interface Fleet {
 interface SeatTraffic {
   /** Runs once the realm has answered a listening seat. */
   readonly afterRequest?: (realm: InProcessRealm, request: Request) => Effect.Effect<void>
-  /** Whether the realm is down for this request. */
-  readonly isDown?: (request: Request) => Effect.Effect<boolean>
+  /** The answer the realm gives this request instead of serving it. */
+  readonly refusal?: (request: Request, onMinter: boolean) => Effect.Effect<Option.Option<Response>>
 }
 
 const isRequest = (request: Request, method: string, path: string): boolean =>
@@ -74,11 +77,13 @@ const isSingleMessageRead = (request: Request): boolean =>
 const countingMinter = (
   realm: InProcessRealm,
   paid: Ref.Ref<ReadonlyArray<string>>,
-  { afterRequest = () => Effect.void, isDown = () => Effect.succeed(false) }: SeatTraffic = {},
+  { afterRequest = () => Effect.void, refusal = () => Effect.succeedNone }: SeatTraffic = {},
 ) => {
   const minterAuth = `Basic ${Base64.encode(`${realm.minter.email}:${realm.minter.apiKey}`)}`
+  const onMinter = (request: HttpClientRequest.HttpClientRequest) =>
+    request.headers['authorization'] === minterAuth
   return HttpClient.make((request, url) =>
-    (request.headers['authorization'] === minterAuth
+    (onMinter(request)
       ? Ref.update(
           paid,
           Arr.append(
@@ -87,11 +92,12 @@ const countingMinter = (
         )
       : Effect.void
     ).pipe(
-      Effect.andThen(isDown(webRequestOf(request, url))),
-      Effect.flatMap((down) =>
-        down
-          ? Effect.succeed(HttpClientResponse.fromWeb(request, new Response('', { status: 503 })))
-          : realm.client.execute(request),
+      Effect.andThen(refusal(webRequestOf(request, url), onMinter(request))),
+      Effect.flatMap(
+        Option.match({
+          onNone: () => realm.client.execute(request),
+          onSome: (response) => Effect.succeed(HttpClientResponse.fromWeb(request, response)),
+        }),
       ),
       Effect.tap(() => afterRequest(realm, webRequestOf(request, url))),
     ),
@@ -104,10 +110,16 @@ const isPosted = (body: string) => (event: InboundEvent) =>
 const say = (speaker: ZulipAdapter, body: string) =>
   speaker.publisher.post(CHANNEL, decodeMessageBodySync(body)).pipe(Effect.orDie)
 
-/** `seats` seats, started and listening to one channel, with their boot reads behind them. */
+const sayInTopic = (speaker: ZulipAdapter, topic: string, body: string) =>
+  speaker.publisher
+    .post(CHANNEL, decodeMessageBodySync(body), { thread: decodeThreadNameSync(topic) })
+    .pipe(Effect.orDie, Effect.asVoid)
+
+/** `seats` seats, started and following `follows`, with their boot reads behind them. */
 const startFleet = (
   seats: number,
   traffic: SeatTraffic = {},
+  follows: SubscriptionTarget = CHANNEL,
 ): Effect.Effect<Fleet, never, Scope.Scope> =>
   Effect.gen(function* () {
     const realm = yield* makeInProcessRealm
@@ -133,7 +145,7 @@ const startFleet = (
     const heard = yield* Effect.forEach(Arr.range(1, seats), (n) =>
       Effect.gen(function* () {
         const seat = yield* adapterOn(counted, `seat-${n}`)
-        yield* seat.inbox.subscribe(CHANNEL).pipe(Effect.orDie)
+        yield* seat.inbox.subscribe(follows).pipe(Effect.orDie)
         return yield* eventQueue(seat)
       }),
     )
@@ -325,20 +337,27 @@ effectTest(
   { layer: QUIET_TEST_CLOCK },
 )
 
-/** Posts `body` once, straight after the next queue a seat registers. */
-const postAfterNextRegistration =
-  (pending: Ref.Ref<Option.Option<string>>) =>
+type RealmAction = (realm: InProcessRealm) => Effect.Effect<void>
+
+/** Runs the pending action once, straight after the next queue a seat registers. */
+const runAfterNextRegistration =
+  (pending: Ref.Ref<Option.Option<RealmAction>>) =>
   (realm: InProcessRealm, request: Request): Effect.Effect<void> =>
     isRequest(request, 'POST', '/register')
       ? Ref.getAndSet(pending, Option.none()).pipe(
           Effect.flatMap(
             Option.match({
               onNone: () => Effect.void,
-              onSome: (body) => realm.post(CHANNEL, body),
+              onSome: (act) => act(realm),
             }),
           ),
         )
       : Effect.void
+
+const post =
+  (body: string): RealmAction =>
+  (realm) =>
+    realm.post(CHANNEL, body)
 
 effectTest(
   'a seat whose rendering queue expires still hears who is mentioned, and takes up a new one',
@@ -372,10 +391,14 @@ effectTest(
           isRequest(request, 'POST', '/register')
             ? Ref.update(registrations, (n) => n + 1)
             : Effect.void,
-        isDown: (request) =>
+        refusal: (request) =>
           isSingleMessageRead(request)
-            ? Ref.modify(outages, (left) => [left > 0, Math.max(0, left - 1)] as const)
-            : Effect.succeed(false),
+            ? Ref.modify(outages, (left) => [left > 0, Math.max(0, left - 1)] as const).pipe(
+                Effect.map((down) =>
+                  down ? Option.some(new Response('', { status: 503 })) : Option.none(),
+                ),
+              )
+            : Effect.succeedNone,
       })
       yield* Ref.set(registrations, 0)
       yield* Ref.set(outages, 6)
@@ -428,10 +451,10 @@ effectTest(
   'a seat whose raw queue expires takes up a new pair and replays what landed between them',
   () =>
     Effect.gen(function* () {
-      const pending = yield* Ref.make(Option.none<string>())
-      const fleet = yield* startFleet(1, { afterRequest: postAfterNextRegistration(pending) })
+      const pending = yield* Ref.make(Option.none<RealmAction>())
+      const fleet = yield* startFleet(1, { afterRequest: runAfterNextRegistration(pending) })
       const alice = yield* fleet.speaker('alice')
-      yield* Ref.set(pending, Option.some('between queues @**seat-1**'))
+      yield* Ref.set(pending, Option.some(post('between queues @**seat-1**')))
       yield* fleet.realm.expireQueues('raw')
       yield* hearsMention(fleet, 'between queues @**seat-1**')
 
@@ -445,12 +468,588 @@ effectTest(
   { layer: QUIET_TEST_CLOCK },
 )
 
+const refusing = (status: number, code: string) => (): Response =>
+  Response.json({ result: 'error', msg: 'refused', code }, { status })
+const rateLimited = refusing(429, 'RATE_LIMIT_HIT')
+const credentialRejected = refusing(401, 'UNAUTHORIZED')
+
+const serverFailed = refusing(500, 'INTERNAL_SERVER_ERROR')
+
+interface Refused {
+  readonly at: number
+  readonly path: string
+}
+
+interface RefusedSeat {
+  readonly realm: InProcessRealm
+  readonly sayIn: (topic: string, body: string) => Effect.Effect<void>
+  readonly speaker: Fleet['speaker']
+  /** Expires the seat's raw queue and has `missed` happen before it has another. */
+  readonly loseQueue: (missed: Effect.Effect<void>) => Effect.Effect<void>
+  readonly serveMinter: Effect.Effect<void>
+  /** The requests on the minter the realm has refused. */
+  readonly refused: Effect.Effect<ReadonlyArray<Refused>>
+  /** The history reads on the minter the realm has served. */
+  readonly historyServed: Effect.Effect<ReadonlyArray<string>>
+  /** What the seat has heard since this was last asked. */
+  readonly newlyHeard: Effect.Effect<ReadonlyArray<InboundEvent>>
+}
+
+interface Refusing {
+  readonly follows?: SubscriptionTarget
+  /** Which of the minter's requests the realm refuses. */
+  readonly refuses?: (request: Request) => boolean
+}
+
+/** One listening seat, in a realm that refuses the minter until told to serve it. */
+const seatRefusedOnMinter = (
+  refuse: () => Response,
+  { follows = CHANNEL, refuses = () => true }: Refusing = {},
+): Effect.Effect<RefusedSeat, never, Scope.Scope> =>
+  Effect.gen(function* () {
+    const refusing = yield* Ref.make(false)
+    const refused = yield* Ref.make<ReadonlyArray<Refused>>([])
+    const historyServed = yield* Ref.make<ReadonlyArray<string>>([])
+    const pending = yield* Ref.make(Option.none<RealmAction>())
+    const { realm, heard, speaker } = yield* startFleet(
+      1,
+      {
+        afterRequest: runAfterNextRegistration(pending),
+        refusal: (request, onMinter) =>
+          Effect.gen(function* () {
+            if (!onMinter) return Option.none()
+            if (refuses(request) && (yield* Ref.get(refusing))) {
+              const at = yield* Clock.currentTimeMillis
+              const path = new URL(request.url).pathname
+              yield* Ref.update(refused, Arr.append({ at, path }))
+              return Option.some(refuse())
+            }
+            if (isRequest(request, 'GET', '/messages')) {
+              yield* Ref.update(historyServed, Arr.append(request.url))
+            }
+            return Option.none()
+          }),
+      },
+      follows,
+    )
+    const alice = yield* speaker('alice')
+    yield* Ref.set(historyServed, [])
+    yield* Ref.set(refusing, true)
+    return {
+      realm,
+      sayIn: (topic, body) => sayInTopic(alice, topic, body),
+      speaker,
+      loseQueue: (missed) =>
+        Ref.set(
+          pending,
+          Option.some(() => missed),
+        ).pipe(Effect.andThen(realm.expireQueues('raw'))),
+      serveMinter: Ref.set(refusing, false),
+      refused: Ref.get(refused),
+      historyServed: Ref.get(historyServed),
+      newlyHeard: Effect.forEach(heard, (seat) => Queue.clear(seat)).pipe(Effect.map(Arr.flatten)),
+    }
+  })
+
+const bodiesOf = (events: ReadonlyArray<InboundEvent>) =>
+  messagesOf(events).map((m) => String(m.body))
+
+const mentioningBodiesOf = (events: ReadonlyArray<InboundEvent>) =>
+  events.flatMap((e) => (e.kind === 'mention-received' ? [String(e.message.body)] : []))
+
+/** Well inside the first try, which waits out a rate limit for a minute before it fails. */
+const SOON_AFTER_THE_LOSS = Duration.seconds(10)
+const FIRST_TRY_FAILED = Duration.seconds(90)
+const LONG_ENOUGH_TO_CATCH_UP = Duration.minutes(30)
+
+/** Longer than the client ever leaves between two requests of one rate-limited call. */
+const LONGEST_WAIT_WITHIN_A_TRY = Duration.seconds(30)
+
+effectTest(
+  'a seat refused its catch-up hears live messages meanwhile, then each missed message once',
+  () =>
+    Effect.gen(function* () {
+      const seat = yield* seatRefusedOnMinter(rateLimited)
+      yield* seat.loseQueue(
+        Effect.all(
+          [
+            seat.sayIn('builds', 'one'),
+            seat.sayIn('builds', 'two @**seat-1**'),
+            seat.sayIn('reviews', 'three'),
+            seat.sayIn('reviews', 'four @**seat-1**'),
+          ],
+          { discard: true },
+        ),
+      )
+      yield* TestClock.adjust(SOON_AFTER_THE_LOSS)
+      yield* seat.sayIn('builds', 'live @**seat-1**')
+      yield* TestClock.adjust(Duration.seconds(1))
+      const live = yield* seat.newlyHeard
+      expect(bodiesOf(live)).toEqual(['live @**seat-1**'])
+      expect(mentioningBodiesOf(live)).toEqual(['live @**seat-1**'])
+
+      yield* seat.serveMinter
+      yield* TestClock.adjust(LONG_ENOUGH_TO_CATCH_UP)
+      const caughtUp = yield* seat.newlyHeard
+      expect(bodiesOf(caughtUp)).toEqual(
+        expect.arrayContaining(['one', 'two @**seat-1**', 'three', 'four @**seat-1**']),
+      )
+      expect(Arr.dedupe(bodiesOf(caughtUp))).toEqual(bodiesOf(caughtUp))
+      expect(bodiesOf(caughtUp)).not.toContain('live @**seat-1**')
+      expect(mentioningBodiesOf(caughtUp)).toEqual(['two @**seat-1**', 'four @**seat-1**'])
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
+effectTest(
+  'a seat refused its catch-up over and over leaves the minter alone between tries',
+  () =>
+    Effect.gen(function* () {
+      const seat = yield* seatRefusedOnMinter(rateLimited)
+      yield* seat.loseQueue(seat.sayIn('builds', 'missed'))
+      yield* TestClock.adjust(Duration.hours(1))
+      const refusedAt = (yield* seat.refused).map(({ at }) => at)
+      const waits = Arr.zipWith(Arr.drop(refusedAt, 1), refusedAt, (later, earlier) =>
+        Duration.millis(later - earlier),
+      ).filter(Duration.isGreaterThan(LONGEST_WAIT_WITHIN_A_TRY))
+      expect(waits.length).toBeGreaterThanOrEqual(5)
+      expect(waits.length).toBeLessThanOrEqual(9)
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
+for (const [when, sinceTheFirst] of [
+  ['during its first try', SOON_AFTER_THE_LOSS],
+  ['between tries', FIRST_TRY_FAILED],
+] as const) {
+  effectTest(
+    `a seat that loses a second queue ${when} hears once what each loss cost it`,
+    () =>
+      Effect.gen(function* () {
+        const seat = yield* seatRefusedOnMinter(rateLimited)
+        yield* seat.loseQueue(seat.sayIn('builds', 'first loss'))
+        yield* TestClock.adjust(sinceTheFirst)
+        yield* seat.sayIn('builds', 'heard in between')
+        yield* TestClock.adjust(Duration.seconds(1))
+        yield* seat.loseQueue(seat.sayIn('reviews', 'second loss'))
+        yield* TestClock.adjust(FIRST_TRY_FAILED)
+        expect(bodiesOf(yield* seat.newlyHeard)).toEqual(['heard in between'])
+
+        yield* seat.serveMinter
+        yield* TestClock.adjust(LONG_ENOUGH_TO_CATCH_UP)
+        const caughtUp = bodiesOf(yield* seat.newlyHeard)
+        expect(caughtUp.filter((body) => body.endsWith('loss'))).toEqual([
+          'first loss',
+          'second loss',
+        ])
+        expect(caughtUp).not.toContain('heard in between')
+        const reads = yield* seat.historyServed
+        expect(reads).not.toHaveLength(0)
+        expect(reads).toEqual(Arr.dedupe(reads))
+      }),
+    { layer: QUIET_TEST_CLOCK },
+  )
+}
+
+effectTest(
+  'a seat whose catch-up meets a server error tries again and hears what it missed',
+  () =>
+    Effect.gen(function* () {
+      const seat = yield* seatRefusedOnMinter(serverFailed)
+      yield* seat.loseQueue(seat.sayIn('builds', 'missed'))
+      yield* TestClock.adjust(SOON_AFTER_THE_LOSS)
+      yield* seat.serveMinter
+      yield* TestClock.adjust(LONG_ENOUGH_TO_CATCH_UP)
+      expect(bodiesOf(yield* seat.newlyHeard)).toContain('missed')
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
+for (const [search, isPrivateSearch] of [
+  ['public', false],
+  ['private', true],
+] as const) {
+  effectTest(
+    `a seat refused only the search of ${search} channels still hears each missed message once`,
+    () =>
+      Effect.gen(function* () {
+        const seat = yield* seatRefusedOnMinter(rateLimited, {
+          refuses: (request) =>
+            isRequest(request, 'GET', '/messages') &&
+            new URL(request.url).searchParams.get('narrow')?.includes('negated') ===
+              isPrivateSearch,
+        })
+        yield* seat.loseQueue(seat.sayIn('builds', 'missed'))
+        yield* TestClock.adjust(FIRST_TRY_FAILED)
+        expect(yield* seat.refused).not.toHaveLength(0)
+        expect(bodiesOf(yield* seat.newlyHeard)).not.toContain('missed')
+        yield* seat.serveMinter
+        yield* TestClock.adjust(LONG_ENOUGH_TO_CATCH_UP)
+        const caughtUp = bodiesOf(yield* seat.newlyHeard)
+        expect(caughtUp.filter((body) => body === 'missed')).toHaveLength(1)
+      }),
+    { layer: QUIET_TEST_CLOCK },
+  )
+}
+
+effectTest(
+  'a seat that stops listening before it has caught up stops asking',
+  () =>
+    Effect.gen(function* () {
+      const seat = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const listening = yield* seatRefusedOnMinter(rateLimited)
+          yield* listening.loseQueue(listening.sayIn('builds', 'missed'))
+          yield* TestClock.adjust(FIRST_TRY_FAILED)
+          return listening
+        }),
+      )
+      const whileListening = yield* seat.refused
+      expect(whileListening).not.toHaveLength(0)
+      yield* TestClock.adjust(Duration.hours(1))
+      expect(yield* seat.refused).toEqual(whileListening)
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
+effectTest(
+  'a seat knows who joined while it had no queue once it has caught up',
+  () =>
+    Effect.gen(function* () {
+      const seat = yield* seatRefusedOnMinter(rateLimited)
+      const joined = yield* Deferred.make<ZulipAdapter>()
+      yield* seat.loseQueue(
+        seat.speaker('newcomer').pipe(
+          Effect.flatMap((newcomer) => Deferred.succeed(joined, newcomer)),
+          Effect.asVoid,
+        ),
+      )
+      yield* TestClock.adjust(SOON_AFTER_THE_LOSS)
+      const newcomer = yield* Deferred.await(joined)
+      yield* seat.serveMinter
+      yield* TestClock.adjust(LONG_ENOUGH_TO_CATCH_UP)
+      yield* seat.newlyHeard
+      yield* sayInTopic(newcomer, 'builds', 'hello')
+      yield* TestClock.adjust(Duration.seconds(1))
+      expect(messagesOf(yield* seat.newlyHeard).map((m) => m.sender.kind)).toEqual(['agent'])
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
+const mentionedIn = (events: ReadonlyArray<InboundEvent>) =>
+  messagesOf(events).flatMap((m) => m.mentions.map(describeMention))
+
+effectTest(
+  'a seat that hears of one user on an old list still learns who else changed while it had no queue',
+  () =>
+    Effect.gen(function* () {
+      const seat = yield* seatRefusedOnMinter(rateLimited)
+      const bob = yield* seat.realm.addUser('Bob', 'human')
+      const carol = yield* seat.realm.addUser('Carol', 'human')
+      yield* seat.sayIn('builds', 'hello')
+      yield* TestClock.adjust(Duration.seconds(1))
+      yield* seat.loseQueue(seat.realm.renameUser(bob, 'Robert'))
+      yield* TestClock.adjust(SOON_AFTER_THE_LOSS)
+      yield* seat.realm.renameUser(carol, 'Caroline')
+      yield* TestClock.adjust(Duration.seconds(1))
+      yield* seat.serveMinter
+      yield* TestClock.adjust(LONG_ENOUGH_TO_CATCH_UP)
+      yield* seat.newlyHeard
+      yield* seat.sayIn('builds', '@**Robert** @**Caroline**')
+      yield* TestClock.adjust(Duration.seconds(1))
+      expect(mentionedIn(yield* seat.newlyHeard)).toEqual(['Robert (human)', 'Caroline (human)'])
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
+const SLOW_READ = Duration.minutes(1)
+
+/** One listening seat that knows Bob and Carol, in a realm that can be slow to send its user list. */
+const seatSlowToReadUsers = Effect.gen(function* () {
+  const slow = yield* Ref.make(false)
+  const underWay = yield* Ref.make(0)
+  const slowly = Ref.update(underWay, (n) => n + 1).pipe(
+    Effect.andThen(Effect.sleep(SLOW_READ)),
+    Effect.ensuring(Ref.update(underWay, (n) => n - 1)),
+  )
+  const pending = yield* Ref.make(Option.none<RealmAction>())
+  const fleet = yield* startFleet(1, {
+    afterRequest: (realm, request) =>
+      runAfterNextRegistration(pending)(realm, request).pipe(
+        Effect.andThen(Ref.get(slow)),
+        Effect.flatMap((isSlow) =>
+          isSlow && isRequest(request, 'GET', '/users') ? slowly : Effect.void,
+        ),
+      ),
+  })
+  const { realm, heard, paidByMinter } = fleet
+  const mentionedAfter = (wait: Duration.Duration, body: string) =>
+    realm.post(CHANNEL, body).pipe(
+      Effect.andThen(TestClock.adjust(wait)),
+      Effect.andThen(Effect.forEach(heard, (seat) => Queue.clear(seat))),
+      Effect.map((events) => mentionedIn(events.flat())),
+    )
+  const bob = yield* realm.addUser('Bob', 'human')
+  const carol = yield* realm.addUser('Carol', 'human')
+  yield* mentionedAfter(Duration.seconds(1), 'hello')
+  return {
+    realm,
+    bob,
+    carol,
+    mentionedAfter,
+    /** Who a message mentions, as the seat hears it without any time passing. */
+    mentionedAtOnce: (body: string) =>
+      realm
+        .post(CHANNEL, body)
+        .pipe(Effect.andThen(everySeatHears(fleet, body, isPosted(body))), Effect.map(mentionedIn)),
+    slowDown: Ref.set(slow, true),
+    speedUp: Ref.set(slow, false),
+    /** The slow reads of the user list the seat has yet to hear back from. */
+    readsUnderWay: Ref.get(underWay),
+    /** Expires the seat's raw queue and renames a user before it has another. */
+    loseQueueWhileRenaming: (userId: number, name: string) =>
+      Ref.set(
+        pending,
+        Option.some((inRealm: InProcessRealm) =>
+          inRealm.renameUser(userId, name).pipe(Effect.andThen(inRealm.post(CHANNEL, 'missed'))),
+        ),
+      ).pipe(Effect.andThen(realm.expireQueues('raw'))),
+    caughtUp: everySeatHears(fleet, 'missed', isPosted('missed')),
+    userReads: paidByMinter.pipe(
+      Effect.map((paid) => paid.filter((request) => request === 'GET /api/v1/users').length),
+    ),
+  }
+})
+
+effectTest(
+  'a seat whose user list is slow to arrive reads it once, and hears live messages meanwhile',
+  () =>
+    Effect.gen(function* () {
+      const seat = yield* seatSlowToReadUsers
+      yield* seat.loseQueueWhileRenaming(seat.bob, 'Robert')
+      yield* seat.caughtUp
+      yield* seat.slowDown
+      const readsToCatchUp = yield* seat.userReads
+
+      expect(yield* seat.mentionedAfter(SOON_AFTER_THE_LOSS, '@**Robert**')).toEqual([
+        'Bob (human)',
+      ])
+      yield* seat.realm.renameUser(seat.carol, 'Caro')
+      yield* seat.realm.renameUser(seat.carol, 'Caroline')
+      expect(yield* seat.mentionedAfter(Duration.seconds(1), '@**Caroline**')).toEqual([
+        'Caroline (human)',
+      ])
+      yield* TestClock.adjust(SLOW_READ)
+      yield* Effect.forEach(Arr.range(1, 20), () =>
+        Effect.gen(function* () {
+          expect(
+            yield* seat.mentionedAfter(Duration.seconds(30), '@**Robert** @**Caroline**'),
+          ).toEqual(['Robert (human)', 'Caroline (human)'])
+        }),
+      )
+      expect((yield* seat.userReads) - readsToCatchUp).toBe(1)
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
+effectTest(
+  'a seat that loses a second queue while it reads the user list learns who changed in both gaps',
+  () =>
+    Effect.gen(function* () {
+      const seat = yield* seatSlowToReadUsers
+      yield* seat.loseQueueWhileRenaming(seat.bob, 'Robert')
+      yield* seat.caughtUp
+      yield* seat.slowDown
+      yield* seat.mentionedAfter(SOON_AFTER_THE_LOSS, 'starts the read')
+      yield* seat.loseQueueWhileRenaming(seat.carol, 'Caroline')
+      yield* TestClock.adjust(LONG_ENOUGH_TO_CATCH_UP)
+      yield* seat.mentionedAfter(Duration.times(SLOW_READ, 2), 'reads it again')
+      expect(yield* seat.mentionedAfter(Duration.seconds(1), '@**Robert** @**Caroline**')).toEqual([
+        'Robert (human)',
+        'Caroline (human)',
+      ])
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
+effectTest(
+  'a seat whose user list arrives promptly goes by it from the first live message after a loss',
+  () =>
+    Effect.gen(function* () {
+      const seat = yield* seatSlowToReadUsers
+      yield* seat.loseQueueWhileRenaming(seat.bob, 'Robert')
+      yield* seat.caughtUp
+      expect(yield* seat.mentionedAtOnce('@**Robert**')).toEqual(['Robert (human)'])
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
+effectTest(
+  'a seat that loses a second queue while it reads the user list goes by a new read alone',
+  () =>
+    Effect.gen(function* () {
+      const seat = yield* seatSlowToReadUsers
+      yield* seat.loseQueueWhileRenaming(seat.bob, 'Robert')
+      yield* seat.caughtUp
+      yield* seat.slowDown
+      yield* seat.mentionedAfter(SOON_AFTER_THE_LOSS, 'starts the read')
+      expect(yield* seat.readsUnderWay).toBe(1)
+      yield* seat.realm.renameUser(seat.carol, 'Caro')
+      expect(yield* seat.mentionedAtOnce('@**Caro**')).toEqual(['Caro (human)'])
+      yield* seat.speedUp
+      yield* seat.loseQueueWhileRenaming(seat.carol, 'Caroline')
+      yield* seat.caughtUp
+      expect(yield* seat.mentionedAtOnce('@**Robert** @**Caroline**')).toEqual([
+        'Robert (human)',
+        'Caroline (human)',
+      ])
+      expect(yield* seat.readsUnderWay).toBe(0)
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
+effectTest(
+  'a seat that stops listening while it reads the user list gives up the read',
+  () =>
+    Effect.gen(function* () {
+      const seat = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const listening = yield* seatSlowToReadUsers
+          yield* listening.loseQueueWhileRenaming(listening.bob, 'Robert')
+          yield* listening.caughtUp
+          yield* listening.slowDown
+          yield* listening.mentionedAfter(SOON_AFTER_THE_LOSS, 'starts the read')
+          expect(yield* listening.readsUnderWay).toBe(1)
+          return listening
+        }),
+      )
+      expect(yield* seat.readsUnderWay).toBe(0)
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
+effectTest(
+  'a seat refused the user list asks again, and keeps who joined meanwhile if the list lacks them',
+  () =>
+    Effect.gen(function* () {
+      const listed = yield* Ref.make<ReadonlyArray<object>>([])
+      const listing = yield* Ref.make<'served' | 'refused' | 'slowly refused' | 'stale'>('served')
+      const readUnderWay = yield* Ref.make(false)
+      const pending = yield* Ref.make(Option.none<RealmAction>())
+      const { realm, heard } = yield* startFleet(1, {
+        afterRequest: runAfterNextRegistration(pending),
+        refusal: (request) =>
+          Effect.gen(function* () {
+            if (!isRequest(request, 'GET', '/users')) return Option.none()
+            const as = yield* Ref.get(listing)
+            if (as === 'served') return Option.none()
+            if (as === 'refused') return Option.some(credentialRejected())
+            if (as === 'slowly refused') {
+              yield* Ref.set(readUnderWay, true)
+              yield* Effect.sleep(SLOW_READ)
+              yield* Ref.set(readUnderWay, false)
+              return Option.some(credentialRejected())
+            }
+            return Option.some(
+              Response.json({ result: 'success', msg: '', members: yield* Ref.get(listed) }),
+            )
+          }),
+      })
+      const mentionedAfter = (wait: Duration.Duration, body: string) =>
+        realm.post(CHANNEL, body).pipe(
+          Effect.andThen(TestClock.adjust(wait)),
+          Effect.andThen(Effect.forEach(heard, (seat) => Queue.clear(seat))),
+          Effect.map((events) => mentionedIn(events.flat())),
+        )
+      const bob = yield* realm.addUser('Bob', 'human')
+      yield* mentionedAfter(Duration.seconds(1), 'hello')
+      yield* Ref.set(listed, [
+        {
+          user_id: bob,
+          email: 'bob@example.com',
+          full_name: 'Robert',
+          is_bot: false,
+          is_active: true,
+        },
+      ])
+      yield* Ref.set(listing, 'refused')
+      yield* Ref.set(
+        pending,
+        Option.some((inRealm: InProcessRealm) => inRealm.renameUser(bob, 'Robert')),
+      )
+      yield* realm.expireQueues('raw')
+      yield* TestClock.adjust(LONG_ENOUGH_TO_CATCH_UP)
+      expect(yield* mentionedAfter(Duration.seconds(1), '@**Robert**')).toEqual(['Bob (human)'])
+      yield* realm.addUser('Dana', 'human')
+      yield* Ref.set(listing, 'slowly refused')
+      yield* TestClock.adjust(Duration.minutes(1))
+      yield* mentionedAfter(SOON_AFTER_THE_LOSS, 'asks again')
+      expect(yield* Ref.get(readUnderWay)).toBe(true)
+      yield* realm.addUser('Erin', 'human')
+      yield* TestClock.adjust(Duration.seconds(1))
+      expect(yield* Ref.get(readUnderWay)).toBe(true)
+      yield* TestClock.adjust(SLOW_READ)
+      expect(yield* Ref.get(readUnderWay)).toBe(false)
+
+      yield* Ref.set(listing, 'stale')
+      yield* mentionedAfter(Duration.minutes(3), 'asks once more')
+      expect(yield* mentionedAfter(Duration.seconds(1), '@**Robert** @**Dana** @**Erin**')).toEqual(
+        ['Robert (human)', 'Dana (human)', 'Erin (human)'],
+      )
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
+effectTest(
+  'a seat following new topics hears a missed opener after it has heard a live reply',
+  () =>
+    Effect.gen(function* () {
+      const seat = yield* seatRefusedOnMinter(rateLimited, {
+        follows: { kind: 'new-topics-in-channel', channel: CHANNEL },
+      })
+      yield* seat.loseQueue(seat.sayIn('builds', 'opener'))
+      yield* TestClock.adjust(SOON_AFTER_THE_LOSS)
+      yield* seat.sayIn('builds', 'live reply')
+      yield* TestClock.adjust(Duration.seconds(1))
+      yield* seat.serveMinter
+      yield* TestClock.adjust(LONG_ENOUGH_TO_CATCH_UP)
+      yield* seat.sayIn('builds', 'later reply')
+      yield* TestClock.adjust(Duration.seconds(1))
+      const inBuilds = messagesOf(yield* seat.newlyHeard).filter((m) =>
+        Option.exists(m.ref.thread, (thread) => thread.name === 'builds'),
+      )
+      expect(inBuilds.map((m) => String(m.body))).toEqual(['live reply', 'opener'])
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
+effectTest(
+  'a seat whose catch-up the realm will never serve tries once and goes on hearing live messages',
+  () =>
+    Effect.gen(function* () {
+      const seat = yield* seatRefusedOnMinter(credentialRejected)
+      yield* seat.loseQueue(seat.sayIn('builds', 'missed'))
+      yield* TestClock.adjust(LONG_ENOUGH_TO_CATCH_UP)
+      yield* seat.sayIn('builds', 'live')
+      yield* TestClock.adjust(Duration.seconds(1))
+      expect(bodiesOf(yield* seat.newlyHeard)).toEqual(['live'])
+      const refusedOn = (path: string, refused: ReadonlyArray<Refused>) =>
+        refused.filter((r) => r.path.endsWith(path))
+      const refused = yield* seat.refused
+      expect(Arr.dedupe(refusedOn('/messages', refused).map(({ at }) => at))).toHaveLength(1)
+      expect(refusedOn('/users', refused).length).toBeLessThanOrEqual(
+        Duration.toMinutes(LONG_ENOUGH_TO_CATCH_UP) + 1,
+      )
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
 effectTest(
   'a message that lands between the first two registrations does not unpair the messages after it',
   () =>
     Effect.gen(function* () {
-      const pending = yield* Ref.make(Option.some('too early for @**seat-1**'))
-      const fleet = yield* startFleet(1, { afterRequest: postAfterNextRegistration(pending) })
+      const pending = yield* Ref.make(Option.some(post('too early for @**seat-1**')))
+      const fleet = yield* startFleet(1, { afterRequest: runAfterNextRegistration(pending) })
       expect(yield* Ref.get(pending)).toEqual(Option.none())
       const alice = yield* fleet.speaker('alice')
       yield* say(alice, 'in time for @**seat-1**')

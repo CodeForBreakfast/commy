@@ -19,6 +19,7 @@ import type {
   Identity,
   InboundEvent,
   InboxError,
+  MessageId,
   MessageRef,
   RealmSettings,
   Timestamp,
@@ -39,10 +40,14 @@ import {
 } from '@commy/core/ports'
 import {
   Array as Arr,
+  Clock,
+  Data,
   Duration,
   Effect,
   Equal,
+  Fiber,
   Filter,
+  HashSet,
   Option,
   Ref,
   Result,
@@ -57,7 +62,13 @@ import {
   registerRenderingQueue,
   takeRenderings,
 } from './event-queue.ts'
-import { isQueueGone, noneWhenNoSuchMessage, type ZulipApiError, type ZulipHttp } from './http.ts'
+import {
+  isQueueGone,
+  isTransientZulipError,
+  noneWhenNoSuchMessage,
+  ZulipApiError,
+  type ZulipHttp,
+} from './http.ts'
 import { afterUserChange, type UsersById } from './live-directory.ts'
 import { buildMessageRef } from './permalink.ts'
 import { type RenderedContentLookup, renderedContentPerMessage } from './rendered-content.ts'
@@ -264,9 +275,11 @@ export interface EventsConfig {
   /**
    * Gap-replay callback invoked on BAD_EVENT_QUEUE_ID recovery
    * When set, the producer calls `replay(lastSeenTs)`
-   * before re-registering the events queue, flags each returned
+   * once it has registered a fresh events queue, flags each returned
    * event with `replayed: true`, and emits them into the live stream
-   * so the consumer sees messages posted during the dead window.
+   * so the consumer sees messages posted during the dead window. A read the
+   * realm may yet serve is tried again on {@link catchUpRetrySchedule}. Live
+   * events wait for it no longer than {@link HOLD_LIVE_FOR}.
    * Omit to fall back to silent-reconnect behaviour (messages
    * during the gap are lost). The callback is also skipped on the
    * first BAD_EVENT_QUEUE_ID before any live message has surfaced —
@@ -597,6 +610,33 @@ export const defaultRetrySchedule: Schedule.Schedule<Duration.Duration> = Schedu
 ])
 
 /**
+ * How long to leave between tries at a catch-up read the realm refused.
+ *
+ * Every seat makes this read on the one shared account, and a try only fails
+ * for its rate limit after waiting out a whole window. So the first wait gives
+ * the account about a window clear of this seat, and later ones back off
+ * further. The jitter parts seats that lost their queues together.
+ */
+export const catchUpRetrySchedule: Schedule.Schedule<Duration.Duration> = Schedule.min([
+  Schedule.exponential(Duration.minutes(1)),
+  Schedule.spaced(Duration.minutes(10)),
+]).pipe(Schedule.jittered)
+
+const mayYetBeServed = ({ cause }: InboxError): boolean =>
+  cause instanceof ZulipApiError && (isTransientZulipError(cause) || cause.status >= 500)
+
+/**
+ * How long live events wait for a read on the shared account after a seat
+ * takes up a new queue. The realm usually answers well within it, so the seat
+ * hears what it missed before what came after. A read the realm holds back for
+ * its rate limit carries on without holding up the seat.
+ */
+export const HOLD_LIVE_FOR: Duration.Duration = Duration.seconds(5)
+
+/** How long a seat goes by the users it holds after it failed to read newer ones. */
+const USERS_READ_SPACING = Duration.minutes(1)
+
+/**
  * Bounded fallback for the resume verdict. On a resuming seat (`onResumeOutcome`
  * wired) the verdict normally rides the first poll — `true` on a live queue,
  * `false` on `BAD_EVENT_QUEUE_ID`. A first poll that never reaches either
@@ -761,7 +801,84 @@ const processSingleEvent = (
 interface ProducerState {
   readonly queue: EventQueueCursor | undefined
   readonly observedRegistrationQueueId: Option.Option<string>
+  readonly catchUp: Option.Option<CatchUp>
 }
+
+/** What a seat has yet to hear of the time it had no queue. */
+interface Gap {
+  readonly since: Timestamp
+  /**
+   * Messages delivered live since the queue was lost. The catch-up reads up to
+   * the moment it is served, so it finds these again.
+   */
+  readonly heardLive: HashSet.HashSet<MessageId>
+}
+
+/** A catch-up still being tried while live events carry on. */
+interface CatchUp {
+  readonly gap: Gap
+  /** Ends once the gap is read, or once it never will be. */
+  readonly fiber: Fiber.Fiber<ReadonlyArray<InboundEvent>>
+}
+
+interface HeldUsers {
+  readonly users: UsersById
+  readonly standing: UsersStanding
+  /**
+   * The user changes heard on a queue whose own read is still owed. That read
+   * may predate them, or come from a cache that does.
+   */
+  readonly heard: { readonly queueId: string; readonly changes: ReadonlyArray<EventEnvelope> }
+}
+
+const usersCurrentFor = (queueId: string, users: UsersById): HeldUsers => ({
+  users,
+  standing: UsersStanding.CurrentFor({ queueId }),
+  heard: { queueId, changes: [] },
+})
+
+/** An earlier queue's changes may be older than a read made since, so they are left out. */
+const changesHeardOn = (queueId: string, { heard }: HeldUsers): ReadonlyArray<EventEnvelope> =>
+  heard.queueId === queueId ? heard.changes : []
+
+/** How far the users a seat holds can be relied on. */
+type UsersStanding = Data.TaggedEnum<{
+  /** Every change is in them that came before this queue ended. */
+  CurrentFor: { readonly queueId: string }
+  BeingRead: {
+    readonly queueId: string
+    readonly read: Fiber.Fiber<Result.Result<UsersById, ZulipApiError | Schema.SchemaError>>
+  }
+  /** The last read failed, and is not tried again before this time in epoch milliseconds. */
+  Unread: { readonly readAgainAt: number }
+}>
+const UsersStanding = Data.taggedEnum<UsersStanding>()
+
+type Arrival = Data.TaggedEnum<{
+  Live: { readonly events: ReadonlyArray<unknown> }
+  CaughtUp: { readonly missed: ReadonlyArray<InboundEvent> }
+}>
+const Arrival = Data.taggedEnum<Arrival>()
+
+const messageIdOf = (event: InboundEvent): Option.Option<MessageId> =>
+  event.kind === 'message-posted' || event.kind === 'mention-received'
+    ? Option.some(event.message.ref.id)
+    : Option.none()
+
+const missedIn = (gap: Gap, read: ReadonlyArray<InboundEvent>): ReadonlyArray<InboundEvent> =>
+  markReplayed(
+    read.filter(
+      (event) => !Option.exists(messageIdOf(event), (id) => HashSet.has(gap.heardLive, id)),
+    ),
+  )
+
+const withHeardLive = (gap: Gap, events: ReadonlyArray<InboundEvent>): Gap => ({
+  ...gap,
+  heardLive: HashSet.union(
+    gap.heardLive,
+    HashSet.fromIterable(Arr.getSomes(events.map(messageIdOf))),
+  ),
+})
 
 type StepResult = readonly [ReadonlyArray<InboundEvent>, ProducerState]
 
@@ -774,9 +891,9 @@ type StepResult = readonly [ReadonlyArray<InboundEvent>, ProducerState]
  *
  *   - `BAD_EVENT_QUEUE_ID` on the raw queue registers a fresh pair. If a
  *     watermark and a `replay` callback are wired, the gap window (since the
- *     last live message) is backfilled with `replayed: true` events. On the
- *     rendering queue alone it costs no message, so only that queue is
- *     replaced.
+ *     last live message) is backfilled with `replayed: true` events. A
+ *     backfill that is slow or fails carries on beside the poll. On the rendering
+ *     queue alone it costs no message, so only that queue is replaced.
  *   - HTTP 429 sleeps for `retry_after` seconds via `Effect.sleep`
  *     (interruptible by fiber cancellation) and returns an empty chunk
  *     with the queue state unchanged. The next step retries the
@@ -808,6 +925,7 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
   Stream.unwrap(
     Effect.gen(function* () {
       const watermark = config.watermarkStore ?? (yield* createWatermarkStore())
+      const streamScope = yield* Effect.scope
 
       const breadcrumb = yield* Ref.make<BreadcrumbState>({
         consecutiveFailures: 0,
@@ -901,32 +1019,100 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
         ),
       )
 
-      // Keyed on the queue whose events keep it current. A user who changes
-      // while no queue is listening is missed, so a new queue means a new read.
-      const usersRef = yield* Ref.make(
-        Option.none<{ readonly queueId: string; readonly users: UsersById }>(),
-      )
+      // A user who changes while no queue is listening is missed, so a new
+      // queue means a new read.
+      const usersRef = yield* Ref.make(Option.none<HeldUsers>())
+      const holdUsers = (held: HeldUsers): Effect.Effect<HeldUsers> =>
+        Ref.set(usersRef, Option.some(held)).pipe(Effect.as(held))
+      const readUsers = config.resolveDirectory().pipe(Effect.map(({ byId }) => byId))
+
+      const takeUpUsersRead = (
+        held: HeldUsers,
+        { queueId, read }: Data.TaggedEnum.Value<UsersStanding, 'BeingRead'>,
+      ): Effect.Effect<HeldUsers, Schema.SchemaError> =>
+        Effect.gen(function* () {
+          if (read.pollUnsafe() === undefined) return held
+          const answer = yield* Fiber.join(read)
+          if (Result.isFailure(answer)) {
+            yield* Effect.logInfo(
+              `commy zulip events: user list not read for queue_id=${queueId}, going by the one held: ${describeError(answer.failure)}`,
+            )
+            const now = yield* Clock.currentTimeMillis
+            return yield* holdUsers({
+              ...held,
+              standing: UsersStanding.Unread({
+                readAgainAt: now + Duration.toMillis(USERS_READ_SPACING),
+              }),
+            })
+          }
+          const users = yield* Effect.reduce(
+            changesHeardOn(queueId, held),
+            () => answer.success,
+            afterUserChange,
+          )
+          return yield* holdUsers(usersCurrentFor(queueId, users))
+        })
+
+      const readUsersAnew = (held: HeldUsers, queueId: string) =>
+        Effect.gen(function* () {
+          const read = yield* readUsers.pipe(Effect.result, Effect.forkIn(streamScope))
+          const standing = UsersStanding.BeingRead({ queueId, read })
+          const reading = yield* holdUsers({ ...held, standing })
+          yield* Fiber.await(read).pipe(Effect.timeoutOption(HOLD_LIVE_FOR))
+          return yield* takeUpUsersRead(reading, standing)
+        })
+
+      /**
+       * A seat that already holds some users never waits long for newer ones,
+       * because whatever keeps it from reading them would keep it from hearing
+       * anything. A catch-up still owed is a sign that the realm is refusing
+       * the account both are read on, so the read waits for that to end.
+       */
       const usersAsOf = (
         queueId: string,
-      ): Effect.Effect<UsersById, ZulipApiError | Schema.SchemaError> =>
-        Ref.get(usersRef).pipe(
-          Effect.map(Option.filter((held) => held.queueId === queueId)),
-          Effect.flatMap(
-            Option.match({
-              onSome: (held) => Effect.succeed(held.users),
-              onNone: () =>
-                config.resolveDirectory().pipe(
-                  Effect.map((directory) => directory.byId),
-                  Effect.tap((users) => Ref.set(usersRef, Option.some({ queueId, users }))),
-                ),
-            }),
-          ),
-        )
-      const recordUserChange = (queueId: string, evt: EventEnvelope) =>
-        usersAsOf(queueId).pipe(
-          Effect.flatMap((users) => afterUserChange(users, evt)),
-          Effect.flatMap((users) => Ref.set(usersRef, Option.some({ queueId, users }))),
-        )
+        catchUp: ProducerState['catchUp'],
+      ): Effect.Effect<HeldUsers, ZulipApiError | Schema.SchemaError> =>
+        Effect.gen(function* () {
+          const current = yield* Ref.get(usersRef)
+          if (Option.isNone(current)) {
+            return yield* holdUsers(usersCurrentFor(queueId, yield* readUsers))
+          }
+          const held = current.value
+          if (Option.isSome(catchUp)) return held
+          const readAnew = readUsersAnew(held, queueId)
+          return yield* UsersStanding.$match(held.standing, {
+            CurrentFor: (standing) =>
+              standing.queueId === queueId ? Effect.succeed(held) : readAnew,
+            BeingRead: (standing) =>
+              standing.queueId === queueId
+                ? takeUpUsersRead(held, standing)
+                : Fiber.interrupt(standing.read).pipe(Effect.andThen(readAnew)),
+            Unread: ({ readAgainAt }) =>
+              Clock.currentTimeMillis.pipe(
+                Effect.flatMap((now) => (now < readAgainAt ? Effect.succeed(held) : readAnew)),
+              ),
+          })
+        })
+
+      const recordUserChange = (
+        queueId: string,
+        catchUp: ProducerState['catchUp'],
+        evt: EventEnvelope,
+      ) =>
+        Effect.gen(function* () {
+          const held = yield* usersAsOf(queueId, catchUp)
+          const users = yield* afterUserChange(held.users, evt)
+          const isCurrent = held.standing._tag === 'CurrentFor' && held.standing.queueId === queueId
+          yield* holdUsers(
+            isCurrent
+              ? usersCurrentFor(queueId, users)
+              : {
+                  ...held,
+                  users,
+                  heard: { queueId, changes: Arr.append(changesHeardOn(queueId, held), evt) },
+                },
+          )
+        })
 
       /** None when the realm no longer holds the rendering queue. */
       const renderingsBeside = (
@@ -979,36 +1165,57 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
        * Overlapping instead can deliver a message both replayed and live. That
        * is the trade the snapshot's lower bound already makes (`timestamp >=
        * since`, inclusive), and the pump's dedup absorbs the duplicate.
+       *
+       * A catch-up still being tried when the next queue is lost starts over
+       * from its own, older `since`, because a read already under way may miss
+       * what the second loss cost.
        */
       const handleBadQueue = (
         state: ProducerState,
       ): Effect.Effect<StepResult, ZulipApiError | Schema.SchemaError | UnboundEphemeralSession> =>
         Effect.gen(function* () {
           yield* reportResume(false)
-          const since = yield* watermark.get()
+          const lastHeard = yield* watermark.get()
           // The registration the inbox holds still names the queue that just
           // died, so this replaces the polled queue but leaves the observed
           // registration id alone — a later genuine flip must still register
           // as a change.
           const freshQueue = yield* registerFreshQueue
-          const next: ProducerState = { ...state, queue: freshQueue }
-          if (config.replay === undefined || Option.isNone(since)) {
+          const next: ProducerState = { ...state, queue: freshQueue, catchUp: Option.none() }
+          yield* Option.match(state.catchUp, {
+            onNone: () => Effect.void,
+            onSome: ({ fiber }) => Fiber.interrupt(fiber),
+          })
+          const owed = Option.orElse(
+            Option.map(state.catchUp, ({ gap }) => gap),
+            () => Option.map(lastHeard, (since): Gap => ({ since, heardLive: HashSet.empty() })),
+          )
+          if (config.replay === undefined || Option.isNone(owed)) {
             return [[], next] as const
           }
-          const gap = yield* Effect.result(config.replay(since.value))
-          if (Result.isFailure(gap)) {
-            const err = gap.failure
-            yield* Effect.logInfo(
-              `commy zulip events: gap-replay failed after BAD_EVENT_QUEUE_ID (${err._tag}): ${err.message}`,
-            )
-            return [[], next] as const
-          }
-          return [markReplayed(gap.success), next] as const
+          const gap = owed.value
+          const fiber = yield* config.replay(gap.since).pipe(
+            Effect.tapError((err) =>
+              Effect.logInfo(
+                `commy zulip events: gap-replay failed after BAD_EVENT_QUEUE_ID (${err._tag}): ${err.message}`,
+              ),
+            ),
+            Effect.retry({ schedule: catchUpRetrySchedule, while: mayYetBeServed }),
+            Effect.catchTag('InboxError', () =>
+              Effect.logWarning(
+                `commy zulip events: gap-replay given up, messages since ts=${gap.since} may be missing`,
+              ).pipe(Effect.as<ReadonlyArray<InboundEvent>>([])),
+            ),
+            Effect.forkIn(streamScope),
+          )
+          const read = yield* Fiber.join(fiber).pipe(Effect.timeoutOption(HOLD_LIVE_FOR))
+          return Option.match(read, {
+            onNone: (): StepResult => [[], { ...next, catchUp: Option.some({ gap, fiber }) }],
+            onSome: (events): StepResult => [missedIn(gap, events), next],
+          })
         })
 
-      const step = (
-        state: ProducerState,
-      ): Effect.Effect<StepResult, ZulipApiError | Schema.SchemaError> =>
+      const adoptRegistration = (state: ProducerState): Effect.Effect<ProducerState> =>
         Effect.gen(function* () {
           const registration = yield* readRegistration
           // Adopt only what the inbox has re-registered *since we last looked*.
@@ -1024,6 +1231,7 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
           const observed: ProducerState = Option.match(adoption, {
             onNone: () => state,
             onSome: (r) => ({
+              ...state,
               queue: r,
               observedRegistrationQueueId: Option.some(r.queueId),
             }),
@@ -1043,19 +1251,44 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
                 `commy zulip events: adopted queue_id=${r.queueId} last_event_id=${r.lastEventId} replaced=${Option.getOrElse(Option.fromNullishOr(state.queue?.queueId), () => 'none')}`,
               ),
           })
+          return observed
+        })
+
+      const pollOnce = (
+        state: ProducerState,
+      ): Effect.Effect<StepResult, ZulipApiError | Schema.SchemaError> =>
+        Effect.gen(function* () {
           // Ending the step here keeps the queue even if its first poll fails.
-          if (observed.queue === undefined) {
-            return [[], { ...observed, queue: yield* registerFreshQueue }] as const
+          if (state.queue === undefined) {
+            return [[], { ...state, queue: yield* registerFreshQueue }] as const
           }
-          const currentQueue = observed.queue
+          const currentQueue = state.queue
           const seatHttp = yield* queueHttp
-          const received = yield* awaitEvents(seatHttp, currentQueue)
+          const poll = awaitEvents(seatHttp, currentQueue).pipe(
+            Effect.map((events) => Arrival.Live({ events })),
+          )
+          // Cutting the poll short loses nothing, because Zulip holds an event
+          // until a later poll names a position past it.
+          const arrival = yield* Option.match(state.catchUp, {
+            onNone: () => poll,
+            onSome: ({ gap, fiber }) =>
+              Effect.raceFirst(
+                Fiber.join(fiber).pipe(
+                  Effect.map((read) => Arrival.CaughtUp({ missed: missedIn(gap, read) })),
+                ),
+                poll,
+              ),
+          })
+          if (arrival._tag === 'CaughtUp') {
+            return [arrival.missed, { ...state, catchUp: Option.none() }] as const
+          }
+          const received = arrival.events
           // The poll returned, so the queue this step polled is live. On the
           // first poll that is the resume verdict: the surviving queue is
           // replaying the backlog — report it so history catch-up stands down.
           yield* reportResume(true)
           if (Arr.isReadonlyArrayEmpty(received)) {
-            return [[], { ...observed, queue: currentQueue }] as const
+            return [[], { ...state, queue: currentQueue }] as const
           }
           const beside = yield* renderingsBeside(currentQueue, received)
           if (Option.isNone(beside)) {
@@ -1063,7 +1296,7 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
             // deliver it now would lose the new queue if a read then failed,
             // and each retry would register another.
             const queue = yield* withNewRenderingQueue(currentQueue)
-            return [[], { ...observed, queue }] as const
+            return [[], { ...state, queue }] as const
           }
           const renderings = beside.value
           const renderedFor = renderedContentFrom(renderings, config.http)
@@ -1089,7 +1322,7 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
             receivedIds.push(evt.id)
             if (evt.id > maxId) maxId = evt.id
             if (evt.type === 'realm_user') {
-              yield* recordUserChange(currentQueue.queueId, evt).pipe(
+              yield* recordUserChange(currentQueue.queueId, state.catchUp, evt).pipe(
                 Effect.catchTag('SchemaError', (err) =>
                   skipWithLog(
                     `commy zulip events: skipping event id=${evt.id} type=${evt.type}: ${err.message}`,
@@ -1098,7 +1331,8 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
               )
               continue
             }
-            const directory = directoryOfUsers(yield* usersAsOf(currentQueue.queueId))
+            const { users } = yield* usersAsOf(currentQueue.queueId, state.catchUp)
+            const directory = directoryOfUsers(users)
             mapped.push(
               ...(yield* processSingleEvent(evt, directory, renderedFor, config, seatHttp)),
             )
@@ -1126,7 +1360,11 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
               `commy zulip events: batch queue_id=${currentQueue.queueId} last_event_id=${currentQueue.lastEventId}->${maxId} received=${receivedIds.length} mapped=${mapped.length} ids=[${receivedIds.join(',')}]`,
             )
           }
-          return [mapped, { ...observed, queue: drained }] as const
+          const catchUp = Option.map(state.catchUp, ({ gap, fiber }) => ({
+            gap: withHeardLive(gap, mapped),
+            fiber,
+          }))
+          return [mapped, { ...state, queue: drained, catchUp }] as const
         }).pipe(
           // catchTag covers ALL ZulipApiError; the branches conditionally
           // re-fail with `Effect.fail(e)` so the surviving non-recoverable
@@ -1163,6 +1401,10 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
           ),
         )
 
+      // Whatever ends a queue just taken over has to know it was taken over, or
+      // the next step takes the same one over again.
+      const step = (state: ProducerState) => Effect.flatMap(adoptRegistration(state), pollOnce)
+
       const stepWithRetry = (
         state: ProducerState,
       ): Effect.Effect<readonly [ReadonlyArray<InboundEvent>, Option.Option<ProducerState>]> =>
@@ -1187,6 +1429,7 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
         {
           queue: config.initialQueue,
           observedRegistrationQueueId: Option.map(initialRegistration, (r) => r.queueId),
+          catchUp: Option.none(),
         } satisfies ProducerState,
         stepWithRetry,
       )

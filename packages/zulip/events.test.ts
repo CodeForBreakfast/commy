@@ -23,11 +23,12 @@ import {
   ThreadPermalinkSchema,
 } from '@commy/core/ports'
 import { replayDelays } from '@commy/testing/schedule-replay'
-import { Array as Arr, Duration, Effect, Fiber, Layer, Option, Schema, Stream } from 'effect'
+import { Array as Arr, Duration, Effect, Fiber, Layer, Option, Ref, Schema, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { registerQueue } from './event-queue.ts'
 import type { DirectoryLookup, EventsConfig, ParsedZulipMessage } from './events.ts'
 import {
+  catchUpRetrySchedule,
   createMessageRefCache,
   defaultRetrySchedule,
   inboxEvents,
@@ -1926,6 +1927,23 @@ test('default retry schedule is exponential and caps at 30s', () =>
     }).pipe(Effect.provide(TestClock.layer())),
   ))
 
+test('catch-up retry schedule doubles from a minute and caps at ten, give or take its jitter', () =>
+  runSilently(
+    Effect.gen(function* () {
+      const delays = yield* replayDelays(
+        catchUpRetrySchedule,
+        Arr.makeBy(7, () => undefined),
+      )
+      const unjittered = [1, 2, 4, 8, 10, 10, 10].map(Duration.minutes)
+      expect(delays).toHaveLength(unjittered.length)
+      for (const [delay, minutes] of Arr.zip(delays, unjittered)) {
+        expect(Duration.toMillis(delay)).toBeGreaterThanOrEqual(Duration.toMillis(minutes) * 0.8)
+        expect(Duration.toMillis(delay)).toBeLessThanOrEqual(Duration.toMillis(minutes) * 1.2)
+      }
+      expect(delays).not.toEqual(unjittered)
+    }).pipe(Effect.provide(TestClock.layer())),
+  ))
+
 test('producer fires each retry only after its capped-exponential backoff elapses', () =>
   runSilently(
     Effect.gen(function* () {
@@ -2154,6 +2172,51 @@ test(
         const registered = lines.find((line) => line.includes('registered queue_id=q-wide'))
         expect(registered).toBeDefined()
         expect(registered).toContain('last_event_id=0')
+      }),
+    ),
+  ITERATOR_TEST_TIMEOUT_MS,
+)
+
+test(
+  'a producer that takes over a dead queue registers one replacement and hears what follows',
+  () =>
+    runSilently(
+      Effect.gen(function* () {
+        const registrationNamed = (queueId: string) =>
+          Option.some({ queueId, lastEventId: 0, renderings: RENDERINGS })
+        const registration = yield* Ref.make(registrationNamed('q-first'))
+        let registered = 0
+        const polled: string[] = []
+        const config: EventsConfig = {
+          permalinkBase: PERMALINK_BASE,
+          http: fakeHttp({
+            onPost: () => {
+              registered += 1
+              return { result: 'success', queue_id: `q-fresh-${registered}`, last_event_id: 0 }
+            },
+            onGet: (_path, params) => {
+              const queueId = String(params?.['queue_id'])
+              polled.push(queueId)
+              if (queueId === 'q-taken-over' && polled.length < 20) {
+                throw new ZulipApiError({
+                  message: 'queue expired',
+                  status: 400,
+                  code: 'BAD_EVENT_QUEUE_ID',
+                  retryAfter: undefined,
+                })
+              }
+              return {
+                result: 'success',
+                events: [{ id: 1, type: 'message', message: aChannelMessage({ id: 100 }) }],
+              }
+            },
+          }),
+          resolveDirectory: () => Effect.succeed(directoryFor(HERMES, MAINTAINER)),
+          currentRegistration: Ref.getAndSet(registration, registrationNamed('q-taken-over')),
+        }
+        yield* drainOne(config)
+        expect(polled).toEqual(['q-taken-over', 'q-fresh-1'])
+        expect(registered).toBe(1)
       }),
     ),
   ITERATOR_TEST_TIMEOUT_MS,
