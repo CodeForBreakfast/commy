@@ -7495,7 +7495,6 @@ function memoizeIdempotent(f) {
     return result;
   };
 }
-
 // node_modules/.bun/effect@4.2.1/node_modules/effect/dist/internal/equal.js
 var errorSiteKeys = ["line", "column", "sourceURL", "originalLine", "originalColumn"];
 var ownKeys = (obj) => {
@@ -9516,6 +9515,17 @@ var dedupe = (self) => {
   }
   return out;
 };
+var dedupeAdjacentWith = /* @__PURE__ */ dual(2, (self, isEquivalent) => {
+  const out = [];
+  let lastA = none2();
+  for (const a of self) {
+    if (isNone2(lastA) || !isEquivalent(a, lastA.value)) {
+      out.push(a);
+      lastA = some2(a);
+    }
+  }
+  return out;
+});
 
 // node_modules/.bun/effect@4.2.1/node_modules/effect/dist/Duration.js
 var TypeId4 = "~effect/Duration";
@@ -32982,6 +32992,7 @@ var classifyEnvelope = (text, status, url) => {
 var isCredentialRejected = (err) => err.status === 401;
 var isAccessRefused = (err) => err.status === 403;
 var isBadRequest = (err) => err.status === 400 && err.code === "BAD_REQUEST";
+var noneWhenNoSuchMessage = (read) => read.pipe(asSome2, catchIf2((e) => e._tag === "ZulipApiError" && isBadRequest(e), () => succeedNone2));
 var isQueueGone = (err) => err.code === "BAD_EVENT_QUEUE_ID";
 var TRANSPORT_FAILURE_STATUS = 0;
 var isTransientZulipError = (err) => err.status === TRANSPORT_FAILURE_STATUS || err.status === 429 || err.status === 502 || err.status === 503 || err.status === 504;
@@ -33167,18 +33178,13 @@ var renderedMessagesSchema = Struct({
   result: Literal2("success"),
   messages: ArraySchema(Struct({ id: Int, content: String7 }))
 });
+var renderedMessageSchema = Struct({
+  result: Literal2("success"),
+  message: Struct({ content: String7 })
+});
 var mayMention = (content) => !isReadonlyArrayEmpty(mentionTokens(content));
 var NEVER_RENDERED = () => succeedNone2;
-var renderedContentPerMessage = (http) => (messageId) => http.get("/messages", renderedMessagesSchema, {
-  anchor: messageId,
-  num_before: 0,
-  num_after: 0,
-  narrow: "[]",
-  apply_markdown: true
-}).pipe(map6((res) => {
-  const message = res.messages[0];
-  return message === undefined || message.id !== messageId ? none2() : some2(message.content);
-}));
+var renderedContentPerMessage = (http) => (messageId) => http.get(`/messages/${messageId}`, renderedMessageSchema, { apply_markdown: true }).pipe(map6(({ message }) => message.content), noneWhenNoSuchMessage);
 var renderedContentForBatch = (http, query, messages) => messages.some((m) => mayMention(m.content)) ? http.get("/messages", renderedMessagesSchema, { ...query, apply_markdown: true }).pipe(map6((res) => {
   const byId = new Map(res.messages.map((m) => [m.id, m.content]));
   return (messageId) => succeed7(fromNullishOr(byId.get(messageId)));
@@ -33399,7 +33405,7 @@ var singleMessageResponseSchema = Struct({
   result: Literal2("success"),
   message: zulipMessageContentSchema
 });
-var fetchMessageRef = (http, messageId, base) => http.get(`/messages/${messageId}`, singleMessageResponseSchema, { apply_markdown: false }).pipe(flatMap4(({ message }) => decodeMessageRef(message, base)), asSome2, catchIf2((e) => e._tag === "ZulipApiError" && isBadRequest(e), () => succeedNone2));
+var fetchMessageRef = (http, messageId, base) => http.get(`/messages/${messageId}`, singleMessageResponseSchema, { apply_markdown: false }).pipe(flatMap4(({ message }) => decodeMessageRef(message, base)), noneWhenNoSuchMessage);
 var describeError = (err) => messageOf(err);
 var markReplayed = (events) => events.map((ev) => {
   if (ev.kind === "message-posted" || ev.kind === "mention-received") {
@@ -33677,6 +33683,17 @@ var overlongBodyRejection = (operation, body, limit) => {
   })) : none2();
 };
 
+// packages/zulip/readable-channels.ts
+var PUBLIC_CHANNELS = [
+  { operator: "channels", operand: "public" }
+];
+var JOINED_PRIVATE_CHANNELS = [
+  { operator: "channels", operand: "public", negated: true },
+  { operator: "is", operand: "dm", negated: true }
+];
+var byId = mapInput(Number2, (row) => row.id);
+var acrossReadableChannels = (read) => forEach2([PUBLIC_CHANNELS, JOINED_PRIVATE_CHANNELS], read, { concurrency: 2 }).pipe(map6((reads) => pipe(flatten2(reads), sort(byId), dedupeAdjacentWith((a, b) => a.id === b.id))));
+
 // packages/zulip/user-ref.ts
 var ZulipUserRef = (userId) => userId;
 var senderNarrow = (ref) => ({
@@ -33797,6 +33814,7 @@ var messagesResponseSchema = Struct({
   messages: ArraySchema(historicalMessageRawSchema)
 });
 var senderMessageSchema = Struct({
+  id: Int,
   subject: NonEmptyString,
   display_recipient: String7,
   content: String7,
@@ -34383,46 +34401,43 @@ var zulipAdapter = (config) => gen2(function* () {
       })));
     }))).pipe(filterEffect(shouldDeliver)),
     settingsChanges: () => fromPubSub(realmSettingsHub),
-    replay: (since) => {
-      const replayNarrow = JSON.stringify([{ negated: true, operator: "is", operand: "dm" }]);
-      return gen2(function* () {
-        const [directoryFiber, current] = yield* all3([
-          forkChild2(buildDirectoryLookup()),
-          get8(boundRef)
-        ]);
-        const seatChannels = yield* match(current, {
-          onNone: () => succeed7(empty6()),
-          onSome: (bound) => readSubscribedChannels(bound.http).pipe(map6(fromIterable4))
-        });
-        const perMessage = yield* readWindow({
-          query: { narrow: replayNarrow, apply_markdown: false },
-          window: { since },
-          pageSize: REPLAY_NUM_BEFORE,
-          cap: undefined,
-          maxPages: HISTORY_MAX_PAGES,
-          fetchPage: (query) => minterHttp.get("/messages", replayResponseSchema, query).pipe(map6((res) => res.messages)),
-          onPage: (query, rows) => gen2(function* () {
-            const renderedFor = yield* renderedContentForBatch(minterHttp, query, rows);
-            const directory = yield* join(directoryFiber).pipe(flatMap4((d) => d.cover(rows.map((row) => row.sender_id))));
-            return yield* forEach2(rows, (raw) => {
-              const { flags: _flags, ...message } = raw;
-              return messageToInboundEvents(message, directory, getOrUndefined(current)?.identity, base, renderedFor);
-            });
-          })
-        });
-        yield* join(directoryFiber);
-        const out = [];
-        for (const mapped of perMessage) {
-          for (const ev of mapped) {
-            if (ev.kind === "message-posted") {
-              messageRefCache.set(ev.message.ref.id, ev.message.ref);
-            }
+    replay: (since) => gen2(function* () {
+      const [directoryFiber, current] = yield* all3([
+        forkChild2(buildDirectoryLookup()),
+        get8(boundRef)
+      ]);
+      const seatChannels = yield* match(current, {
+        onNone: () => succeed7(empty6()),
+        onSome: (bound) => readSubscribedChannels(bound.http).pipe(map6(fromIterable4))
+      });
+      const perMessage = yield* acrossReadableChannels((narrow) => readWindow({
+        query: { narrow: JSON.stringify(narrow), apply_markdown: false },
+        window: { since },
+        pageSize: REPLAY_NUM_BEFORE,
+        cap: undefined,
+        maxPages: HISTORY_MAX_PAGES,
+        fetchPage: (query) => minterHttp.get("/messages", replayResponseSchema, query).pipe(map6((res) => res.messages)),
+        onPage: (query, rows) => gen2(function* () {
+          const renderedFor = yield* renderedContentForBatch(minterHttp, query, rows);
+          const directory = yield* join(directoryFiber).pipe(flatMap4((d) => d.cover(rows.map((row) => row.sender_id))));
+          return yield* forEach2(rows, (raw) => {
+            const { flags: _flags, ...message } = raw;
+            return messageToInboundEvents(message, directory, getOrUndefined(current)?.identity, base, renderedFor).pipe(map6((events) => ({ id: message.id, events })));
+          });
+        })
+      }));
+      yield* join(directoryFiber);
+      const out = [];
+      for (const { events } of perMessage) {
+        for (const ev of events) {
+          if (ev.kind === "message-posted") {
+            messageRefCache.set(ev.message.ref.id, ev.message.ref);
           }
-          out.push(...mapped.filter((ev) => ev.kind !== "mention-received" || exists(current, (bound) => notifiesIdentity(ev.mentions, bound.identity.id, has5(seatChannels, ev.message.ref.channel.name)))));
         }
-        return out;
-      }).pipe(mapError3((cause) => new InboxError({ operation: "replay", cause })));
-    }
+        out.push(...events.filter((ev) => ev.kind !== "mention-received" || exists(current, (bound) => notifiesIdentity(ev.mentions, bound.identity.id, has5(seatChannels, ev.message.ref.channel.name)))));
+      }
+      return out;
+    }).pipe(mapError3((cause) => new InboxError({ operation: "replay", cause })))
   };
   const history = {
     readChannel: (channel, range) => readMessages(range, [{ operator: "channel", operand: channel }]).pipe(mapError3((cause) => new HistoryError({ operation: "readChannel", cause }))),
@@ -34439,20 +34454,20 @@ var zulipAdapter = (config) => gen2(function* () {
         const ref = lookup.byIdentityId.get(sender);
         if (ref === undefined)
           return succeed7([]);
-        const narrow = JSON.stringify([senderNarrow(ref)]);
-        return minterHttp.get("/messages", senderMessagesResponseSchema, {
+        return acrossReadableChannels((narrow) => minterHttp.get("/messages", senderMessagesResponseSchema, {
           anchor: "newest",
           num_before: RECENT_THREADS_FETCH_LIMIT,
           num_after: 0,
-          narrow,
+          narrow: JSON.stringify([...narrow, senderNarrow(ref)]),
           apply_markdown: false
-        }).pipe(flatMap4((res) => gen2(function* () {
+        }).pipe(map6((res) => res.messages))).pipe(flatMap4((messages) => gen2(function* () {
           const threadKey = (channel, thread) => ({
             channel,
             thread
           });
           let seen = empty4();
-          const newestFirst = reverse(res.messages);
+          const newest = takeRight(messages, RECENT_THREADS_FETCH_LIMIT);
+          const newestFirst = reverse(newest);
           for (const m of newestFirst) {
             const channel = yield* decodeChannelName(m.display_recipient);
             const thread = yield* decodeThreadName(splitTopic(m.subject).name);

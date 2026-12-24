@@ -86,6 +86,104 @@ effectTest('a read that names no channel finds only messages its caller received
   }),
 )
 
+effectTest('a read with an is:dm term finds only messages its caller received', () =>
+  Effect.gen(function* () {
+    const { realm, http } = yield* minterHttp
+    yield* realm.addChannel('lobby')
+    yield* realm.post('lobby', 'the minter never joined')
+    const found = (narrow: ReadonlyArray<object>) =>
+      http
+        .get('/messages', page, {
+          anchor: 'newest',
+          num_before: 10,
+          num_after: 0,
+          narrow: JSON.stringify(narrow),
+        })
+        .pipe(Effect.map((res) => res.messages.length))
+    const lobby = { operator: 'channel', operand: 'lobby' }
+    const everyPublicChannel = { operator: 'channels', operand: 'public' }
+    const dms = { operator: 'is', operand: 'dm' }
+    const notDms = { ...dms, negated: true }
+
+    expect(yield* found([lobby])).toBe(1)
+    expect(yield* found([everyPublicChannel])).toBe(1)
+    expect(yield* found([dms])).toBe(0)
+    expect(yield* found([notDms])).toBe(0)
+    expect(yield* found([lobby, notDms])).toBe(0)
+    expect(yield* found([everyPublicChannel, notDms])).toBe(0)
+
+    yield* http.post('/users/me/subscriptions', success, {
+      subscriptions: JSON.stringify([{ name: 'lobby' }]),
+    })
+    yield* realm.post('lobby', 'the minter is here now')
+    expect(yield* found([lobby])).toBe(2)
+    expect(yield* found([lobby, notDms])).toBe(1)
+  }),
+)
+
+effectTest('a private channel is read only by its subscribers, and is not one of the public', () =>
+  Effect.gen(function* () {
+    const { realm, http } = yield* minterHttp
+    yield* realm.addPrivateChannel('back-room')
+    yield* realm.post('back-room', 'between us')
+    const bot = yield* http.post('/bots', createdBot, {
+      full_name: 'outsider',
+      short_name: 'outsider',
+    })
+    const outsider = yield* makeZulipHttp({
+      realmUrl: realm.url,
+      email: yield* BotEmail('outsider-bot@zulip.example.com'),
+      apiKey: yield* ApiKey(bot.api_key),
+    }).pipe(Effect.provideService(HttpClient.HttpClient, realm.client))
+    const found = (reader: ZulipHttp, narrow: ReadonlyArray<object>) =>
+      reader
+        .get('/messages', page, {
+          anchor: 'newest',
+          num_before: 10,
+          num_after: 0,
+          narrow: JSON.stringify(narrow),
+        })
+        .pipe(Effect.map((res) => res.messages.map((m) => m.id)))
+    const backRoom = [{ operator: 'channel', operand: 'back-room' }]
+
+    const ids = yield* found(http, backRoom)
+    expect(ids).toHaveLength(1)
+    expect(yield* found(http, [{ operator: 'channels', operand: 'public' }])).toEqual([])
+    expect(yield* found(outsider, backRoom)).toEqual([])
+    expect(yield* Effect.flip(outsider.get(`/messages/${ids[0]}`, success))).toMatchObject({
+      status: 400,
+    })
+  }),
+)
+
+effectTest('a bot posts to a private channel while its owner is in it', () =>
+  Effect.gen(function* () {
+    const { realm, http } = yield* minterHttp
+    yield* realm.addPrivateChannel('back-room')
+    const { api_key } = yield* http.post('/bots', createdBot, {
+      full_name: 'helper',
+      short_name: 'helper',
+    })
+    const bot = yield* makeZulipHttp({
+      realmUrl: realm.url,
+      email: yield* BotEmail('helper-bot@zulip.example.com'),
+      apiKey: yield* ApiKey(api_key),
+    }).pipe(Effect.provideService(HttpClient.HttpClient, realm.client))
+    const post = bot.post('/messages', sent, {
+      type: 'channel',
+      to: 'back-room',
+      topic: 'design',
+      content: 'from the bot',
+    })
+
+    yield* post
+    yield* http.delete('/users/me/subscriptions', success, {
+      subscriptions: JSON.stringify(['back-room']),
+    })
+    expect(yield* Effect.flip(post)).toMatchObject({ status: 400, code: 'BAD_REQUEST' })
+  }),
+)
+
 effectTest('a request under a wrong key is refused as Zulip refuses it', () =>
   Effect.gen(function* () {
     const { realm } = yield* minterHttp

@@ -67,6 +67,9 @@ interface SeatTraffic {
 const isRequest = (request: Request, method: string, path: string): boolean =>
   request.method === method && new URL(request.url).pathname === `/api/v1${path}`
 
+const isSingleMessageRead = (request: Request): boolean =>
+  request.method === 'GET' && /^\/api\/v1\/messages\/\d+$/.test(new URL(request.url).pathname)
+
 /** The realm's client, noting each request sent with the minter's credential. */
 const countingMinter = (
   realm: InProcessRealm,
@@ -76,7 +79,12 @@ const countingMinter = (
   const minterAuth = `Basic ${Base64.encode(`${realm.minter.email}:${realm.minter.apiKey}`)}`
   return HttpClient.make((request, url) =>
     (request.headers['authorization'] === minterAuth
-      ? Ref.update(paid, Arr.append(`${request.method} ${url.pathname}`))
+      ? Ref.update(
+          paid,
+          Arr.append(
+            `${request.method} ${url.pathname.replace(/\/messages\/\d+$/, '/messages/{id}')}`,
+          ),
+        )
       : Effect.void
     ).pipe(
       Effect.andThen(isDown(webRequestOf(request, url))),
@@ -344,11 +352,11 @@ effectTest(
       yield* fleet.realm.expireQueues('rendered')
       yield* say(alice, 'first @**seat-1**')
       yield* hearsMention(fleet, 'first @**seat-1**')
-      expect(yield* fleet.paidByMinter).toEqual(['GET /api/v1/messages'])
+      expect(yield* fleet.paidByMinter).toEqual(['GET /api/v1/messages/{id}'])
 
       yield* say(alice, 'second @**seat-1**')
       yield* hearsMention(fleet, 'second @**seat-1**')
-      expect(yield* fleet.paidByMinter).toEqual(['GET /api/v1/messages'])
+      expect(yield* fleet.paidByMinter).toEqual(['GET /api/v1/messages/{id}'])
     }),
   { layer: QUIET_TEST_CLOCK },
 )
@@ -365,7 +373,7 @@ effectTest(
             ? Ref.update(registrations, (n) => n + 1)
             : Effect.void,
         isDown: (request) =>
-          isRequest(request, 'GET', '/messages')
+          isSingleMessageRead(request)
             ? Ref.modify(outages, (left) => [left > 0, Math.max(0, left - 1)] as const)
             : Effect.succeed(false),
       })
@@ -522,7 +530,7 @@ effectTest(
       expect(messagesOf([event]).flatMap((m) => m.mentions.map(describeMention))).toEqual([
         'seat-1 (agent)',
       ])
-      expect(yield* Ref.get(paid)).not.toContain('GET /api/v1/messages')
+      expect((yield* Ref.get(paid)).filter((r) => r.startsWith('GET /api/v1/messages'))).toEqual([])
     }),
   { layer: QUIET_TEST_CLOCK },
 )

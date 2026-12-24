@@ -26,50 +26,39 @@ const messagesBody = (messages: ReadonlyArray<{ id: number; content: string }>) 
   body: { result: 'success', messages },
 })
 
-// Zulip answers an anchor naming no live message with result:success and an
-// empty list — zerver/views/message_fetch.py builds the response from whatever
-// rows the range query returned and never raises for a missing anchor. That
-// matters here because the rendered fetch runs inside the event pump's
-// never-give-up retry: a hard error on a message deleted between the event
-// arriving and the fetch being issued would wedge the pump on a message that
-// no longer exists. It resolves to "nobody was mentioned" instead, and the
-// message is still delivered.
+// The rendered fetch runs inside the event pump's never-give-up retry, so an
+// error on a message deleted between the event arriving and the fetch being
+// issued would wedge the pump on a message that no longer exists.
 effectTest('a message that no longer exists renders as no mention rather than an error', () =>
   Effect.gen(function* () {
     const stub = yield* makeStubHttpClient
-    yield* stub.respond('GET', '/api/v1/messages', messagesBody([]))
+    yield* stub.respond('GET', '/api/v1/messages/404', {
+      status: 400,
+      body: { result: 'error', code: 'BAD_REQUEST', msg: 'Invalid message(s)' },
+    })
     const rendered = yield* renderedContentPerMessage(yield* httpFor(stub))(404)
     expect(rendered).toEqual(Option.none())
   }),
 )
 
-// Zulip's anchor is a range hint, not an exact match: a range query around a
-// missing id happily returns a neighbour. Reading that neighbour's render
-// would attribute someone else's mentions to this message.
-effectTest('a response about some other message is not read as this one', () =>
+effectTest('a realm that cannot serve the rendering is an error, not a message gone', () =>
   Effect.gen(function* () {
     const stub = yield* makeStubHttpClient
-    yield* stub.respond(
-      'GET',
-      '/api/v1/messages',
-      messagesBody([{ id: 999, content: '<p>hi</p>' }]),
-    )
-    const rendered = yield* renderedContentPerMessage(yield* httpFor(stub))(300)
-    expect(rendered).toEqual(Option.none())
+    yield* stub.respond('GET', '/api/v1/messages/300', { status: 502, body: 'gateway blip' })
+    const error = yield* Effect.flip(renderedContentPerMessage(yield* httpFor(stub))(300))
+    expect(error).toMatchObject({ _tag: 'ZulipApiError', status: 502 })
   }),
 )
 
 effectTest('a single-message fetch asks Zulip to render and returns what it rendered', () =>
   Effect.gen(function* () {
     const stub = yield* makeStubHttpClient
-    yield* stub.respond(
-      'GET',
-      '/api/v1/messages',
-      messagesBody([{ id: 300, content: '<p>rendered</p>' }]),
-    )
+    yield* stub.respond('GET', '/api/v1/messages/300', {
+      body: { result: 'success', message: { id: 300, content: '<p>rendered</p>' } },
+    })
     const rendered = yield* renderedContentPerMessage(yield* httpFor(stub))(300)
     expect(rendered).toEqual(Option.some('<p>rendered</p>'))
-    const request = (yield* stub.captured).find((r) => r.url.pathname === '/api/v1/messages')
+    const request = (yield* stub.captured).find((r) => r.url.pathname === '/api/v1/messages/300')
     expect(request?.url.searchParams.get('apply_markdown')).toBe('true')
   }),
 )

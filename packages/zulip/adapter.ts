@@ -127,6 +127,7 @@ import {
 import { messageLimitStateSchema, overlongBodyRejection } from './message-length.ts'
 import { buildMessageRef, permalinkBase, withChannelPermalink } from './permalink.ts'
 import { RATE_LIMIT_RETRY_BUDGET } from './rate-limit.ts'
+import { acrossReadableChannels } from './readable-channels.ts'
 import { type RenderedContentLookup, renderedContentForBatch } from './rendered-content.ts'
 import { mentionedUserIds, mentionsOfMessage } from './rendered-mentions.ts'
 import { applyResolvedPrefix, splitTopic } from './resolved-topic.ts'
@@ -453,6 +454,7 @@ const messagesResponseSchema = Schema.Struct({
 })
 
 const senderMessageSchema = Schema.Struct({
+  id: Schema.Int,
   subject: Schema.NonEmptyString,
   display_recipient: Schema.String,
   content: Schema.String,
@@ -2258,14 +2260,8 @@ export const zulipAdapter = (
           ),
         ).pipe(Stream.filterEffect(shouldDeliver)),
       settingsChanges: () => Stream.fromPubSub(realmSettingsHub),
-      replay: (since) => {
-        // The port's surface is channel-rooted: PMs are out of scope.
-        // Ask Zulip to exclude DMs at source so the replay schema (which
-        // requires stream_id / string display_recipient / non-empty
-        // subject) never sees PM-shaped rows — any DM in the minter's
-        // recent history would otherwise crash the schema decode.
-        const replayNarrow = JSON.stringify([{ negated: true, operator: 'is', operand: 'dm' }])
-        return Effect.gen(function* () {
+      replay: (since) =>
+        Effect.gen(function* () {
           const [directoryFiber, current] = yield* Effect.all([
             Effect.forkChild(buildDirectoryLookup()),
             SynchronizedRef.get(boundRef),
@@ -2281,50 +2277,52 @@ export const zulipAdapter = (
           // Catch-up has no cap of its own: a seat that was away for a week
           // has to be told everything it missed, however many pages that
           // spans.
-          const perMessage = yield* readWindow({
-            query: { narrow: replayNarrow, apply_markdown: false },
-            window: { since },
-            pageSize: REPLAY_NUM_BEFORE,
-            cap: undefined,
-            maxPages: HISTORY_MAX_PAGES,
-            fetchPage: (query) =>
-              minterHttp
-                .get('/messages', replayResponseSchema, query)
-                .pipe(Effect.map((res) => res.messages)),
-            // Catch-up is the burst case — a fleet bounce replaying a
-            // mention-heavy window. One rendered read covers a whole page,
-            // and it has to be that page's own query.
-            onPage: (query, rows) =>
-              Effect.gen(function* () {
-                const renderedFor = yield* renderedContentForBatch(minterHttp, query, rows)
-                const directory = yield* Fiber.join(directoryFiber).pipe(
-                  Effect.flatMap((d) => d.cover(rows.map((row) => row.sender_id))),
-                )
-                return yield* Effect.forEach(rows, (raw) => {
-                  const { flags: _flags, ...message } = raw
-                  return messageToInboundEvents(
-                    message,
-                    directory,
-                    Option.getOrUndefined(current)?.identity,
-                    base,
-                    renderedFor,
+          const perMessage = yield* acrossReadableChannels((narrow) =>
+            readWindow({
+              query: { narrow: JSON.stringify(narrow), apply_markdown: false },
+              window: { since },
+              pageSize: REPLAY_NUM_BEFORE,
+              cap: undefined,
+              maxPages: HISTORY_MAX_PAGES,
+              fetchPage: (query) =>
+                minterHttp
+                  .get('/messages', replayResponseSchema, query)
+                  .pipe(Effect.map((res) => res.messages)),
+              // Catch-up is the burst case — a fleet bounce replaying a
+              // mention-heavy window. One rendered read covers a whole page,
+              // and it has to be that page's own query.
+              onPage: (query, rows) =>
+                Effect.gen(function* () {
+                  const renderedFor = yield* renderedContentForBatch(minterHttp, query, rows)
+                  const directory = yield* Fiber.join(directoryFiber).pipe(
+                    Effect.flatMap((d) => d.cover(rows.map((row) => row.sender_id))),
                   )
-                })
-              }),
-          })
+                  return yield* Effect.forEach(rows, (raw) => {
+                    const { flags: _flags, ...message } = raw
+                    return messageToInboundEvents(
+                      message,
+                      directory,
+                      Option.getOrUndefined(current)?.identity,
+                      base,
+                      renderedFor,
+                    ).pipe(Effect.map((events) => ({ id: message.id, events })))
+                  })
+                }),
+            }),
+          )
           // A catch-up that found nothing never mapped a page, so nothing has
           // joined the directory yet. Join it anyway: a failed directory read
           // must not pass for a seat that missed nothing.
           yield* Fiber.join(directoryFiber)
           const out: InboundEvent[] = []
-          for (const mapped of perMessage) {
-            for (const ev of mapped) {
+          for (const { events } of perMessage) {
+            for (const ev of events) {
               if (ev.kind === 'message-posted') {
                 messageRefCache.set(ev.message.ref.id, ev.message.ref)
               }
             }
             out.push(
-              ...mapped.filter(
+              ...events.filter(
                 (ev) =>
                   ev.kind !== 'mention-received' ||
                   Option.exists(current, (bound) =>
@@ -2338,8 +2336,7 @@ export const zulipAdapter = (
             )
           }
           return out
-        }).pipe(Effect.mapError((cause) => new InboxError({ operation: 'replay', cause })))
-      },
+        }).pipe(Effect.mapError((cause) => new InboxError({ operation: 'replay', cause }))),
     }
 
     const history: HistoryReader = {
@@ -2377,50 +2374,54 @@ export const zulipAdapter = (
           Effect.flatMap((lookup) => {
             const ref = lookup.byIdentityId.get(sender)
             if (ref === undefined) return Effect.succeed<ReadonlyArray<RecentThread>>([])
-            const narrow = JSON.stringify([senderNarrow(ref)])
-            return minterHttp
-              .get('/messages', senderMessagesResponseSchema, {
-                anchor: 'newest',
-                num_before: RECENT_THREADS_FETCH_LIMIT,
-                num_after: 0,
-                narrow,
-                apply_markdown: false,
-              })
-              .pipe(
-                Effect.flatMap((res) =>
-                  Effect.gen(function* () {
-                    const threadKey = (channel: ChannelName, thread: ThreadName) => ({
-                      channel,
-                      thread,
-                    })
-                    let seen = HashMap.empty<ReturnType<typeof threadKey>, RecentThread>()
-                    // Zulip returns the page oldest-first; walk it newest-first so
-                    // the first post seen per thread is its latest.
-                    const newestFirst = Arr.reverse(res.messages)
-                    for (const m of newestFirst) {
-                      const channel = yield* decodeChannelName(m.display_recipient)
-                      // Surface the clean thread name — a resolved topic's ✔
-                      // prefix is a substrate detail, never crosses the port.
-                      const thread = yield* decodeThreadName(splitTopic(m.subject).name)
-                      const key = threadKey(channel, thread)
-                      if (!HashMap.has(seen, key)) {
-                        seen = HashMap.set(seen, key, {
-                          channel,
-                          thread,
-                          lastPostTs: yield* decodeTimestamp(m.timestamp),
-                          lastPostBody: yield* decodeMessageBody(m.content),
-                        })
-                      }
-                      if (HashMap.size(seen) >= limit) break
+            return acrossReadableChannels((narrow) =>
+              minterHttp
+                .get('/messages', senderMessagesResponseSchema, {
+                  anchor: 'newest',
+                  num_before: RECENT_THREADS_FETCH_LIMIT,
+                  num_after: 0,
+                  narrow: JSON.stringify([...narrow, senderNarrow(ref)]),
+                  apply_markdown: false,
+                })
+                .pipe(Effect.map((res) => res.messages)),
+            ).pipe(
+              Effect.flatMap((messages) =>
+                Effect.gen(function* () {
+                  const threadKey = (channel: ChannelName, thread: ThreadName) => ({
+                    channel,
+                    thread,
+                  })
+                  let seen = HashMap.empty<ReturnType<typeof threadKey>, RecentThread>()
+                  // One read may stop short of where the other reaches, and
+                  // threads found past that point would pass over newer ones.
+                  const newest = Arr.takeRight(messages, RECENT_THREADS_FETCH_LIMIT)
+                  // The messages come oldest-first; walk them newest-first so
+                  // the first post seen per thread is its latest.
+                  const newestFirst = Arr.reverse(newest)
+                  for (const m of newestFirst) {
+                    const channel = yield* decodeChannelName(m.display_recipient)
+                    // Surface the clean thread name — a resolved topic's ✔
+                    // prefix is a substrate detail, never crosses the port.
+                    const thread = yield* decodeThreadName(splitTopic(m.subject).name)
+                    const key = threadKey(channel, thread)
+                    if (!HashMap.has(seen, key)) {
+                      seen = HashMap.set(seen, key, {
+                        channel,
+                        thread,
+                        lastPostTs: yield* decodeTimestamp(m.timestamp),
+                        lastPostBody: yield* decodeMessageBody(m.content),
+                      })
                     }
-                    const threads = [...HashMap.values(seen)]
-                    return Arr.sort(
-                      threads,
-                      Order.flip(Order.mapInput(Order.Number, (t: RecentThread) => t.lastPostTs)),
-                    )
-                  }),
-                ),
-              )
+                    if (HashMap.size(seen) >= limit) break
+                  }
+                  const threads = [...HashMap.values(seen)]
+                  return Arr.sort(
+                    threads,
+                    Order.flip(Order.mapInput(Order.Number, (t: RecentThread) => t.lastPostTs)),
+                  )
+                }),
+              ),
+            )
           }),
           Effect.mapError((cause) => new HistoryError({ operation: 'recentThreads', cause })),
         )

@@ -66,6 +66,8 @@ export interface InProcessRealm {
   readonly addChannel: (
     name: string,
   ) => Effect.Effect<{ readonly streamId: number; readonly name: string }>
+  /** A private channel whose only subscriber is the minter. */
+  readonly addPrivateChannel: (name: string) => Effect.Effect<void>
   /** Post to a channel as the minter, without going through {@link client}. */
   readonly post: (channelName: string, content: string) => Effect.Effect<void>
   /** An active member of the realm, returning its user id. */
@@ -82,8 +84,6 @@ export interface InProcessRealm {
 }
 
 const REALM_HOST = 'zulip.example.com'
-
-const MINTER_JOINS_NEW_CHANNELS = true
 
 /**
  * How long an idle `GET /events` holds before it answers with a heartbeat.
@@ -119,6 +119,7 @@ interface RealmChannel {
   readonly streamId: number
   readonly name: string
   readonly description: string
+  readonly isPrivate: boolean
   readonly subscribers: HashSet.HashSet<number>
 }
 
@@ -216,6 +217,18 @@ const findChannel = (
 
 const channelNamed = (state: RealmState, name: string): Option.Option<RealmChannel> =>
   findChannel(state, (c) => sameName(c.name, name))
+
+/** Zulip lets any member read a public channel, and only a subscriber read a private one. */
+const mayReadChannel = (channel: RealmChannel, userId: number): boolean =>
+  !channel.isPrivate || HashSet.has(channel.subscribers, userId)
+
+/** A bot may post wherever its owner may, as well as where it may itself. */
+const mayPostTo = (channel: RealmChannel, sender: RealmUser): boolean =>
+  mayReadChannel(channel, sender.userId) ||
+  Option.exists(sender.ownerId, (ownerId) => mayReadChannel(channel, ownerId))
+
+const mayReadMessage = (state: RealmState, m: RealmMessage, userId: number): boolean =>
+  mayReadChannel(HashMap.getUnsafe(state.channels, m.streamId), userId)
 
 const activeIds = (state: RealmState, ids: HashSet.HashSet<number>): HashSet.HashSet<number> =>
   HashSet.filter(ids, (id) => HashMap.get(state.users, id).pipe(Option.exists((u) => u.isActive)))
@@ -511,6 +524,9 @@ const requiredJsonParam = <A>(
 
 const pathId = (call: Call): number => Number(call.path[0])
 
+const wantsMarkdown = (call: Call): boolean =>
+  Option.getOrElse(param(call, 'apply_markdown'), () => 'true') === 'true'
+
 const narrowTermSchema = Schema.Struct({
   operator: Schema.String,
   operand: Schema.Union([Schema.String, Schema.Finite]),
@@ -543,6 +559,12 @@ const compileNarrow = (
               onSome: (c) => Result.succeed((m: RealmMessage) => m.streamId === c.streamId),
             })
           }
+          case 'channels':
+            return operand === 'public'
+              ? Result.succeed(
+                  (m: RealmMessage) => !HashMap.getUnsafe(state.channels, m.streamId).isPrivate,
+                )
+              : Result.fail(refusal(`Invalid narrow operand: channels:${operand}`, 'BAD_NARROW'))
           case 'topic':
             return Result.succeed((m: RealmMessage) => sameName(m.topic, operand))
           case 'sender':
@@ -566,13 +588,23 @@ const compileNarrow = (
   ).pipe(Result.map((ps) => (m: RealmMessage) => ps.every((p) => p(m))))
 
 /**
- * Whether a read reaches messages its caller never received. Zulip searches
- * the caller's own `UserMessage` rows unless the narrow names a channel whose
- * history they may read (`zerver/lib/narrow.py` `ok_to_include_history`), and
- * every channel here is public.
+ * Whether a read reaches messages its caller never received, as
+ * `ok_to_include_history` in `zerver/lib/narrow.py` decides it. A term naming
+ * a public channel, or all of them, turns history on. An `is:dm` term, negated
+ * or not, turns it off whatever else the narrow names. A private channel here
+ * keeps its history from later subscribers, which is Zulip's default.
  */
-const includesHistory = (terms: ReadonlyArray<NarrowTerm>): boolean =>
-  terms.some((t) => (t.operator === 'channel' || t.operator === 'stream') && t.negated !== true)
+const includesHistory = (state: RealmState, terms: ReadonlyArray<NarrowTerm>): boolean =>
+  !terms.some((t) => t.operator === 'is') &&
+  terms.some((t) => {
+    if (t.negated === true) return false
+    if (t.operator === 'channels') return true
+    if (t.operator !== 'channel' && t.operator !== 'stream') return false
+    const channel = Predicate.isNumber(t.operand)
+      ? HashMap.get(state.channels, t.operand)
+      : channelNamed(state, t.operand)
+    return Option.exists(channel, (c) => !c.isPrivate)
+  })
 
 const byId = Order.mapInput(Order.Number, (m: RealmMessage) => m.id)
 
@@ -591,8 +623,11 @@ const getMessages =
         () => [],
       )
       const inNarrow = yield* Effect.fromResult(compileNarrow(state, terms))
+      const history = includesHistory(state, terms)
       const matches = (m: RealmMessage): boolean =>
-        (includesHistory(terms) || HashSet.has(m.receivedBy, call.caller.userId)) && inNarrow(m)
+        (history || HashSet.has(m.receivedBy, call.caller.userId)) &&
+        mayReadMessage(state, m, call.caller.userId) &&
+        inNarrow(m)
       const rawAnchor = yield* requiredParam(call, 'anchor')
       const anchor =
         rawAnchor === 'newest'
@@ -602,7 +637,6 @@ const getMessages =
             : yield* refuse(`Invalid anchor`)
       const numBefore = yield* intParam(call, 'num_before')
       const numAfter = yield* intParam(call, 'num_after')
-      const markdown = Option.getOrElse(param(call, 'apply_markdown'), () => 'true') === 'true'
       const matched = Arr.sort(
         Arr.filter(Arr.fromIterable(HashMap.values(state.messages)), matches),
         byId,
@@ -614,7 +648,7 @@ const getMessages =
       const page = [...before.slice(from), ...at, ...after.slice(0, numAfter)]
       return ok({
         messages: page.map((m) => ({
-          ...messagePayload(state, m, markdown),
+          ...messagePayload(state, m, wantsMarkdown(call)),
           flags: flagsFor(m, call.caller.userId),
         })),
         found_anchor: at.length > 0,
@@ -646,13 +680,19 @@ const sanitizeUploadName = (name: string): string => {
 }
 
 // Zulip's `validate_attachment_request`: the owner may read an upload, and so
-// may anyone once its owner has posted it. Zulip claims an upload for a sender
-// who may read it, so only the owner can make the first claim, and every
-// channel here is public, so a claimed upload is realm-public. Unlike Zulip,
-// this rule re-reads message text, so an edit that drops the link revokes it.
+// may anyone who can read a message its owner posted it in. Zulip claims an
+// upload for a sender who may read it, so only the owner can make the first
+// claim. Unlike Zulip, this rule re-reads message text, so an edit that drops
+// the link revokes it.
 const mayRead = (state: RealmState, caller: RealmUser, path: string, upload: Upload): boolean =>
   caller.userId === upload.ownerId ||
-  HashMap.some(state.messages, (m) => m.senderId === upload.ownerId && m.content.includes(path))
+  HashMap.some(
+    state.messages,
+    (m) =>
+      m.senderId === upload.ownerId &&
+      m.content.includes(path) &&
+      mayReadMessage(state, m, caller.userId),
+  )
 
 export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(function* () {
   const serial = yield* Ref.make(0)
@@ -738,21 +778,27 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
 
   const requireMessage = (
     state: RealmState,
-    id: number,
+    call: Call,
   ): Effect.Effect<RealmMessage, RealmRefusal> =>
-    Option.match(HashMap.get(state.messages, id), {
-      onNone: () => refuse('Invalid message(s)'),
-      onSome: Effect.succeed,
-    })
+    HashMap.get(state.messages, pathId(call)).pipe(
+      Option.filter((m) => mayReadMessage(state, m, call.caller.userId)),
+      Option.match({
+        onNone: () => refuse('Invalid message(s)'),
+        onSome: Effect.succeed,
+      }),
+    )
 
   const requireChannel = (
     state: RealmState,
-    id: number,
+    call: Call,
   ): Effect.Effect<RealmChannel, RealmRefusal> =>
-    Option.match(HashMap.get(state.channels, id), {
-      onNone: () => refuse('Invalid channel ID'),
-      onSome: Effect.succeed,
-    })
+    HashMap.get(state.channels, pathId(call)).pipe(
+      Option.filter((c) => mayReadChannel(c, call.caller.userId)),
+      Option.match({
+        onNone: () => refuse('Invalid channel ID'),
+        onSome: Effect.succeed,
+      }),
+    )
 
   /** Zulip's `access_bot_by_id`: the bot's owner or an administrator may act on it. */
   const accessBot = (
@@ -861,7 +907,7 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
   const editMessage: Handler = (call) =>
     update((state) =>
       Effect.gen(function* () {
-        const message = yield* requireMessage(state, pathId(call))
+        const message = yield* requireMessage(state, call)
         const content = param(call, 'content')
         const topic = param(call, 'topic')
         if (Option.isSome(content) && message.senderId !== call.caller.userId) {
@@ -905,7 +951,7 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
     (call) =>
       update((state) =>
         Effect.gen(function* () {
-          const message = yield* requireMessage(state, pathId(call))
+          const message = yield* requireMessage(state, call)
           const emojiName = yield* requiredParam(call, 'emoji_name')
           const reaction: RealmReaction = { userId: call.caller.userId, emojiName }
           const held = message.reactions.some(
@@ -1121,16 +1167,18 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
     {
       method: 'GET',
       path: /^\/api\/v1\/streams$/,
-      handle: () =>
+      handle: (call) =>
         SubscriptionRef.get(stateRef).pipe(
           Effect.map((state) =>
             ok({
-              streams: Arr.fromIterable(HashMap.values(state.channels)).map((c) => ({
-                stream_id: c.streamId,
-                name: c.name,
-                description: c.description,
-                invite_only: false,
-              })),
+              streams: Arr.fromIterable(HashMap.values(state.channels))
+                .filter((c) => mayReadChannel(c, call.caller.userId))
+                .map((c) => ({
+                  stream_id: c.streamId,
+                  name: c.name,
+                  description: c.description,
+                  invite_only: c.isPrivate,
+                })),
             }),
           ),
         ),
@@ -1140,7 +1188,7 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
       path: /^\/api\/v1\/streams\/(\d+)$/,
       handle: (call) =>
         SubscriptionRef.get(stateRef).pipe(
-          Effect.flatMap((state) => requireChannel(state, pathId(call))),
+          Effect.flatMap((state) => requireChannel(state, call)),
           Effect.map((c) =>
             ok({ stream: { stream_id: c.streamId, name: c.name, description: c.description } }),
           ),
@@ -1152,7 +1200,7 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
       handle: (call) =>
         update((state) =>
           Effect.gen(function* () {
-            const channel = yield* requireChannel(state, pathId(call))
+            const channel = yield* requireChannel(state, call)
             const description = yield* Option.match(param(call, 'description'), {
               onNone: () => refuse('in-process realm models channel description updates only'),
               onSome: Effect.succeed,
@@ -1204,8 +1252,12 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
                 streamId: w.streamId,
                 name: w.name,
                 description: w.description ?? '',
+                isPrivate: false,
                 subscribers: HashSet.empty<number>(),
               }))
+              if (!mayReadChannel(channel, caller)) {
+                return refuse(`Unable to access channel (${channel.name}).`)
+              }
               ;(HashSet.has(channel.subscribers, caller) ? already : subscribed).push(channel.name)
               next = putChannel(next, {
                 ...channel,
@@ -1275,17 +1327,19 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
               {
                 onNone: () => refuse(`Channel '${to}' does not exist`, 'STREAM_DOES_NOT_EXIST'),
                 onSome: (channel) =>
-                  Effect.succeed([
-                    ok({ id }),
-                    storeMessage(state, {
-                      id,
-                      senderId: call.caller.userId,
-                      streamId: channel.streamId,
-                      topic,
-                      content,
-                      timestamp,
-                    }),
-                  ] as const),
+                  mayPostTo(channel, call.caller)
+                    ? Effect.succeed([
+                        ok({ id }),
+                        storeMessage(state, {
+                          id,
+                          senderId: call.caller.userId,
+                          streamId: channel.streamId,
+                          topic,
+                          content,
+                          timestamp,
+                        }),
+                      ] as const)
+                    : refuse(`Not authorized to send to channel '${channel.name}'`),
               },
             ),
           )
@@ -1306,8 +1360,10 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
       handle: (call) =>
         SubscriptionRef.get(stateRef).pipe(
           Effect.flatMap((state) =>
-            requireMessage(state, pathId(call)).pipe(
-              Effect.map((message) => ok({ message: messagePayload(state, message, false) })),
+            requireMessage(state, call).pipe(
+              Effect.map((message) =>
+                ok({ message: messagePayload(state, message, wantsMarkdown(call)) }),
+              ),
             ),
           ),
         ),
@@ -1500,12 +1556,25 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
               streamId,
               name,
               description: '',
-              subscribers: MINTER_JOINS_NEW_CHANNELS
-                ? HashSet.make(minter.userId)
-                : HashSet.empty<number>(),
+              isPrivate: false,
+              subscribers: HashSet.empty<number>(),
             }))
             return [{ streamId: channel.streamId, name: channel.name }, putChannel(state, channel)]
           }),
+        ),
+      ),
+    addPrivateChannel: (name) =>
+      nextId.pipe(
+        Effect.flatMap((streamId) =>
+          SubscriptionRef.update(stateRef, (state) =>
+            putChannel(state, {
+              streamId,
+              name,
+              description: '',
+              isPrivate: true,
+              subscribers: HashSet.make(minter.userId),
+            }),
+          ),
         ),
       ),
     post: (channelName, content) =>
