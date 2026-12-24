@@ -1,5 +1,5 @@
 import { Array as Arr, Effect, Option, Schema } from 'effect'
-import type { ZulipApiError, ZulipHttp, ZulipParams } from './http.ts'
+import { isBadRequest, type ZulipApiError, type ZulipHttp, type ZulipParams } from './http.ts'
 import { mentionTokens } from './mentions.ts'
 
 /**
@@ -22,6 +22,11 @@ const renderedMessagesSchema = Schema.Struct({
   messages: Schema.Array(Schema.Struct({ id: Schema.Int, content: Schema.String })),
 })
 
+const renderedMessageSchema = Schema.Struct({
+  result: Schema.Literal('success'),
+  message: Schema.Struct({ content: Schema.String }),
+})
+
 /**
  * The candidate test. Raw content cannot false-negative the mention sigil — a
  * body Zulip renders a mention span for always contains the markup that
@@ -37,38 +42,29 @@ const NEVER_RENDERED: RenderedContentLookup = () => Effect.succeedNone
 /**
  * A lookup that reads one message's rendering on demand, one rate-limited
  * request each. The events path uses it only for a message whose rendering its
- * own queue has lost.
+ * own queue has lost. It reads by id, because a search naming no channel finds
+ * only messages the caller received.
  *
  * INVARIANT this call must not break: the pump's retry never gives up
  * (`defaultRetrySchedule`, wrapped around the whole poll step), so nothing
  * inside that step may fail *deterministically* — a failure that recurs on
  * every attempt stalls all inbound traffic, not only the message that caused
- * it. Substrate-level failures are fine; they resolve on their own. This
- * fetch currently satisfies that: Zulip answers an anchor naming no live
- * message with an empty result rather than an error. Anything that changes
- * that — a stricter decode here, a narrower permission on the reading
- * identity, an upstream change to `/messages` — needs the pump's retry
- * revisited, not just this function.
+ * it. Substrate-level failures are fine; they resolve on their own. Zulip
+ * refuses an id naming no message the caller may read, so that refusal is
+ * read as not found. Anything that changes that — a stricter decode here, an
+ * upstream change to the refusal — needs the pump's retry revisited, not just
+ * this function.
  */
 export const renderedContentPerMessage =
   (http: ZulipHttp): RenderedContentLookup =>
   (messageId) =>
-    http
-      .get('/messages', renderedMessagesSchema, {
-        anchor: messageId,
-        num_before: 0,
-        num_after: 0,
-        narrow: '[]',
-        apply_markdown: true,
-      })
-      .pipe(
-        Effect.map((res) => {
-          const message = res.messages[0]
-          return message === undefined || message.id !== messageId
-            ? Option.none()
-            : Option.some(message.content)
-        }),
-      )
+    http.get(`/messages/${messageId}`, renderedMessageSchema, { apply_markdown: true }).pipe(
+      Effect.map(({ message }) => Option.some(message.content)),
+      Effect.catchIf(
+        (e) => e._tag === 'ZulipApiError' && isBadRequest(e),
+        () => Effect.succeedNone,
+      ),
+    )
 
 /**
  * A lookup over a whole batch, built from **at most one** request: the same

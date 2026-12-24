@@ -41,7 +41,7 @@ import {
 } from '@commy/testing/stub-http-client'
 import { settleUnderTestClock } from '@commy/testing/test-clock'
 import { Cause, Effect, Exit, Fiber, Option, Redacted, Ref } from 'effect'
-import { HttpClient } from 'effect/http'
+import { HttpClient, HttpClientResponse } from 'effect/http'
 import { TestClock } from 'effect/testing'
 import type { ZulipAdapter, ZulipAdapterConfig } from './adapter.ts'
 import { attachmentReference, zulipAdapter as zulipAdapterRaw } from './adapter.ts'
@@ -2120,6 +2120,35 @@ const seedMessagePages = (
     .respond('GET', '/api/v1/messages', messagesPage([]))
     .pipe(Effect.andThen(stub.respondSequence('GET', '/api/v1/messages', pages.map(messagesPage))))
 
+type SentNarrow = ReadonlyArray<{ operator: string; operand: unknown; negated?: boolean }>
+
+const narrowOf = (url: URL) => JSON.parse(url.searchParams.get('narrow') ?? '[]') as SentNarrow
+
+const historyNarrows = (stub: StubHttpClient) =>
+  stub.captured.pipe(
+    Effect.map((reqs) =>
+      reqs
+        .filter((r) => r.method === 'GET' && r.url.pathname === '/api/v1/messages')
+        .map((r) => narrowOf(r.url)),
+    ),
+  )
+
+const excludesDms = (narrow: SentNarrow): boolean =>
+  narrow.some((t) => t.operator === 'is' && t.operand === 'dm' && t.negated === true)
+
+const isAllPublicChannels = (narrow: SentNarrow): boolean =>
+  narrow.some((t) => t.operator === 'channels' && t.operand === 'public' && t.negated !== true)
+
+/** The stub as the reads of public channels see it. The private ones hold nothing. */
+const withNoPrivateMessages = (stub: StubHttpClient): StubHttpClient => ({
+  ...stub,
+  client: HttpClient.make((request, url) =>
+    url.pathname === '/api/v1/messages' && excludesDms(narrowOf(url))
+      ? Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(messagesPage([]).body)))
+      : stub.client.execute(request),
+  ),
+})
+
 const historyAnchors = (stub: StubHttpClient) =>
   stub.captured.pipe(
     Effect.map((reqs) =>
@@ -2268,15 +2297,13 @@ effectTest('history.recentThreads narrows by the sender as an integer user id', 
     yield* seedUsers(stub, [HERMES, MAINTAINER])
     yield* seedMessages(stub, [])
     yield* adapter.history.recentThreads(decodeIdentityIdSync(String(HERMES.user_id)))
-    const req = yield* findRequest(stub, 'GET', '/api/v1/messages')
-    const narrow = JSON.parse(req.url.searchParams.get('narrow') ?? 'null') as ReadonlyArray<{
-      operator: string
-      operand: unknown
-    }>
-    // Zulip's `sender` narrow operand must be the integer user id. A numeric
-    // string ("9") is rejected as BAD_NARROW "unknown user 9".
-    expect(narrow).toEqual([{ operator: 'sender', operand: HERMES.user_id }])
-    expect(typeof narrow[0]?.operand).toBe('number')
+    const narrows = yield* historyNarrows(stub)
+    expect(narrows).toHaveLength(2)
+    for (const narrow of narrows) {
+      // Zulip's `sender` narrow operand must be the integer user id. A numeric
+      // string ("9") is rejected as BAD_NARROW "unknown user 9".
+      expect(narrow).toContainEqual({ operator: 'sender', operand: HERMES.user_id })
+    }
   }),
 )
 
@@ -2569,7 +2596,7 @@ effectTest('inbox.unsubscribe(channel) DELETEs /users/me/subscriptions with the 
 effectTest('inbox.replay pages back until it reaches the catch-up bound', () =>
   Effect.gen(function* () {
     const stub = yield* makeStubHttpClient
-    const adapter = yield* buildAdapter(stub)
+    const adapter = yield* buildAdapter(withNoPrivateMessages(stub))
     yield* seedUsers(stub, [HERMES, MAINTAINER])
     yield* seedMySubscriptions(stub)
     yield* seedMessagePages(stub, [
@@ -2634,16 +2661,9 @@ effectTest(
         },
       })
       yield* adapter.inbox.replay(decodeTimestampSync(0))
-      const req = yield* findRequest(stub, 'GET', '/api/v1/messages')
-      const narrowRaw = req.url.searchParams.get('narrow')
-      if (narrowRaw === null) throw new Error('expected narrow param on /messages request')
-      const narrow = JSON.parse(narrowRaw) as ReadonlyArray<unknown>
-      const excludesDms = narrow.some((entry) => {
-        if (typeof entry !== 'object' || entry === null) return false
-        const o = entry as Record<string, unknown>
-        return o['operator'] === 'is' && o['operand'] === 'dm' && o['negated'] === true
-      })
-      expect(excludesDms).toBe(true)
+      const narrows = yield* historyNarrows(stub)
+      expect(narrows).toHaveLength(2)
+      expect(narrows.every((n) => isAllPublicChannels(n) || excludesDms(n))).toBe(true)
     }),
 )
 

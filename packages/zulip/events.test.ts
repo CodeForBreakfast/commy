@@ -1211,7 +1211,7 @@ test(
   () =>
     runSilently(
       Effect.gen(function* () {
-        const historyReads: unknown[] = []
+        const historyReads: string[] = []
         const config: EventsConfig = {
           permalinkBase: PERMALINK_BASE,
           http: fakeHttp({
@@ -1226,18 +1226,15 @@ test(
                 },
               ],
             }),
-            onGet: (path, params) => {
-              if (path === '/messages') {
-                historyReads.push(params?.['anchor'])
+            onGet: (path) => {
+              if (path.startsWith('/messages/')) {
+                historyReads.push(path)
                 return {
                   result: 'success',
-                  messages: [
-                    {
-                      id: 100,
-                      content:
-                        '<p><span class="user-mention" data-user-id="9">@hermes-agent</span></p>',
-                    },
-                  ],
+                  message: {
+                    content:
+                      '<p><span class="user-mention" data-user-id="9">@hermes-agent</span></p>',
+                  },
                 }
               }
               return {
@@ -1266,7 +1263,7 @@ test(
           'mention-received',
           'message-posted',
         ])
-        expect(historyReads).toEqual([100])
+        expect(historyReads).toEqual(['/messages/100'])
       }),
     ),
   ITERATOR_TEST_TIMEOUT_MS,
