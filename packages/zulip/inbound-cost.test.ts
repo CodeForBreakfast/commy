@@ -244,6 +244,47 @@ const hearsMention = (fleet: Fleet, body: string) =>
     }
   })
 
+/** Zulip's `DEFAULT_EVENT_QUEUE_TIMEOUT_SECS`, which a seat that asks for no timeout gets. */
+const IDLE_TIMEOUT = Duration.minutes(10)
+
+effectTest(
+  'a seat that hears only heartbeats keeps both its queues past the idle timeout',
+  () =>
+    Effect.gen(function* () {
+      const registrations = yield* Ref.make(0)
+      yield* startFleet(1, {
+        afterRequest: (_realm, request) =>
+          isRequest(request, 'POST', '/register')
+            ? Ref.update(registrations, (n) => n + 1)
+            : Effect.void,
+      })
+      yield* Ref.set(registrations, 0)
+      yield* TestClock.adjust(Duration.times(IDLE_TIMEOUT, 3))
+      expect(yield* Ref.get(registrations)).toBe(0)
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
+effectTest(
+  'a seat too busy to hear a heartbeat keeps both its queues past the idle timeout',
+  () =>
+    Effect.gen(function* () {
+      const fleet = yield* startFleet(1)
+      const alice = yield* fleet.speaker('alice')
+      const gap = Duration.seconds(5)
+      const posts = Math.ceil(Duration.toSeconds(IDLE_TIMEOUT) / Duration.toSeconds(gap)) + 5
+      yield* Effect.forEach(Arr.range(1, posts), (n) =>
+        Effect.gen(function* () {
+          yield* say(alice, `${n} @**seat-1**`)
+          yield* hearsMention(fleet, `${n} @**seat-1**`)
+          yield* TestClock.adjust(gap)
+        }),
+      )
+      expect(yield* fleet.paidByMinter).toEqual([])
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
 /** Posts `body` once, straight after the next queue a seat registers. */
 const postAfterNextRegistration =
   (pending: Ref.Ref<Option.Option<string>>) =>
@@ -407,6 +448,8 @@ effectTest(
   { layer: QUIET_TEST_CLOCK },
 )
 
+const MOST_OF_THE_TIMEOUT = Duration.times(IDLE_TIMEOUT, 0.8)
+
 effectTest(
   'a seat that restarts hears who was mentioned while it was down, from the queues it left behind',
   () =>
@@ -436,9 +479,11 @@ effectTest(
           const heard = yield* eventQueue(seat)
           yield* realm.post(CHANNEL, 'before @**seat-1**')
           yield* awaitEvent(heard, 'before', isPosted('before @**seat-1**'))
+          yield* TestClock.adjust(MOST_OF_THE_TIMEOUT)
         }),
       )
       yield* realm.post(CHANNEL, 'meanwhile @**seat-1**')
+      yield* TestClock.adjust(MOST_OF_THE_TIMEOUT)
 
       const heard = yield* eventQueue(yield* runSeat)
       const event = yield* awaitEvent(heard, 'the backlog', isPosted('meanwhile @**seat-1**'))

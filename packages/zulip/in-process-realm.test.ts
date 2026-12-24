@@ -1,7 +1,7 @@
 import { expect } from 'bun:test'
 import { effectTest } from '@commy/testing/effect-test'
 import { settleUnderTestClock } from '@commy/testing/test-clock'
-import { Duration, Effect, Schema } from 'effect'
+import { Duration, Effect, Exit, Schema } from 'effect'
 import { HttpClient } from 'effect/http'
 import { TestClock } from 'effect/testing'
 import { ApiKey, BotEmail, makeZulipHttp, ZulipApiError } from './http.ts'
@@ -111,6 +111,34 @@ effectTest('a queue refuses a position it has pruned past, and one it never held
     const neverHeld = yield* Effect.flip(pollFrom(queue.last_event_id + 9))
     expect(neverHeld).toMatchObject({ status: 400, code: 'BAD_REQUEST' })
   }),
+)
+
+effectTest(
+  'only a poll that waits keeps a queue from idling out',
+  () =>
+    Effect.gen(function* () {
+      const { http } = yield* minterHttp
+      const survivesAfter = (firstPoll: 'waits' | 'returns at once') =>
+        Effect.gen(function* () {
+          const queue = yield* http.post('/register', registered, {
+            event_types: JSON.stringify(['message']),
+            idle_queue_timeout: 100,
+          })
+          const poll = (wait: boolean) =>
+            http.get('/events', polled, {
+              queue_id: queue.queue_id,
+              last_event_id: queue.last_event_id,
+              ...(wait ? {} : { dont_block: true }),
+            })
+          yield* TestClock.adjust(Duration.seconds(60))
+          yield* Effect.forkChild(poll(firstPoll === 'waits'))
+          yield* TestClock.adjust(Duration.seconds(60))
+          return Exit.isSuccess(yield* Effect.exit(poll(false)))
+        })
+      expect(yield* survivesAfter('waits')).toBe(true)
+      expect(yield* survivesAfter('returns at once')).toBe(false)
+    }).pipe(Effect.scoped),
+  { layer: TestClock.layer() },
 )
 
 const rendered = Schema.Struct({ rendered: Schema.String })

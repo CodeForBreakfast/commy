@@ -90,6 +90,10 @@ const REALM_HOST = 'zulip.example.com'
  */
 const HEARTBEAT_AFTER = Duration.seconds(10)
 
+/** Zulip's `DEFAULT_EVENT_QUEUE_TIMEOUT_SECS` and `MAX_QUEUE_TIMEOUT_SECS`. */
+const DEFAULT_IDLE_TIMEOUT_SECS = 10 * 60
+const MAX_IDLE_TIMEOUT_SECS = 7 * 24 * 60 * 60
+
 const decodeUriComponent = Schema.decodeUnknownOption(Schema.StringFromUriComponent)
 
 /** Zulip's wildcards, matched case-sensitively as `zerver/lib/mention.py` does. */
@@ -150,6 +154,11 @@ interface EventQueue {
   readonly lastIssued: number
   readonly newestPruned: number
   readonly pending: ReadonlyArray<QueuedEvent>
+  readonly idleTimeoutMs: number
+  /** Polls waiting on the queue now. A poll answered at once never counts as one. */
+  readonly waiting: number
+  /** When a poll last began to wait on the queue, or when it was registered. */
+  readonly lastConnectedAt: number
 }
 
 interface Upload {
@@ -786,6 +795,37 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
     })
   }
 
+  /** Zulip's `expired`: nothing waits on the queue, and nothing has for its whole timeout. */
+  const dropIdleQueues = Clock.currentTimeMillis.pipe(
+    Effect.flatMap((at) =>
+      SubscriptionRef.update(stateRef, (s) => ({
+        ...s,
+        queues: HashMap.filter(
+          s.queues,
+          (q) => q.waiting > 0 || at - q.lastConnectedAt < q.idleTimeoutMs,
+        ),
+      })),
+    ),
+  )
+
+  const updateQueue = (queueId: string, f: (queue: EventQueue) => EventQueue) =>
+    SubscriptionRef.update(stateRef, (s) => ({
+      ...s,
+      queues: HashMap.modify(s.queues, queueId, f),
+    }))
+
+  /** Zulip's `connect_handler`, which only a poll with nothing to answer reaches. */
+  const whileConnected = <A, E>(queueId: string, wait: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+    Effect.acquireUseRelease(
+      Clock.currentTimeMillis.pipe(
+        Effect.flatMap((at) =>
+          updateQueue(queueId, (q) => ({ ...q, waiting: q.waiting + 1, lastConnectedAt: at })),
+        ),
+      ),
+      () => wait,
+      () => updateQueue(queueId, (q) => ({ ...q, waiting: q.waiting - 1 })),
+    )
+
   /** Zulip's notice in a topic whose resolution just changed. */
   const resolutionNotice = (
     state: RealmState,
@@ -892,6 +932,7 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
       const lastEventId = yield* intParam(call, 'last_event_id')
       const dontBlock = Option.contains(param(call, 'dont_block'), 'true')
       const caller = call.caller
+      yield* dropIdleQueues
       // Acknowledge what the client has seen, as Zulip prunes on each poll.
       yield* modify((s) =>
         ownQueue(s, caller, queueId).pipe(
@@ -931,13 +972,17 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
           }),
         ),
       )
-      const waited = yield* SubscriptionRef.changes(stateRef).pipe(
+      const nextReady = SubscriptionRef.changes(stateRef).pipe(
         Stream.filterMap(Filter.fromPredicateOption(ready)),
         Stream.runHead,
         Effect.timeoutOption(HEARTBEAT_AFTER),
         Effect.map(Option.flatten),
       )
-      const events = yield* Option.match(waited, {
+      const answer = yield* Option.match(ready(yield* SubscriptionRef.get(stateRef)), {
+        onNone: () => whileConnected(queueId, nextReady),
+        onSome: Effect.succeedSome,
+      })
+      const events = yield* Option.match(answer, {
         onNone: () => heartbeat,
         onSome: Effect.fromResult,
       })
@@ -1273,6 +1318,10 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
             yield* jsonParam(call, 'fetch_event_types', eventTypesSchema),
             () => eventTypes,
           )
+          const idleTimeoutSecs = Option.getOrElse(
+            yield* jsonParam(call, 'idle_queue_timeout', Schema.Int),
+            () => DEFAULT_IDLE_TIMEOUT_SECS,
+          )
           const queueId = `queue${yield* nextId}`
           const queue: EventQueue = {
             queueId,
@@ -1282,6 +1331,9 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
             lastIssued: -1,
             newestPruned: -1,
             pending: [],
+            idleTimeoutMs: Math.min(idleTimeoutSecs, MAX_IDLE_TIMEOUT_SECS) * 1000,
+            waiting: 0,
+            lastConnectedAt: yield* Clock.currentTimeMillis,
           }
           yield* SubscriptionRef.update(stateRef, (s) => ({
             ...s,

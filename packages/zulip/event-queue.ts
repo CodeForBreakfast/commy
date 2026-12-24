@@ -10,7 +10,7 @@
  */
 
 import type { EventQueueCursor, EventQueuePosition } from '@commy/core/ports'
-import { Array as Arr, Effect, Filter, Option, Schema } from 'effect'
+import { Array as Arr, Duration, Effect, Filter, Option, Schema } from 'effect'
 import type { ZulipApiError, ZulipHttp } from './http.ts'
 
 const registerResponseSchema = Schema.Struct({
@@ -31,6 +31,12 @@ interface QueueOptions {
   readonly rendered: boolean
   readonly idleTimeoutSecs: number | undefined
 }
+
+/**
+ * How long the seat waits to close a queue it cannot use. Past this it leaves
+ * the queue to idle out, rather than hold up its next try or its shutdown.
+ */
+const CLOSE_WITHIN = Duration.seconds(5)
 
 const closedSchema = Schema.Struct({ result: Schema.Literal('success') })
 
@@ -81,14 +87,15 @@ export const registerQueue = (
       idleTimeoutSecs,
     }).pipe(
       Effect.onError(() =>
-        http.delete('/events', closedSchema, { queue_id: renderings.queueId }).pipe(Effect.ignore),
+        http
+          .delete('/events', closedSchema, { queue_id: renderings.queueId })
+          .pipe(Effect.timeout(CLOSE_WITHIN), Effect.ignore),
       ),
     )
     return { ...raw, renderings }
   })
 
-/** Wait for the queue's next events, or for Zulip's heartbeat. */
-export const awaitEvents = (
+const pollUntilAnswered = (
   http: Pick<ZulipHttp, 'get'>,
   { queueId, lastEventId }: EventQueuePosition,
 ): Effect.Effect<ReadonlyArray<unknown>, ZulipApiError | Schema.SchemaError> =>
@@ -96,12 +103,34 @@ export const awaitEvents = (
     .get('/events', eventsResponseSchema, { queue_id: queueId, last_event_id: lastEventId })
     .pipe(Effect.map((res) => res.events))
 
+/**
+ * Wait for the raw queue's next events, or for Zulip's heartbeat.
+ *
+ * A second poll waits on the rendering queue meanwhile, only to keep it alive.
+ * Zulip counts a queue as idle from the last poll that waited on it
+ * (`connect_handler`), so the reads `takeRenderings` makes do not count. Its
+ * answer is dropped, which loses nothing, because Zulip holds an event until a
+ * later poll names a position past it. Its failure is dropped too, because
+ * `takeRenderings` meets the same one.
+ */
+export const awaitEvents = (
+  http: Pick<ZulipHttp, 'get'>,
+  queue: EventQueueCursor,
+): Effect.Effect<ReadonlyArray<unknown>, ZulipApiError | Schema.SchemaError> =>
+  Effect.raceFirst(
+    pollUntilAnswered(http, queue),
+    pollUntilAnswered(http, queue.renderings).pipe(Effect.ignore, Effect.andThen(Effect.never)),
+  )
+
 const renderedMessageEventSchema = Schema.Struct({
   id: Schema.Int,
   type: Schema.Literal('message'),
   message: Schema.Struct({ id: Schema.Int, content: Schema.String }),
 })
 const decodeRenderedMessageEvent = Schema.decodeUnknownOption(renderedMessageEventSchema)
+
+const queuedEventSchema = Schema.Struct({ id: Schema.Int, type: Schema.String })
+const decodeQueuedEvent = Schema.decodeUnknownOption(queuedEventSchema)
 
 export interface QueuedRenderings {
   /** Rendered content by message id. */
@@ -117,9 +146,10 @@ export interface QueuedRenderings {
  * (`process_message_event`), so once the raw queue has handed a message over,
  * its rendering is either already here or not coming.
  *
- * `next` moves only as far as the last message asked about. A rendering past
- * that belongs to a message the raw queue has still to deliver, and stays
- * queued for it even if the seat restarts in between.
+ * `next` moves past the last message asked about and stops at the message after
+ * it. That one's raw form has still to arrive, so its rendering stays queued
+ * even if the seat restarts in between. Heartbeats are passed over, because a
+ * poll that finds one queued returns at once instead of waiting.
  */
 export const takeRenderings = (
   http: Pick<ZulipHttp, 'get'>,
@@ -138,10 +168,16 @@ export const takeRenderings = (
           res.events,
           Filter.fromPredicateOption(decodeRenderedMessageEvent),
         )
-        const lastAskedAbout = Arr.findLast(rendered, (e) => messageIds.has(e.message.id))
+        const askedThrough = Arr.findLast(rendered, (e) => messageIds.has(e.message.id)).pipe(
+          Option.match({ onNone: () => position.lastEventId, onSome: (e) => e.id }),
+        )
+        const doneWith = Arr.takeWhile(
+          Arr.filterMap(res.events, Filter.fromPredicateOption(decodeQueuedEvent)),
+          (e) => e.id <= askedThrough || e.type !== 'message',
+        )
         return {
           byMessageId: new Map(rendered.map((e) => [e.message.id, e.message.content])),
-          next: Option.match(lastAskedAbout, {
+          next: Option.match(Arr.last(doneWith), {
             onNone: () => position,
             onSome: (e) => ({ ...position, lastEventId: e.id }),
           }),

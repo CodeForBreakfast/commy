@@ -9380,6 +9380,18 @@ var takeRight = /* @__PURE__ */ dual(2, (self, n) => {
   const i = clampCount(n, input.length);
   return i === 0 ? [] : input.slice(-i);
 });
+var takeWhile = /* @__PURE__ */ dual(2, (self, predicate) => {
+  let i = 0;
+  const out = [];
+  for (const a of self) {
+    if (!predicate(a, i)) {
+      break;
+    }
+    out.push(a);
+    i++;
+  }
+  return out;
+});
 var findFirst2 = findFirst;
 var findLast = /* @__PURE__ */ dual(2, (self, f) => {
   const input = fromIterable(self);
@@ -32759,6 +32771,7 @@ var eventsResponseSchema = Struct({
   result: Literal2("success"),
   events: ArraySchema(Unknown2)
 });
+var CLOSE_WITHIN = seconds(5);
 var closedSchema = Struct({ result: Literal2("success") });
 var openQueue = (http, { eventTypes, rendered, idleTimeoutSecs }) => http.post("/register", registerResponseSchema, {
   event_types: JSON.stringify(eventTypes),
@@ -32773,26 +32786,30 @@ var registerQueue = (http, idleTimeoutSecs) => gen2(function* () {
     eventTypes: ["message", "reaction", "realm", "realm_user"],
     rendered: false,
     idleTimeoutSecs
-  }).pipe(onError2(() => http.delete("/events", closedSchema, { queue_id: renderings.queueId }).pipe(ignore2)));
+  }).pipe(onError2(() => http.delete("/events", closedSchema, { queue_id: renderings.queueId }).pipe(timeout2(CLOSE_WITHIN), ignore2)));
   return { ...raw, renderings };
 });
-var awaitEvents = (http, { queueId, lastEventId }) => http.get("/events", eventsResponseSchema, { queue_id: queueId, last_event_id: lastEventId }).pipe(map6((res) => res.events));
+var pollUntilAnswered = (http, { queueId, lastEventId }) => http.get("/events", eventsResponseSchema, { queue_id: queueId, last_event_id: lastEventId }).pipe(map6((res) => res.events));
+var awaitEvents = (http, queue) => raceFirst2(pollUntilAnswered(http, queue), pollUntilAnswered(http, queue.renderings).pipe(ignore2, andThen2(never2)));
 var renderedMessageEventSchema = Struct({
   id: Int,
   type: Literal2("message"),
   message: Struct({ id: Int, content: String7 })
 });
 var decodeRenderedMessageEvent = decodeUnknownOption2(renderedMessageEventSchema);
+var queuedEventSchema = Struct({ id: Int, type: String7 });
+var decodeQueuedEvent = decodeUnknownOption2(queuedEventSchema);
 var takeRenderings = (http, position, messageIds) => http.get("/events", eventsResponseSchema, {
   queue_id: position.queueId,
   last_event_id: position.lastEventId,
   dont_block: true
 }).pipe(map6((res) => {
   const rendered = filterMap(res.events, fromPredicateOption(decodeRenderedMessageEvent));
-  const lastAskedAbout = findLast(rendered, (e) => messageIds.has(e.message.id));
+  const askedThrough = findLast(rendered, (e) => messageIds.has(e.message.id)).pipe(match({ onNone: () => position.lastEventId, onSome: (e) => e.id }));
+  const doneWith = takeWhile(filterMap(res.events, fromPredicateOption(decodeQueuedEvent)), (e) => e.id <= askedThrough || e.type !== "message");
   return {
     byMessageId: new Map(rendered.map((e) => [e.message.id, e.message.content])),
-    next: match(lastAskedAbout, {
+    next: match(last(doneWith), {
       onNone: () => position,
       onSome: (e) => ({ ...position, lastEventId: e.id })
     })
