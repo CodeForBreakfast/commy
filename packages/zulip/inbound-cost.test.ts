@@ -933,7 +933,8 @@ effectTest(
   () =>
     Effect.gen(function* () {
       const listed = yield* Ref.make<ReadonlyArray<object>>([])
-      const listing = yield* Ref.make<'served' | 'refused' | 'stale'>('served')
+      const listing = yield* Ref.make<'served' | 'refused' | 'slowly refused' | 'stale'>('served')
+      const readUnderWay = yield* Ref.make(false)
       const pending = yield* Ref.make(Option.none<RealmAction>())
       const { realm, heard } = yield* startFleet(1, {
         afterRequest: runAfterNextRegistration(pending),
@@ -943,6 +944,12 @@ effectTest(
             const as = yield* Ref.get(listing)
             if (as === 'served') return Option.none()
             if (as === 'refused') return Option.some(credentialRejected())
+            if (as === 'slowly refused') {
+              yield* Ref.set(readUnderWay, true)
+              yield* Effect.sleep(SLOW_READ)
+              yield* Ref.set(readUnderWay, false)
+              return Option.some(credentialRejected())
+            }
             return Option.some(
               Response.json({ result: 'success', msg: '', members: yield* Ref.get(listed) }),
             )
@@ -974,14 +981,21 @@ effectTest(
       yield* TestClock.adjust(LONG_ENOUGH_TO_CATCH_UP)
       expect(yield* mentionedAfter(Duration.seconds(1), '@**Robert**')).toEqual(['Bob (human)'])
       yield* realm.addUser('Dana', 'human')
+      yield* Ref.set(listing, 'slowly refused')
+      yield* TestClock.adjust(Duration.minutes(1))
+      yield* mentionedAfter(SOON_AFTER_THE_LOSS, 'asks again')
+      expect(yield* Ref.get(readUnderWay)).toBe(true)
+      yield* realm.addUser('Erin', 'human')
       yield* TestClock.adjust(Duration.seconds(1))
+      expect(yield* Ref.get(readUnderWay)).toBe(true)
+      yield* TestClock.adjust(SLOW_READ)
+      expect(yield* Ref.get(readUnderWay)).toBe(false)
 
       yield* Ref.set(listing, 'stale')
-      yield* mentionedAfter(Duration.minutes(3), 'asks again')
-      expect(yield* mentionedAfter(Duration.seconds(1), '@**Robert** @**Dana**')).toEqual([
-        'Robert (human)',
-        'Dana (human)',
-      ])
+      yield* mentionedAfter(Duration.minutes(3), 'asks once more')
+      expect(yield* mentionedAfter(Duration.seconds(1), '@**Robert** @**Dana** @**Erin**')).toEqual(
+        ['Robert (human)', 'Dana (human)', 'Erin (human)'],
+      )
     }),
   { layer: QUIET_TEST_CLOCK },
 )
