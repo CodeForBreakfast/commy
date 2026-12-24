@@ -33522,6 +33522,12 @@ var processSingleEvent = (evt, directory, renderedFor, config, seatHttp) => {
   }
   return succeed7([]);
 };
+var usersCurrentFor = (queueId, users) => ({
+  users,
+  standing: UsersStanding.CurrentFor({ queueId }),
+  heard: { queueId, changes: [] }
+});
+var changesHeardOn = (queueId, { heard }) => heard.queueId === queueId ? heard.changes : [];
 var UsersStanding = taggedEnum();
 var Arrival = taggedEnum();
 var messageIdOf = (event) => event.kind === "message-posted" || event.kind === "mention-received" ? some2(event.message.ref.id) : none2();
@@ -33563,7 +33569,7 @@ var inboxEvents = (config) => unwrap4(gen2(function* () {
   const usersRef = yield* make31(none2());
   const holdUsers = (held) => set5(usersRef, some2(held)).pipe(as2(held));
   const readUsers = config.resolveDirectory().pipe(map6(({ byId }) => byId));
-  const takeUpUsersRead = (held, { queueId, read, heardSince }) => gen2(function* () {
+  const takeUpUsersRead = (held, { queueId, read }) => gen2(function* () {
     if (read.pollUnsafe() === undefined)
       return held;
     const answer = yield* join(read);
@@ -33571,32 +33577,31 @@ var inboxEvents = (config) => unwrap4(gen2(function* () {
       yield* logInfo(`commy zulip events: user list not read for queue_id=${queueId}, going by the one held: ${describeError(answer.failure)}`);
       const now = yield* currentTimeMillis2;
       return yield* holdUsers({
-        users: held.users,
+        ...held,
         standing: UsersStanding.Unread({
           readAgainAt: now + toMillis(USERS_READ_SPACING)
         })
       });
     }
-    const users = yield* reduce3(heardSince, () => answer.success, afterUserChange);
-    return yield* holdUsers({ users, standing: UsersStanding.CurrentFor({ queueId }) });
+    const users = yield* reduce3(changesHeardOn(queueId, held), () => answer.success, afterUserChange);
+    return yield* holdUsers(usersCurrentFor(queueId, users));
   });
-  const readUsersAnew = (users, queueId) => gen2(function* () {
+  const readUsersAnew = (held, queueId) => gen2(function* () {
     const read = yield* readUsers.pipe(result2, forkIn2(streamScope));
-    const standing = UsersStanding.BeingRead({ queueId, read, heardSince: [] });
-    const held = yield* holdUsers({ users, standing });
+    const standing = UsersStanding.BeingRead({ queueId, read });
+    const reading = yield* holdUsers({ ...held, standing });
     yield* await_(read).pipe(timeoutOption2(HOLD_LIVE_FOR));
-    return yield* takeUpUsersRead(held, standing);
+    return yield* takeUpUsersRead(reading, standing);
   });
   const usersAsOf = (queueId, catchUp) => gen2(function* () {
     const current = yield* get7(usersRef);
     if (isNone2(current)) {
-      const users = yield* readUsers;
-      return yield* holdUsers({ users, standing: UsersStanding.CurrentFor({ queueId }) });
+      return yield* holdUsers(usersCurrentFor(queueId, yield* readUsers));
     }
     const held = current.value;
     if (isSome2(catchUp))
       return held;
-    const readAnew = readUsersAnew(held.users, queueId);
+    const readAnew = readUsersAnew(held, queueId);
     return yield* UsersStanding.$match(held.standing, {
       CurrentFor: (standing) => standing.queueId === queueId ? succeed7(held) : readAnew,
       BeingRead: (standing) => standing.queueId === queueId ? takeUpUsersRead(held, standing) : interrupt3(standing.read).pipe(andThen2(readAnew)),
@@ -33604,13 +33609,13 @@ var inboxEvents = (config) => unwrap4(gen2(function* () {
     });
   });
   const recordUserChange = (queueId, catchUp, evt) => gen2(function* () {
-    const { users, standing } = yield* usersAsOf(queueId, catchUp);
-    yield* holdUsers({
-      users: yield* afterUserChange(users, evt),
-      standing: standing._tag === "BeingRead" ? UsersStanding.BeingRead({
-        ...standing,
-        heardSince: append(standing.heardSince, evt)
-      }) : standing
+    const held = yield* usersAsOf(queueId, catchUp);
+    const users = yield* afterUserChange(held.users, evt);
+    const isCurrent = held.standing._tag === "CurrentFor" && held.standing.queueId === queueId;
+    yield* holdUsers(isCurrent ? usersCurrentFor(queueId, users) : {
+      ...held,
+      users,
+      heard: { queueId, changes: append(changesHeardOn(queueId, held), evt) }
     });
   });
   const renderingsBeside = (queue, events) => queueHttp.pipe(flatMap4((http) => takeRenderings(http, queue.renderings, messageIdsIn(events)).pipe(asSome2, catchIf2((e) => e._tag === "ZulipApiError" && isQueueGone(e), () => succeedNone2))));

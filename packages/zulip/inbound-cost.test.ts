@@ -767,13 +767,18 @@ const SLOW_READ = Duration.minutes(1)
 /** One listening seat that knows Bob and Carol, in a realm that can be slow to send its user list. */
 const seatSlowToReadUsers = Effect.gen(function* () {
   const slow = yield* Ref.make(false)
+  const underWay = yield* Ref.make(0)
+  const slowly = Ref.update(underWay, (n) => n + 1).pipe(
+    Effect.andThen(Effect.sleep(SLOW_READ)),
+    Effect.ensuring(Ref.update(underWay, (n) => n - 1)),
+  )
   const pending = yield* Ref.make(Option.none<RealmAction>())
   const fleet = yield* startFleet(1, {
     afterRequest: (realm, request) =>
       runAfterNextRegistration(pending)(realm, request).pipe(
         Effect.andThen(Ref.get(slow)),
         Effect.flatMap((isSlow) =>
-          isSlow && isRequest(request, 'GET', '/users') ? Effect.sleep(SLOW_READ) : Effect.void,
+          isSlow && isRequest(request, 'GET', '/users') ? slowly : Effect.void,
         ),
       ),
   })
@@ -792,7 +797,15 @@ const seatSlowToReadUsers = Effect.gen(function* () {
     bob,
     carol,
     mentionedAfter,
+    /** Who a message mentions, as the seat hears it without any time passing. */
+    mentionedAtOnce: (body: string) =>
+      realm
+        .post(CHANNEL, body)
+        .pipe(Effect.andThen(everySeatHears(fleet, body, isPosted(body))), Effect.map(mentionedIn)),
     slowDown: Ref.set(slow, true),
+    speedUp: Ref.set(slow, false),
+    /** The slow reads of the user list the seat has yet to hear back from. */
+    readsUnderWay: Ref.get(underWay),
     /** Expires the seat's raw queue and renames a user before it has another. */
     loseQueueWhileRenaming: (userId: number, name: string) =>
       Ref.set(
@@ -821,6 +834,7 @@ effectTest(
       expect(yield* seat.mentionedAfter(SOON_AFTER_THE_LOSS, '@**Robert**')).toEqual([
         'Bob (human)',
       ])
+      yield* seat.realm.renameUser(seat.carol, 'Caro')
       yield* seat.realm.renameUser(seat.carol, 'Caroline')
       expect(yield* seat.mentionedAfter(Duration.seconds(1), '@**Caroline**')).toEqual([
         'Caroline (human)',
@@ -853,6 +867,120 @@ effectTest(
       expect(yield* seat.mentionedAfter(Duration.seconds(1), '@**Robert** @**Caroline**')).toEqual([
         'Robert (human)',
         'Caroline (human)',
+      ])
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
+effectTest(
+  'a seat whose user list arrives promptly goes by it from the first live message after a loss',
+  () =>
+    Effect.gen(function* () {
+      const seat = yield* seatSlowToReadUsers
+      yield* seat.loseQueueWhileRenaming(seat.bob, 'Robert')
+      yield* seat.caughtUp
+      expect(yield* seat.mentionedAtOnce('@**Robert**')).toEqual(['Robert (human)'])
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
+effectTest(
+  'a seat that loses a second queue while it reads the user list goes by a new read alone',
+  () =>
+    Effect.gen(function* () {
+      const seat = yield* seatSlowToReadUsers
+      yield* seat.loseQueueWhileRenaming(seat.bob, 'Robert')
+      yield* seat.caughtUp
+      yield* seat.slowDown
+      yield* seat.mentionedAfter(SOON_AFTER_THE_LOSS, 'starts the read')
+      expect(yield* seat.readsUnderWay).toBe(1)
+      yield* seat.realm.renameUser(seat.carol, 'Caro')
+      expect(yield* seat.mentionedAtOnce('@**Caro**')).toEqual(['Caro (human)'])
+      yield* seat.speedUp
+      yield* seat.loseQueueWhileRenaming(seat.carol, 'Caroline')
+      yield* seat.caughtUp
+      expect(yield* seat.mentionedAtOnce('@**Robert** @**Caroline**')).toEqual([
+        'Robert (human)',
+        'Caroline (human)',
+      ])
+      expect(yield* seat.readsUnderWay).toBe(0)
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
+effectTest(
+  'a seat that stops listening while it reads the user list gives up the read',
+  () =>
+    Effect.gen(function* () {
+      const seat = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const listening = yield* seatSlowToReadUsers
+          yield* listening.loseQueueWhileRenaming(listening.bob, 'Robert')
+          yield* listening.caughtUp
+          yield* listening.slowDown
+          yield* listening.mentionedAfter(SOON_AFTER_THE_LOSS, 'starts the read')
+          expect(yield* listening.readsUnderWay).toBe(1)
+          return listening
+        }),
+      )
+      expect(yield* seat.readsUnderWay).toBe(0)
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
+effectTest(
+  'a seat refused the user list asks again, and keeps who joined meanwhile if the list lacks them',
+  () =>
+    Effect.gen(function* () {
+      const listed = yield* Ref.make<ReadonlyArray<object>>([])
+      const listing = yield* Ref.make<'served' | 'refused' | 'stale'>('served')
+      const pending = yield* Ref.make(Option.none<RealmAction>())
+      const { realm, heard } = yield* startFleet(1, {
+        afterRequest: runAfterNextRegistration(pending),
+        refusal: (request) =>
+          Effect.gen(function* () {
+            if (!isRequest(request, 'GET', '/users')) return Option.none()
+            const as = yield* Ref.get(listing)
+            if (as === 'served') return Option.none()
+            if (as === 'refused') return Option.some(credentialRejected())
+            return Option.some(
+              Response.json({ result: 'success', msg: '', members: yield* Ref.get(listed) }),
+            )
+          }),
+      })
+      const mentionedAfter = (wait: Duration.Duration, body: string) =>
+        realm.post(CHANNEL, body).pipe(
+          Effect.andThen(TestClock.adjust(wait)),
+          Effect.andThen(Effect.forEach(heard, (seat) => Queue.clear(seat))),
+          Effect.map((events) => mentionedIn(events.flat())),
+        )
+      const bob = yield* realm.addUser('Bob', 'human')
+      yield* mentionedAfter(Duration.seconds(1), 'hello')
+      yield* Ref.set(listed, [
+        {
+          user_id: bob,
+          email: 'bob@example.com',
+          full_name: 'Robert',
+          is_bot: false,
+          is_active: true,
+        },
+      ])
+      yield* Ref.set(listing, 'refused')
+      yield* Ref.set(
+        pending,
+        Option.some((inRealm: InProcessRealm) => inRealm.renameUser(bob, 'Robert')),
+      )
+      yield* realm.expireQueues('raw')
+      yield* TestClock.adjust(LONG_ENOUGH_TO_CATCH_UP)
+      expect(yield* mentionedAfter(Duration.seconds(1), '@**Robert**')).toEqual(['Bob (human)'])
+      yield* realm.addUser('Dana', 'human')
+      yield* TestClock.adjust(Duration.seconds(1))
+
+      yield* Ref.set(listing, 'stale')
+      yield* mentionedAfter(Duration.minutes(3), 'asks again')
+      expect(yield* mentionedAfter(Duration.seconds(1), '@**Robert** @**Dana**')).toEqual([
+        'Robert (human)',
+        'Dana (human)',
       ])
     }),
   { layer: QUIET_TEST_CLOCK },

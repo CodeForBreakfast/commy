@@ -824,7 +824,22 @@ interface CatchUp {
 interface HeldUsers {
   readonly users: UsersById
   readonly standing: UsersStanding
+  /**
+   * The user changes heard on a queue whose own read is still owed. That read
+   * may predate them, or come from a cache that does.
+   */
+  readonly heard: { readonly queueId: string; readonly changes: ReadonlyArray<EventEnvelope> }
 }
+
+const usersCurrentFor = (queueId: string, users: UsersById): HeldUsers => ({
+  users,
+  standing: UsersStanding.CurrentFor({ queueId }),
+  heard: { queueId, changes: [] },
+})
+
+/** An earlier queue's changes may be older than a read made since, so they are left out. */
+const changesHeardOn = (queueId: string, { heard }: HeldUsers): ReadonlyArray<EventEnvelope> =>
+  heard.queueId === queueId ? heard.changes : []
 
 /** How far the users a seat holds can be relied on. */
 type UsersStanding = Data.TaggedEnum<{
@@ -833,8 +848,6 @@ type UsersStanding = Data.TaggedEnum<{
   BeingRead: {
     readonly queueId: string
     readonly read: Fiber.Fiber<Result.Result<UsersById, ZulipApiError | Schema.SchemaError>>
-    /** Changes heard since the read began, which its answer may predate. */
-    readonly heardSince: ReadonlyArray<EventEnvelope>
   }
   /** The last read failed, and is not tried again before this time in epoch milliseconds. */
   Unread: { readonly readAgainAt: number }
@@ -1015,7 +1028,7 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
 
       const takeUpUsersRead = (
         held: HeldUsers,
-        { queueId, read, heardSince }: Data.TaggedEnum.Value<UsersStanding, 'BeingRead'>,
+        { queueId, read }: Data.TaggedEnum.Value<UsersStanding, 'BeingRead'>,
       ): Effect.Effect<HeldUsers, Schema.SchemaError> =>
         Effect.gen(function* () {
           if (read.pollUnsafe() === undefined) return held
@@ -1026,23 +1039,27 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
             )
             const now = yield* Clock.currentTimeMillis
             return yield* holdUsers({
-              users: held.users,
+              ...held,
               standing: UsersStanding.Unread({
                 readAgainAt: now + Duration.toMillis(USERS_READ_SPACING),
               }),
             })
           }
-          const users = yield* Effect.reduce(heardSince, () => answer.success, afterUserChange)
-          return yield* holdUsers({ users, standing: UsersStanding.CurrentFor({ queueId }) })
+          const users = yield* Effect.reduce(
+            changesHeardOn(queueId, held),
+            () => answer.success,
+            afterUserChange,
+          )
+          return yield* holdUsers(usersCurrentFor(queueId, users))
         })
 
-      const readUsersAnew = (users: UsersById, queueId: string) =>
+      const readUsersAnew = (held: HeldUsers, queueId: string) =>
         Effect.gen(function* () {
           const read = yield* readUsers.pipe(Effect.result, Effect.forkIn(streamScope))
-          const standing = UsersStanding.BeingRead({ queueId, read, heardSince: [] })
-          const held = yield* holdUsers({ users, standing })
+          const standing = UsersStanding.BeingRead({ queueId, read })
+          const reading = yield* holdUsers({ ...held, standing })
           yield* Fiber.await(read).pipe(Effect.timeoutOption(HOLD_LIVE_FOR))
-          return yield* takeUpUsersRead(held, standing)
+          return yield* takeUpUsersRead(reading, standing)
         })
 
       /**
@@ -1058,12 +1075,11 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
         Effect.gen(function* () {
           const current = yield* Ref.get(usersRef)
           if (Option.isNone(current)) {
-            const users = yield* readUsers
-            return yield* holdUsers({ users, standing: UsersStanding.CurrentFor({ queueId }) })
+            return yield* holdUsers(usersCurrentFor(queueId, yield* readUsers))
           }
           const held = current.value
           if (Option.isSome(catchUp)) return held
-          const readAnew = readUsersAnew(held.users, queueId)
+          const readAnew = readUsersAnew(held, queueId)
           return yield* UsersStanding.$match(held.standing, {
             CurrentFor: (standing) =>
               standing.queueId === queueId ? Effect.succeed(held) : readAnew,
@@ -1084,17 +1100,18 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
         evt: EventEnvelope,
       ) =>
         Effect.gen(function* () {
-          const { users, standing } = yield* usersAsOf(queueId, catchUp)
-          yield* holdUsers({
-            users: yield* afterUserChange(users, evt),
-            standing:
-              standing._tag === 'BeingRead'
-                ? UsersStanding.BeingRead({
-                    ...standing,
-                    heardSince: Arr.append(standing.heardSince, evt),
-                  })
-                : standing,
-          })
+          const held = yield* usersAsOf(queueId, catchUp)
+          const users = yield* afterUserChange(held.users, evt)
+          const isCurrent = held.standing._tag === 'CurrentFor' && held.standing.queueId === queueId
+          yield* holdUsers(
+            isCurrent
+              ? usersCurrentFor(queueId, users)
+              : {
+                  ...held,
+                  users,
+                  heard: { queueId, changes: Arr.append(changesHeardOn(queueId, held), evt) },
+                },
+          )
         })
 
       /** None when the realm no longer holds the rendering queue. */
