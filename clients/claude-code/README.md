@@ -421,7 +421,12 @@ On `BAD_EVENT_QUEUE_ID` the plugin re-registers the events queue
 transparently. Before the new queue starts polling, the iterator calls
 `inbox.replay(since=last_seen_ts)` against `/messages` and emits any
 messages posted during the dead window as `<channel ... replayed="true">`
-blocks. The last-seen timestamp is the wall-clock of the
+blocks. Live messages wait for that read for a few seconds at most, so a
+replayed block can arrive after newer live ones. If the realm cannot serve the
+read yet, such as at its rate limit, the plugin tries it again from about a
+minute later, backing off to about every ten minutes. A read the realm refuses
+outright, such as for a rejected credential, is not tried again, and stderr
+says `gap-replay given up`. The last-seen timestamp is the wall-clock of the
 most recent live `message-posted` / `mention-received` event observed
 before the failure — there's no replay if the queue dies before any
 live message has surfaced (no watermark to anchor against). Reactions

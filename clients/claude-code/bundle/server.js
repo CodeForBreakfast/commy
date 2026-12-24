@@ -13014,6 +13014,7 @@ var matchEffect2 = /* @__PURE__ */ dual(2, (self, options) => matchCauseEffect(s
 
 // node_modules/.bun/effect@4.2.1/node_modules/effect/dist/Schedule.js
 var TypeId7 = "~effect/Schedule";
+var randomNext = /* @__PURE__ */ Random.useSync((random) => random.nextDoubleUnsafe());
 var CurrentMetadata = /* @__PURE__ */ Reference("effect/Schedule/CurrentMetadata", {
   defaultValue: /* @__PURE__ */ constant({
     input: undefined,
@@ -13113,6 +13114,20 @@ var exponential = (base, factor = 2) => {
     return succeed3([duration, duration]);
   }));
 };
+var modifyDelay = /* @__PURE__ */ dual(2, (self, f) => fromStep(map4(toStep(self), (step) => {
+  const meta = metadataFn();
+  return (now, input) => flatMap3(step(now, input), ([output, duration]) => map4(f({
+    ...meta(now, input),
+    output,
+    duration
+  }), (replacement) => [output, fromInputUnsafe(replacement)]));
+})));
+var jittered = (self) => modifyDelay(self, ({
+  duration
+}) => map4(randomNext, (random) => {
+  const millis2 = toMillis(duration);
+  return millis(millis2 * 0.8 * (1 - random) + millis2 * 1.2 * random);
+}));
 var passthrough = (self) => fromStep(map4(toStep(self), (step) => (now, input) => matchEffect2(step(now, input), {
   onSuccess: (result) => succeed3([input, result[1]]),
   onFailure: failCause,
@@ -13212,7 +13227,6 @@ var transposeOption2 = transposeOption;
 var flatMap4 = flatMap3;
 var andThen2 = andThen;
 var tap2 = tap;
-var result2 = result;
 var option2 = option;
 var exit2 = exit;
 var map6 = map4;
@@ -14994,6 +15008,14 @@ var fromPredicate = (self, predicate) => {
   }
   return makeImpl(result);
 };
+var union2 = (self, that) => {
+  const map = keyMap(self);
+  let result = map;
+  for (const value of that) {
+    result = set(result, value, true);
+  }
+  return makeImpl(result);
+};
 var filter7 = (self, predicate) => fromPredicate(self, predicate);
 var some4 = (self, predicate) => {
   for (const value of self) {
@@ -15019,6 +15041,7 @@ var add3 = /* @__PURE__ */ dual(2, add2);
 var has5 = /* @__PURE__ */ dual(2, has4);
 var remove6 = /* @__PURE__ */ dual(2, remove5);
 var size4 = size3;
+var union3 = /* @__PURE__ */ dual(2, union2);
 var filter8 = /* @__PURE__ */ dual(2, filter7);
 var some5 = /* @__PURE__ */ dual(2, some4);
 
@@ -16764,7 +16787,7 @@ function struct(fields, checks, annotations) {
 function getAST(self) {
   return self.ast;
 }
-function union3(members, options, checks) {
+function union4(members, options, checks) {
   return new Union(members.map(getAST), options, undefined, checks);
 }
 function structWithRest(ast, records) {
@@ -18583,16 +18606,16 @@ function makeUnion(ast, members) {
     members,
     mapMembers(f, options) {
       const members = f(this.members);
-      return makeUnion(union3(members, this.ast.options, options?.unsafePreserveChecks ? this.ast.checks : undefined), members);
+      return makeUnion(union4(members, this.ast.options, options?.unsafePreserveChecks ? this.ast.checks : undefined), members);
     }
   });
 }
 function Union2(members, options) {
-  return makeUnion(union3(members, options, undefined), members);
+  return makeUnion(union4(members, options, undefined), members);
 }
 function Literals(literals) {
   const members = literals.map(Literal2);
-  return make19(union3(members, undefined, undefined), {
+  return make19(union4(members, undefined, undefined), {
     literals,
     members,
     mapMembers(f) {
@@ -21070,7 +21093,7 @@ var step = (compiled, states, name) => {
     globstar: closure(compiled.nodes, viaGlobstar)
   };
 };
-var union4 = (step) => {
+var union5 = (step) => {
   if (step.globstar.size === 0) {
     return step.explicit;
   }
@@ -21146,7 +21169,7 @@ var incremental = (compiled) => {
   }
   return {
     initial: compiled.initial,
-    step: (states, name) => union4(step(compiled, states, name)),
+    step: (states, name) => union5(step(compiled, states, name)),
     stepExplicit: (states, name) => step(compiled, states, name).explicit,
     accepts: (states, directory) => accepts(compiled, states, directory),
     matchesBelow: (states) => canDescend(compiled, states),
@@ -21228,7 +21251,7 @@ var compileAbsolute = (input) => {
   }
   const root = input.startsWith("/") ? "/" : input.slice(0, 3);
   const compiled = compile2([input], false);
-  const states = union4(step(compiled, compiled.initial, root === "/" ? "" : root));
+  const states = union5(step(compiled, compiled.initial, root === "/" ? "" : root));
   return {
     root,
     matcher: pathMatcher(fromNodes(compiled.nodes, new Set(states), false)),
@@ -22434,7 +22457,7 @@ var discriminatorsExhaustive = (field) => (fields) => {
 };
 var tag2 = /* @__PURE__ */ discriminator("_tag");
 var orElse2 = (f) => (self) => {
-  const toResult = result3(self);
+  const toResult = result2(self);
   if (isResult2(toResult)) {
     return toResult._tag === "Success" ? toResult.success : f(toResult.failure);
   }
@@ -22444,7 +22467,7 @@ var orElse2 = (f) => (self) => {
     return isSuccess2(a) ? a.success : forwardArgs ? f(a.failure, ...args) : f(a.failure);
   };
 };
-var result3 = (self) => {
+var result2 = (self) => {
   if (self._tag === "ValueMatcher") {
     return self.value;
   }
@@ -22473,7 +22496,7 @@ var result3 = (self) => {
 };
 var getExhaustiveAbsurdErrorMessage = "effect/match/Match/exhaustive: absurd";
 var exhaustive = (self) => {
-  const toResult = result3(self);
+  const toResult = result2(self);
   if (isResult2(toResult)) {
     if (isSuccess2(toResult)) {
       return toResult.success;
@@ -29908,7 +29931,7 @@ var ZodType = /* @__PURE__ */ $constructor("ZodType", (inst, def) => {
     return array2(this);
   },
   or(arg) {
-    return union5([this, arg]);
+    return union6([this, arg]);
   },
   and(arg) {
     return intersection2(this, arg);
@@ -30465,7 +30488,7 @@ var ZodUnion = /* @__PURE__ */ $constructor("ZodUnion", (inst, def) => {
   inst._zod.processJSONSchema = (ctx, json, params) => unionProcessor(inst, ctx, json, params);
   inst.options = def.options;
 });
-function union5(options, params) {
+function union6(options, params) {
   return new ZodUnion({
     type: "union",
     options,
@@ -30782,7 +30805,7 @@ var SUPPORTED_PROTOCOL_VERSIONS = [LATEST_PROTOCOL_VERSION, "2025-06-18", "2025-
 var RELATED_TASK_META_KEY = "io.modelcontextprotocol/related-task";
 var JSONRPC_VERSION = "2.0";
 var AssertObjectSchema = custom((v) => v !== null && (typeof v === "object" || typeof v === "function"));
-var ProgressTokenSchema = union5([string4(), number4().int()]);
+var ProgressTokenSchema = union6([string4(), number4().int()]);
 var CursorSchema = string4();
 var TaskCreationParamsSchema = looseObject({
   ttl: number4().optional(),
@@ -30819,7 +30842,7 @@ var NotificationSchema = object({
 var ResultSchema = looseObject({
   _meta: RequestMetaSchema.optional()
 });
-var RequestIdSchema = union5([string4(), number4().int()]);
+var RequestIdSchema = union6([string4(), number4().int()]);
 var JSONRPCRequestSchema = object({
   jsonrpc: literal(JSONRPC_VERSION),
   id: RequestIdSchema,
@@ -30858,13 +30881,13 @@ var JSONRPCErrorResponseSchema = object({
   })
 }).strict();
 var isJSONRPCErrorResponse = (value) => JSONRPCErrorResponseSchema.safeParse(value).success;
-var JSONRPCMessageSchema = union5([
+var JSONRPCMessageSchema = union6([
   JSONRPCRequestSchema,
   JSONRPCNotificationSchema,
   JSONRPCResultResponseSchema,
   JSONRPCErrorResponseSchema
 ]);
-var JSONRPCResponseSchema = union5([JSONRPCResultResponseSchema, JSONRPCErrorResponseSchema]);
+var JSONRPCResponseSchema = union6([JSONRPCResultResponseSchema, JSONRPCErrorResponseSchema]);
 var EmptyResultSchema = ResultSchema.strict();
 var CancelledNotificationParamsSchema = NotificationsParamsSchema.extend({
   requestId: RequestIdSchema.optional(),
@@ -31009,7 +31032,7 @@ var TaskStatusSchema = _enum(["working", "input_required", "completed", "failed"
 var TaskSchema = object({
   taskId: string4(),
   status: TaskStatusSchema,
-  ttl: union5([number4(), _null3()]),
+  ttl: union6([number4(), _null3()]),
   createdAt: string4(),
   lastUpdatedAt: string4(),
   pollInterval: optional3(number4()),
@@ -31115,7 +31138,7 @@ var ReadResourceRequestSchema = RequestSchema.extend({
   params: ReadResourceRequestParamsSchema
 });
 var ReadResourceResultSchema = ResultSchema.extend({
-  contents: array2(union5([TextResourceContentsSchema, BlobResourceContentsSchema]))
+  contents: array2(union6([TextResourceContentsSchema, BlobResourceContentsSchema]))
 });
 var ResourceListChangedNotificationSchema = NotificationSchema.extend({
   method: literal("notifications/resources/list_changed"),
@@ -31193,14 +31216,14 @@ var ToolUseContentSchema = object({
 });
 var EmbeddedResourceSchema = object({
   type: literal("resource"),
-  resource: union5([TextResourceContentsSchema, BlobResourceContentsSchema]),
+  resource: union6([TextResourceContentsSchema, BlobResourceContentsSchema]),
   annotations: AnnotationsSchema.optional(),
   _meta: record2(string4(), unknown2()).optional()
 });
 var ResourceLinkSchema = ResourceSchema.extend({
   type: literal("resource_link")
 });
-var ContentBlockSchema = union5([
+var ContentBlockSchema = union6([
   TextContentSchema,
   ImageContentSchema,
   AudioContentSchema,
@@ -31324,7 +31347,7 @@ var SamplingMessageContentBlockSchema = discriminatedUnion("type", [
 ]);
 var SamplingMessageSchema = object({
   role: RoleSchema,
-  content: union5([SamplingMessageContentBlockSchema, array2(SamplingMessageContentBlockSchema)]),
+  content: union6([SamplingMessageContentBlockSchema, array2(SamplingMessageContentBlockSchema)]),
   _meta: record2(string4(), unknown2()).optional()
 });
 var CreateMessageRequestParamsSchema = TaskAugmentedRequestParamsSchema.extend({
@@ -31353,7 +31376,7 @@ var CreateMessageResultWithToolsSchema = ResultSchema.extend({
   model: string4(),
   stopReason: optional3(_enum(["endTurn", "stopSequence", "maxTokens", "toolUse"]).or(string4())),
   role: RoleSchema,
-  content: union5([SamplingMessageContentBlockSchema, array2(SamplingMessageContentBlockSchema)])
+  content: union6([SamplingMessageContentBlockSchema, array2(SamplingMessageContentBlockSchema)])
 });
 var BooleanSchemaSchema = object({
   type: literal("boolean"),
@@ -31403,7 +31426,7 @@ var LegacyTitledEnumSchemaSchema = object({
   enumNames: array2(string4()).optional(),
   default: string4().optional()
 });
-var SingleSelectEnumSchemaSchema = union5([UntitledSingleSelectEnumSchemaSchema, TitledSingleSelectEnumSchemaSchema]);
+var SingleSelectEnumSchemaSchema = union6([UntitledSingleSelectEnumSchemaSchema, TitledSingleSelectEnumSchemaSchema]);
 var UntitledMultiSelectEnumSchemaSchema = object({
   type: literal("array"),
   title: string4().optional(),
@@ -31430,9 +31453,9 @@ var TitledMultiSelectEnumSchemaSchema = object({
   }),
   default: array2(string4()).optional()
 });
-var MultiSelectEnumSchemaSchema = union5([UntitledMultiSelectEnumSchemaSchema, TitledMultiSelectEnumSchemaSchema]);
-var EnumSchemaSchema = union5([LegacyTitledEnumSchemaSchema, SingleSelectEnumSchemaSchema, MultiSelectEnumSchemaSchema]);
-var PrimitiveSchemaDefinitionSchema = union5([EnumSchemaSchema, BooleanSchemaSchema, StringSchemaSchema, NumberSchemaSchema]);
+var MultiSelectEnumSchemaSchema = union6([UntitledMultiSelectEnumSchemaSchema, TitledMultiSelectEnumSchemaSchema]);
+var EnumSchemaSchema = union6([LegacyTitledEnumSchemaSchema, SingleSelectEnumSchemaSchema, MultiSelectEnumSchemaSchema]);
+var PrimitiveSchemaDefinitionSchema = union6([EnumSchemaSchema, BooleanSchemaSchema, StringSchemaSchema, NumberSchemaSchema]);
 var ElicitRequestFormParamsSchema = TaskAugmentedRequestParamsSchema.extend({
   mode: literal("form").optional(),
   message: string4(),
@@ -31448,7 +31471,7 @@ var ElicitRequestURLParamsSchema = TaskAugmentedRequestParamsSchema.extend({
   elicitationId: string4(),
   url: string4().url()
 });
-var ElicitRequestParamsSchema = union5([ElicitRequestFormParamsSchema, ElicitRequestURLParamsSchema]);
+var ElicitRequestParamsSchema = union6([ElicitRequestFormParamsSchema, ElicitRequestURLParamsSchema]);
 var ElicitRequestSchema = RequestSchema.extend({
   method: literal("elicitation/create"),
   params: ElicitRequestParamsSchema
@@ -31462,7 +31485,7 @@ var ElicitationCompleteNotificationSchema = NotificationSchema.extend({
 });
 var ElicitResultSchema = ResultSchema.extend({
   action: _enum(["accept", "decline", "cancel"]),
-  content: preprocess((val) => val === null ? undefined : val, record2(string4(), union5([string4(), number4(), boolean3(), array2(string4())])).optional())
+  content: preprocess((val) => val === null ? undefined : val, record2(string4(), union6([string4(), number4(), boolean3(), array2(string4())])).optional())
 });
 var ResourceTemplateReferenceSchema = object({
   type: literal("ref/resource"),
@@ -31473,7 +31496,7 @@ var PromptReferenceSchema = object({
   name: string4()
 });
 var CompleteRequestParamsSchema = BaseRequestParamsSchema.extend({
-  ref: union5([PromptReferenceSchema, ResourceTemplateReferenceSchema]),
+  ref: union6([PromptReferenceSchema, ResourceTemplateReferenceSchema]),
   argument: object({
     name: string4(),
     value: string4()
@@ -31509,7 +31532,7 @@ var RootsListChangedNotificationSchema = NotificationSchema.extend({
   method: literal("notifications/roots/list_changed"),
   params: NotificationsParamsSchema.optional()
 });
-var ClientRequestSchema = union5([
+var ClientRequestSchema = union6([
   PingRequestSchema,
   InitializeRequestSchema,
   CompleteRequestSchema,
@@ -31528,14 +31551,14 @@ var ClientRequestSchema = union5([
   ListTasksRequestSchema,
   CancelTaskRequestSchema
 ]);
-var ClientNotificationSchema = union5([
+var ClientNotificationSchema = union6([
   CancelledNotificationSchema,
   ProgressNotificationSchema,
   InitializedNotificationSchema,
   RootsListChangedNotificationSchema,
   TaskStatusNotificationSchema
 ]);
-var ClientResultSchema = union5([
+var ClientResultSchema = union6([
   EmptyResultSchema,
   CreateMessageResultSchema,
   CreateMessageResultWithToolsSchema,
@@ -31545,7 +31568,7 @@ var ClientResultSchema = union5([
   ListTasksResultSchema,
   CreateTaskResultSchema
 ]);
-var ServerRequestSchema = union5([
+var ServerRequestSchema = union6([
   PingRequestSchema,
   CreateMessageRequestSchema,
   ElicitRequestSchema,
@@ -31555,7 +31578,7 @@ var ServerRequestSchema = union5([
   ListTasksRequestSchema,
   CancelTaskRequestSchema
 ]);
-var ServerNotificationSchema = union5([
+var ServerNotificationSchema = union6([
   CancelledNotificationSchema,
   ProgressNotificationSchema,
   LoggingMessageNotificationSchema,
@@ -31566,7 +31589,7 @@ var ServerNotificationSchema = union5([
   TaskStatusNotificationSchema,
   ElicitationCompleteNotificationSchema
 ]);
-var ServerResultSchema = union5([
+var ServerResultSchema = union6([
   EmptyResultSchema,
   InitializeResultSchema,
   CompleteResultSchema,
@@ -33417,6 +33440,13 @@ var defaultRetrySchedule = min4([
   exponential(seconds(1)),
   spaced(seconds(30))
 ]);
+var catchUpRetrySchedule = min4([
+  exponential(minutes(1)),
+  spaced(minutes(10))
+]).pipe(jittered);
+var mayYetBeServed = ({ cause }) => cause instanceof ZulipApiError && (isTransientZulipError(cause) || cause.status >= 500);
+var HOLD_LIVE_FOR = seconds(5);
+var USERS_READ_SPACING = minutes(1);
 var RESUME_VERDICT_FALLBACK = seconds(60);
 var UNBOUND_IDLE_INTERVAL = seconds(5);
 var queuedMessageSchema = Struct({
@@ -33472,8 +33502,16 @@ var processSingleEvent = (evt, directory, renderedFor, config, seatHttp) => {
   }
   return succeed7([]);
 };
+var Arrival = taggedEnum();
+var messageIdOf = (event) => event.kind === "message-posted" || event.kind === "mention-received" ? some2(event.message.ref.id) : none2();
+var missedIn = (gap, read) => markReplayed(read.filter((event) => !exists(messageIdOf(event), (id) => has5(gap.heardLive, id))));
+var withHeardLive = (gap, events) => ({
+  ...gap,
+  heardLive: union3(gap.heardLive, fromIterable4(getSomes(events.map(messageIdOf))))
+});
 var inboxEvents = (config) => unwrap4(gen2(function* () {
   const watermark = config.watermarkStore ?? (yield* createWatermarkStore());
+  const streamScope = yield* scope2;
   const breadcrumb = yield* make31({
     consecutiveFailures: 0,
     needsBreadcrumb: false
@@ -33502,36 +33540,54 @@ var inboxEvents = (config) => unwrap4(gen2(function* () {
   const queueHttp = config.queueHttp ?? succeed7(config.http);
   const registerFreshQueue = queueHttp.pipe(flatMap4((http) => registerQueue(http, config.queueIdleTimeoutSecs)), tap2((q) => config.onQueueRegister?.(q) ?? void_3), tap2((q) => logInfo(`commy zulip events: registered queue_id=${q.queueId} last_event_id=${q.lastEventId}`)));
   const usersRef = yield* make31(none2());
-  const usersAsOf = (queueId) => get7(usersRef).pipe(map6(filter((held) => held.queueId === queueId)), flatMap4(match({
-    onSome: (held) => succeed7(held.users),
-    onNone: () => config.resolveDirectory().pipe(map6((directory) => directory.byId), tap2((users) => set5(usersRef, some2({ queueId, users }))))
-  })));
-  const recordUserChange = (queueId, evt) => usersAsOf(queueId).pipe(flatMap4((users) => afterUserChange(users, evt)), flatMap4((users) => set5(usersRef, some2({ queueId, users }))));
+  const readUsers = (queueId) => config.resolveDirectory().pipe(map6(({ byId }) => ({ queueId, users: byId, readAgainAt: 0 })), tap2((read) => set5(usersRef, some2(read))));
+  const keepUsers = (held) => currentTimeMillis2.pipe(map6((now) => ({
+    ...held,
+    readAgainAt: now + toMillis(USERS_READ_SPACING)
+  })), tap2((kept) => set5(usersRef, some2(kept))));
+  const usersAsOf = (queueId, catchUp) => gen2(function* () {
+    const current = yield* get7(usersRef);
+    if (isNone2(current))
+      return yield* readUsers(queueId);
+    const held = current.value;
+    if (held.queueId === queueId || isSome2(catchUp))
+      return held;
+    if ((yield* currentTimeMillis2) < held.readAgainAt)
+      return held;
+    return yield* readUsers(queueId).pipe(timeout2(HOLD_LIVE_FOR), catch_2((err) => logInfo(`commy zulip events: user list not read for queue_id=${queueId}, going by the one held: ${describeError(err)}`).pipe(andThen2(keepUsers(held)))));
+  });
+  const recordUserChange = (queueId, catchUp, evt) => usersAsOf(queueId, catchUp).pipe(flatMap4((held) => afterUserChange(held.users, evt).pipe(flatMap4((users) => set5(usersRef, some2({ ...held, users }))))));
   const renderingsBeside = (queue, events) => queueHttp.pipe(flatMap4((http) => takeRenderings(http, queue.renderings, messageIdsIn(events)).pipe(asSome2, catchIf2((e) => e._tag === "ZulipApiError" && isQueueGone(e), () => succeedNone2))));
   const withNewRenderingQueue = (queue) => queueHttp.pipe(flatMap4((http) => registerRenderingQueue(http, config.queueIdleTimeoutSecs)), tap2((renderings) => logInfo(`commy zulip events: replaced rendering queue_id=${queue.renderings.queueId} with queue_id=${renderings.queueId}`)), map6((renderings) => ({ ...queue, renderings })));
   const readRegistration = config.currentRegistration ?? succeedNone2;
   const handleBadQueue = (state) => gen2(function* () {
     yield* reportResume(false);
-    const since = yield* watermark.get();
+    const lastHeard = yield* watermark.get();
     const freshQueue = yield* registerFreshQueue;
-    const next = { ...state, queue: freshQueue };
-    if (config.replay === undefined || isNone2(since)) {
+    const next = { ...state, queue: freshQueue, catchUp: none2() };
+    yield* match(state.catchUp, {
+      onNone: () => void_3,
+      onSome: ({ fiber }) => interrupt3(fiber)
+    });
+    const owed = orElse(map(state.catchUp, ({ gap }) => gap), () => map(lastHeard, (since) => ({ since, heardLive: empty6() })));
+    if (config.replay === undefined || isNone2(owed)) {
       return [[], next];
     }
-    const gap = yield* result2(config.replay(since.value));
-    if (isFailure2(gap)) {
-      const err = gap.failure;
-      yield* logInfo(`commy zulip events: gap-replay failed after BAD_EVENT_QUEUE_ID (${err._tag}): ${err.message}`);
-      return [[], next];
-    }
-    return [markReplayed(gap.success), next];
+    const gap = owed.value;
+    const fiber = yield* config.replay(gap.since).pipe(tapError2((err) => logInfo(`commy zulip events: gap-replay failed after BAD_EVENT_QUEUE_ID (${err._tag}): ${err.message}`)), retry2({ schedule: catchUpRetrySchedule, while: mayYetBeServed }), catchTag2("InboxError", () => logWarning(`commy zulip events: gap-replay given up, messages since ts=${gap.since} may be missing`).pipe(as2([]))), forkIn2(streamScope));
+    const read = yield* join(fiber).pipe(timeoutOption2(HOLD_LIVE_FOR));
+    return match(read, {
+      onNone: () => [[], { ...next, catchUp: some2({ gap, fiber }) }],
+      onSome: (events) => [missedIn(gap, events), next]
+    });
   });
-  const step = (state) => gen2(function* () {
+  const adoptRegistration = (state) => gen2(function* () {
     const registration = yield* readRegistration;
     const adoption = filter(registration, (r) => !equals(some2(r.queueId), state.observedRegistrationQueueId));
     const observed = match(adoption, {
       onNone: () => state,
       onSome: (r) => ({
+        ...state,
         queue: r,
         observedRegistrationQueueId: some2(r.queueId)
       })
@@ -33540,20 +33596,31 @@ var inboxEvents = (config) => unwrap4(gen2(function* () {
       onNone: () => void_3,
       onSome: (r) => logInfo(`commy zulip events: adopted queue_id=${r.queueId} last_event_id=${r.lastEventId} replaced=${getOrElse(fromNullishOr(state.queue?.queueId), () => "none")}`)
     });
-    if (observed.queue === undefined) {
-      return [[], { ...observed, queue: yield* registerFreshQueue }];
+    return observed;
+  });
+  const pollOnce = (state) => gen2(function* () {
+    if (state.queue === undefined) {
+      return [[], { ...state, queue: yield* registerFreshQueue }];
     }
-    const currentQueue = observed.queue;
+    const currentQueue = state.queue;
     const seatHttp = yield* queueHttp;
-    const received = yield* awaitEvents(seatHttp, currentQueue);
+    const poll = awaitEvents(seatHttp, currentQueue).pipe(map6((events) => Arrival.Live({ events })));
+    const arrival = yield* match(state.catchUp, {
+      onNone: () => poll,
+      onSome: ({ gap, fiber }) => raceFirst2(join(fiber).pipe(map6((read) => Arrival.CaughtUp({ missed: missedIn(gap, read) }))), poll)
+    });
+    if (arrival._tag === "CaughtUp") {
+      return [arrival.missed, { ...state, catchUp: none2() }];
+    }
+    const received = arrival.events;
     yield* reportResume(true);
     if (isReadonlyArrayEmpty(received)) {
-      return [[], { ...observed, queue: currentQueue }];
+      return [[], { ...state, queue: currentQueue }];
     }
     const beside = yield* renderingsBeside(currentQueue, received);
     if (isNone2(beside)) {
       const queue = yield* withNewRenderingQueue(currentQueue);
-      return [[], { ...observed, queue }];
+      return [[], { ...state, queue }];
     }
     const renderings = beside.value;
     const renderedFor = renderedContentFrom(renderings, config.http);
@@ -33571,10 +33638,11 @@ var inboxEvents = (config) => unwrap4(gen2(function* () {
       if (evt.id > maxId)
         maxId = evt.id;
       if (evt.type === "realm_user") {
-        yield* recordUserChange(currentQueue.queueId, evt).pipe(catchTag2("SchemaError", (err) => skipWithLog(`commy zulip events: skipping event id=${evt.id} type=${evt.type}: ${err.message}`)));
+        yield* recordUserChange(currentQueue.queueId, state.catchUp, evt).pipe(catchTag2("SchemaError", (err) => skipWithLog(`commy zulip events: skipping event id=${evt.id} type=${evt.type}: ${err.message}`)));
         continue;
       }
-      const directory = directoryOfUsers(yield* usersAsOf(currentQueue.queueId));
+      const { users } = yield* usersAsOf(currentQueue.queueId, state.catchUp);
+      const directory = directoryOfUsers(users);
       mapped.push(...yield* processSingleEvent(evt, directory, renderedFor, config, seatHttp));
     }
     for (const ev of mapped) {
@@ -33593,7 +33661,11 @@ var inboxEvents = (config) => unwrap4(gen2(function* () {
     if (receivedIds.length > 0) {
       yield* logInfo(`commy zulip events: batch queue_id=${currentQueue.queueId} last_event_id=${currentQueue.lastEventId}->${maxId} received=${receivedIds.length} mapped=${mapped.length} ids=[${receivedIds.join(",")}]`);
     }
-    return [mapped, { ...observed, queue: drained }];
+    const catchUp = map(state.catchUp, ({ gap, fiber }) => ({
+      gap: withHeardLive(gap, mapped),
+      fiber
+    }));
+    return [mapped, { ...state, queue: drained, catchUp }];
   }).pipe(catchTag2("ZulipApiError", (e) => {
     if (isQueueGone(e))
       return handleBadQueue(state);
@@ -33603,11 +33675,13 @@ var inboxEvents = (config) => unwrap4(gen2(function* () {
     }
     return fail7(e);
   }), catchTag2("UnboundEphemeralSession", () => sleep2(UNBOUND_IDLE_INTERVAL).pipe(as2([[], state]))));
+  const step = (state) => flatMap4(adoptRegistration(state), pollOnce);
   const stepWithRetry = (state) => step(state).pipe(tapError2(recordTransientFailure), retry2(defaultRetrySchedule), tap2(([events]) => events.length > 0 ? recordRecovery : void_3), map6(([events, nextState]) => [events, some2(nextState)]), orDie2);
   const initialRegistration = yield* readRegistration;
   return paginate({
     queue: config.initialQueue,
-    observedRegistrationQueueId: map(initialRegistration, (r) => r.queueId)
+    observedRegistrationQueueId: map(initialRegistration, (r) => r.queueId),
+    catchUp: none2()
   }, stepWithRetry);
 }));
 
@@ -33851,15 +33925,16 @@ var isActiveOfKind = (kind) => (u) => u.is_active && (kind === "agent" ? u.is_bo
 var heldNarrowOf = (target) => isString(target) ? { channel: target, thread: none2() } : { channel: target.channel, thread: some2(target.thread) };
 var holdsChannel = (state, channelName) => some5(state.heldNarrows, (narrow) => narrow.channel === channelName);
 var streamIsListening = (state, channelName) => holdsChannel(state, channelName) || has5(state.newTopicsChannels, channelName);
-var observeNewTopic = (state, channelName, threadName) => {
-  const seen = get3(state.seenTopicsByChannel, channelName).pipe(getOrElse(() => empty6()));
-  if (has5(seen, threadName))
+var observeNewTopic = (state, channelName, threadName, ts) => {
+  const seen = get3(state.seenTopicsByChannel, channelName).pipe(getOrElse(() => empty4()));
+  if (exists(get3(seen, threadName), (earliest) => earliest <= ts)) {
     return [false, state];
+  }
   return [
     true,
     {
       ...state,
-      seenTopicsByChannel: set2(state.seenTopicsByChannel, channelName, add3(seen, threadName))
+      seenTopicsByChannel: set2(state.seenTopicsByChannel, channelName, set2(seen, threadName, ts))
     }
   ];
 };
@@ -34311,7 +34386,7 @@ var zulipAdapter = (config) => gen2(function* () {
           return [true, state];
         const [isFirstOfTopic, ticked] = match(thread, {
           onNone: () => [false, state],
-          onSome: (t) => observeNewTopic(state, cname, t.name)
+          onSome: (t) => observeNewTopic(state, cname, t.name, message.ts)
         });
         if (holdsChannel(state, cname))
           return [true, ticked];
@@ -36763,21 +36838,21 @@ var threadKey = (ref) => map(ref.thread, (thread) => threadKeyOf(ref.channel.nam
 var refMatches = (ref, intents) => has5(intents, channelKey(ref)) || exists(threadKey(ref), (tk) => has5(intents, tk));
 var createNarrowSet = () => {
   let intents = empty6();
-  let seenTopics = empty6();
+  let seenTopics = empty4();
   const pending = [];
   let recording = false;
-  const newTopicsMatches = (ref) => match(threadKey(ref), {
+  const newTopicsMatches = ({ ref, ts }) => match(threadKey(ref), {
     onNone: () => false,
     onSome: (tk) => {
       if (!has5(intents, newTopicsKey(ref)))
         return false;
-      if (has5(seenTopics, tk))
+      if (exists(get3(seenTopics, tk), (earliest) => earliest <= ts))
         return false;
-      seenTopics = add3(seenTopics, tk);
+      seenTopics = set2(seenTopics, tk, ts);
       return true;
     }
   });
-  const messagePostedMatches = (ref) => refMatches(ref, intents) || newTopicsMatches(ref);
+  const messagePostedMatches = (message) => refMatches(message.ref, intents) || newTopicsMatches(message);
   return {
     add: (intent) => {
       const key = intentKey(intent);
@@ -36807,7 +36882,7 @@ var createNarrowSet = () => {
       recording = false;
     },
     matches: (event, botIdentityId) => value4(event).pipe(discriminatorsExhaustive2("kind")({
-      "message-posted": (e) => messagePostedMatches(e.message.ref) || mentionsIdentity(e.message.mentions, botIdentityId),
+      "message-posted": (e) => messagePostedMatches(e.message) || mentionsIdentity(e.message.mentions, botIdentityId),
       "mention-received": (e) => refMatches(e.message.ref, intents) || mentionsIdentity(e.mentions, botIdentityId),
       "reaction-added": (e) => refMatches(e.target, intents),
       "reaction-removed": (e) => refMatches(e.target, intents)

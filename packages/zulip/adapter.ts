@@ -540,7 +540,11 @@ interface BoundState {
 interface InboxState {
   readonly heldNarrows: HashSet.HashSet<HeldNarrow>
   readonly newTopicsChannels: HashSet.HashSet<ChannelName>
-  readonly seenTopicsByChannel: HashMap.HashMap<ChannelName, HashSet.HashSet<ThreadName>>
+  /** When the earliest message observed in each topic was sent. */
+  readonly seenTopicsByChannel: HashMap.HashMap<
+    ChannelName,
+    HashMap.HashMap<ThreadName, TimestampType>
+  >
   readonly registration: Option.Option<EventQueueCursor>
 }
 
@@ -559,17 +563,21 @@ const holdsChannel = (state: InboxState, channelName: ChannelName): boolean =>
 const streamIsListening = (state: InboxState, channelName: ChannelName): boolean =>
   holdsChannel(state, channelName) || HashSet.has(state.newTopicsChannels, channelName)
 
-// Record (channelName, threadName) in the per-channel seen set, returning
-// whether this is the first observation of the topic and the next state.
+// Record a message sent at `ts` in the per-channel seen topics, returning
+// whether it is the first of the topic and the next state. A missed message can
+// arrive after a live reply to it, so an earlier one than any observed is first.
 const observeNewTopic = (
   state: InboxState,
   channelName: ChannelName,
   threadName: ThreadName,
+  ts: TimestampType,
 ): readonly [boolean, InboxState] => {
   const seen = HashMap.get(state.seenTopicsByChannel, channelName).pipe(
-    Option.getOrElse(() => HashSet.empty<ThreadName>()),
+    Option.getOrElse(() => HashMap.empty<ThreadName, TimestampType>()),
   )
-  if (HashSet.has(seen, threadName)) return [false, state]
+  if (Option.exists(HashMap.get(seen, threadName), (earliest) => earliest <= ts)) {
+    return [false, state]
+  }
   return [
     true,
     {
@@ -577,7 +585,7 @@ const observeNewTopic = (
       seenTopicsByChannel: HashMap.set(
         state.seenTopicsByChannel,
         channelName,
-        HashSet.add(seen, threadName),
+        HashMap.set(seen, threadName, ts),
       ),
     },
   ]
@@ -1952,7 +1960,7 @@ export const zulipAdapter = (
     const inboxRef = yield* SynchronizedRef.make<InboxState>({
       heldNarrows: HashSet.empty<HeldNarrow>(),
       newTopicsChannels: HashSet.empty<ChannelName>(),
-      seenTopicsByChannel: HashMap.empty<ChannelName, HashSet.HashSet<ThreadName>>(),
+      seenTopicsByChannel: HashMap.empty<ChannelName, HashMap.HashMap<ThreadName, TimestampType>>(),
       registration: Option.none(),
     })
     // Adapter-scoped so the cache outlives any single `events()`
@@ -2005,7 +2013,7 @@ export const zulipAdapter = (
             // does not re-fire topics already observed.
             const [isFirstOfTopic, ticked] = Option.match(thread, {
               onNone: () => [false, state] as const,
-              onSome: (t) => observeNewTopic(state, cname, t.name),
+              onSome: (t) => observeNewTopic(state, cname, t.name, message.ts),
             })
             if (holdsChannel(state, cname)) return [true, ticked]
             if (me !== undefined && mentionsIdentity(message.mentions, me.id)) {
