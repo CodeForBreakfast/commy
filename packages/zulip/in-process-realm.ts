@@ -62,7 +62,7 @@ export interface InProcessRealm {
   readonly url: RealmUrlType
   /** A member who may create bots, for the adapter's minter credentials. */
   readonly minter: { readonly email: BotEmailType; readonly apiKey: ApiKeyType }
-  /** A channel nobody is subscribed to, or the one already named so. */
+  /** A channel no seat is subscribed to, or the one already named so. */
   readonly addChannel: (
     name: string,
   ) => Effect.Effect<{ readonly streamId: number; readonly name: string }>
@@ -82,6 +82,8 @@ export interface InProcessRealm {
 }
 
 const REALM_HOST = 'zulip.example.com'
+
+const MINTER_JOINS_NEW_CHANNELS = true
 
 /**
  * How long an idle `GET /events` holds before it answers with a heartbeat.
@@ -563,6 +565,15 @@ const compileNarrow = (
     }),
   ).pipe(Result.map((ps) => (m: RealmMessage) => ps.every((p) => p(m))))
 
+/**
+ * Whether a read reaches messages its caller never received. Zulip searches
+ * the caller's own `UserMessage` rows unless the narrow names a channel whose
+ * history they may read (`zerver/lib/narrow.py` `ok_to_include_history`), and
+ * every channel here is public.
+ */
+const includesHistory = (terms: ReadonlyArray<NarrowTerm>): boolean =>
+  terms.some((t) => (t.operator === 'channel' || t.operator === 'stream') && t.negated !== true)
+
 const byId = Order.mapInput(Order.Number, (m: RealmMessage) => m.id)
 
 /**
@@ -575,13 +586,13 @@ const getMessages =
   (call) =>
     Effect.gen(function* () {
       const state = yield* SubscriptionRef.get(stateRef)
-      const terms = yield* jsonParam(call, 'narrow', Schema.Array(narrowTermSchema))
-      const matches = yield* Effect.fromResult(
-        compileNarrow(
-          state,
-          Option.getOrElse(terms, () => []),
-        ),
+      const terms = Option.getOrElse(
+        yield* jsonParam(call, 'narrow', Schema.Array(narrowTermSchema)),
+        () => [],
       )
+      const inNarrow = yield* Effect.fromResult(compileNarrow(state, terms))
+      const matches = (m: RealmMessage): boolean =>
+        (includesHistory(terms) || HashSet.has(m.receivedBy, call.caller.userId)) && inNarrow(m)
       const rawAnchor = yield* requiredParam(call, 'anchor')
       const anchor =
         rawAnchor === 'newest'
@@ -1489,7 +1500,9 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
               streamId,
               name,
               description: '',
-              subscribers: HashSet.empty<number>(),
+              subscribers: MINTER_JOINS_NEW_CHANNELS
+                ? HashSet.make(minter.userId)
+                : HashSet.empty<number>(),
             }))
             return [{ streamId: channel.streamId, name: channel.name }, putChannel(state, channel)]
           }),

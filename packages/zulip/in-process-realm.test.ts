@@ -4,7 +4,7 @@ import { settleUnderTestClock } from '@commy/testing/test-clock'
 import { Duration, Effect, Exit, Schema } from 'effect'
 import { HttpClient } from 'effect/http'
 import { TestClock } from 'effect/testing'
-import { ApiKey, BotEmail, makeZulipHttp, ZulipApiError } from './http.ts'
+import { ApiKey, BotEmail, makeZulipHttp, ZulipApiError, type ZulipHttp } from './http.ts'
 import { makeInProcessRealm } from './in-process-realm.ts'
 
 const success = Schema.Struct({ result: Schema.Literal('success') })
@@ -13,6 +13,7 @@ const registered = Schema.Struct({ queue_id: Schema.String, last_event_id: Schem
 const polled = Schema.Struct({
   events: Schema.Array(Schema.Struct({ id: Schema.Int, type: Schema.String })),
 })
+const createdBot = Schema.Struct({ api_key: Schema.String })
 const page = Schema.Struct({ messages: Schema.Array(Schema.Struct({ id: Schema.Int })) })
 
 const minterHttp = Effect.gen(function* () {
@@ -43,6 +44,45 @@ effectTest('the messages endpoint returns the newest page oldest-first', () =>
       narrow: JSON.stringify([{ operator: 'channel', operand: 'lobby' }]),
     })
     expect(res.messages.map((m) => m.id)).toEqual(ids.slice(1))
+  }),
+)
+
+effectTest('a read that names no channel finds only messages its caller received', () =>
+  Effect.gen(function* () {
+    const { realm, http } = yield* minterHttp
+    yield* http.post('/users/me/subscriptions', success, {
+      subscriptions: JSON.stringify([{ name: 'lobby' }]),
+    })
+    const { id } = yield* http.post('/messages', sent, {
+      type: 'channel',
+      to: 'lobby',
+      topic: 'design',
+      content: 'before the latecomer',
+    })
+    const bot = yield* http.post('/bots', createdBot, {
+      full_name: 'latecomer',
+      short_name: 'latecomer',
+    })
+    const latecomer = yield* makeZulipHttp({
+      realmUrl: realm.url,
+      email: yield* BotEmail('latecomer-bot@zulip.example.com'),
+      apiKey: yield* ApiKey(bot.api_key),
+    }).pipe(Effect.provideService(HttpClient.HttpClient, realm.client))
+    const idsFound = (reader: ZulipHttp, narrow: ReadonlyArray<object>) =>
+      reader
+        .get('/messages', page, {
+          anchor: id,
+          num_before: 0,
+          num_after: 0,
+          narrow: JSON.stringify(narrow),
+        })
+        .pipe(Effect.map((res) => res.messages.map((m) => m.id)))
+
+    expect(yield* idsFound(http, [])).toEqual([id])
+    expect(yield* idsFound(latecomer, [])).toEqual([])
+    expect(yield* idsFound(latecomer, [{ operator: 'channel', operand: 'lobby' }])).toEqual([id])
+    const byId = yield* latecomer.get(`/messages/${id}`, Schema.Struct({ message: sent }))
+    expect(byId.message.id).toBe(id)
   }),
 )
 

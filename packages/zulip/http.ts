@@ -230,6 +230,14 @@ export const isCredentialRejected = (err: ZulipApiError): boolean => err.status 
 /** Whether the realm refused the caller access to what it asked for. */
 export const isAccessRefused = (err: ZulipApiError): boolean => err.status === 403
 
+/**
+ * Whether the realm refused the request with its general-purpose refusal. Zulip
+ * uses it for a message or a user that does not exist, among much else, and
+ * says which only in `message`.
+ */
+export const isBadRequest = (err: ZulipApiError): boolean =>
+  err.status === 400 && err.code === 'BAD_REQUEST'
+
 /** Whether the realm no longer holds the event queue it was asked about. */
 export const isQueueGone = (err: ZulipApiError): boolean => err.code === 'BAD_EVENT_QUEUE_ID'
 

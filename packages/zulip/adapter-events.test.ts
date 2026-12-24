@@ -434,10 +434,10 @@ effectTest(
   { layer: TestClock.layer() },
 )
 
-// The reads a seat still makes — its starting user list, reaction targets —
-// stay on the minter. A read leaves no realm-visible trace, so it needs no principal of
-// its own, and routing it through the seat would spend the seat's rate-limit
-// budget on state that belongs to whoever wrote it.
+// A seat's starting user list stays on the minter. A read leaves no
+// realm-visible trace, so it needs no principal of its own, and routing it
+// through the seat would spend the seat's rate-limit budget on state that
+// belongs to whoever wrote it.
 effectTest(
   'inbox.events resolves the directory through the minter, not the seat',
   () =>

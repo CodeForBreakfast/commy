@@ -2048,18 +2048,21 @@ effectTest('history.messagePermalink fetches the message by id when no hint is g
     const stub = yield* makeStubHttpClient
     const adapter = yield* buildAdapter(stub)
     yield* seedUsers(stub, [HERMES, MAINTAINER])
-    yield* seedMessages(stub, [
-      {
-        id: 77,
-        sender_id: 5,
-        sender_full_name: 'Robin Reyes',
-        stream_id: 1234,
-        display_recipient: 'general',
-        subject: 'lobby',
-        content: 'hi',
-        timestamp: 1715000000,
+    yield* stub.respond('GET', '/api/v1/messages/77', {
+      body: {
+        result: 'success',
+        message: {
+          id: 77,
+          sender_id: 5,
+          sender_full_name: 'Robin Reyes',
+          stream_id: 1234,
+          display_recipient: 'general',
+          subject: 'lobby',
+          content: 'hi',
+          timestamp: 1715000000,
+        },
       },
-    ])
+    })
     const link = yield* adapter.history.messagePermalink(decodeMessageIdSync('77'))
     expect(link).toEqual(
       Option.some(
@@ -2068,6 +2071,8 @@ effectTest('history.messagePermalink fetches the message by id when no hint is g
         ),
       ),
     )
+    const lookup = yield* findRequest(stub, 'GET', '/api/v1/messages/77')
+    expect(decodeBasicAuth(lookup.headers.get('Authorization'))).toEqual(minterAuth)
   }),
 )
 
