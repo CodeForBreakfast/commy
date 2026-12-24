@@ -107,6 +107,67 @@ export const inboxContract = (env: () => ContractEnv): void => {
         }),
       ),
     ))
+  test('a peer who joined while events() was running is named by the identity the directory gives it', () =>
+    Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const peerPost = env().peerPost
+          if (peerPost === undefined) return
+          const channel = yield* env().seedChannel('lobby')
+          yield* env().comms.inbox.subscribe(channel.name)
+          const queue = yield* eventQueue(env().comms)
+          yield* env().comms.publisher.post(channel.name, decodeMessageBodySync('already running'))
+          yield* awaitEvent(queue, 'a first post', (e) => e.kind === 'message-posted')
+
+          const newcomer = yield* env().seedAgent('alice')
+          const mentioned = yield* env().seedAgent('bob')
+          yield* peerPost(
+            newcomer,
+            channel.name,
+            decodeMessageBodySync(`new here, with @**${mentioned.name}**`),
+          )
+          const event = yield* awaitEvent(
+            queue,
+            'message-posted for the newcomer',
+            (e) => e.kind === 'message-posted' && e.message.body.includes('new here'),
+          )
+          if (event.kind !== 'message-posted') throw new Error('unexpected event kind')
+          expect(event.message.sender).toEqual(newcomer)
+          expect(event.message.mentions).toEqual([Mention.UserMention({ identity: mentioned })])
+        }),
+      ),
+    ))
+  test('events() reports the same body and mentions for a message as history does', () =>
+    Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const peerPost = env().peerPost
+          if (peerPost === undefined) return
+          const channel = yield* env().seedChannel('lobby')
+          const peer = yield* env().seedAgent('alice')
+          const other = yield* env().seedAgent('bob')
+          yield* env().comms.inbox.subscribe(channel.name)
+          const queue = yield* eventQueue(env().comms)
+          const body = decodeMessageBodySync(
+            `**hi** @**${other.name}** and @**all**, not @_**${peer.name}** nor \`@**${peer.name}**\``,
+          )
+          yield* peerPost(peer, channel.name, body)
+          const event = yield* awaitEvent(
+            queue,
+            'message-posted for the peer post',
+            (e) => e.kind === 'message-posted' && e.message.body === body,
+          )
+          if (event.kind !== 'message-posted') throw new Error('unexpected event kind')
+          const [past] = yield* env().comms.history.readChannel(channel.name, { limit: 1 })
+          expect(event.message.mentions).toEqual([
+            Mention.UserMention({ identity: other }),
+            Mention.ChannelWildcardMention(),
+          ])
+          expect(past?.body).toEqual(event.message.body)
+          expect(past?.mentions).toEqual(event.message.mentions)
+        }),
+      ),
+    ))
   test('events() delivers posts in the order they were posted', () =>
     Effect.runPromise(
       Effect.scoped(

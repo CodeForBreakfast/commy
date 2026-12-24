@@ -89,13 +89,13 @@ import { HttpClient } from 'effect/http'
 import type { BotHttp, RecipientDirectory } from './bot-dm-guard.ts'
 import { wrapBotHttp } from './bot-dm-guard.ts'
 import { fromWireDescription, rejectionFor, toWireDescription } from './channel-description.ts'
+import { registerQueue } from './event-queue.ts'
 import {
   createMessageRefCache,
   createWatermarkStore,
   fetchMessageRef,
   inboxEvents,
   messageToInboundEvents,
-  registerQueue,
   zulipMessageContentSchema,
 } from './events.ts'
 import { readWindow } from './history-paging.ts'
@@ -116,6 +116,7 @@ import {
   makeZulipHttp,
   ZulipApiError,
 } from './http.ts'
+import { memberIdentity } from './live-directory.ts'
 import {
   type MentionDirectory,
   MentionToken,
@@ -194,17 +195,17 @@ export interface ZulipAdapterConfig {
   /**
    * Best-effort hook fired with the freshly registered queue at every register
    * site (eager subscribe-time + producer lazy/re-register). The wiring layer
-   * persists `{queueId, lastEventId}` to the per-session queue-state store.
+   * persists the cursor to the per-session queue-state store.
    * Total by contract (`Effect<void>`); the session gate / swallow / poll
    * discipline lives in the closure.
    */
   readonly onQueueRegister?: (queue: EventQueueCursor) => Effect.Effect<void>
   /**
-   * Best-effort hook fired with the per-poll maximum event id whenever a poll
-   * moves the cursor. The wiring layer advances the persisted `lastEventId`
-   * (monotonic). Total by contract (`Effect<void>`).
+   * Best-effort hook fired with the new cursor whenever a poll moves it. The
+   * wiring layer advances the persisted cursor (monotonic). Total by contract
+   * (`Effect<void>`).
    */
-  readonly onQueueAdvance?: (lastEventId: number) => Effect.Effect<void>
+  readonly onQueueAdvance?: (cursor: EventQueueCursor) => Effect.Effect<void>
   /**
    * Read half of long-idle queue resume: resolves the persisted queue-state a
    * resuming ephemeral seat should reuse, consulted once when the producer
@@ -511,20 +512,6 @@ type NarrowFilter =
   // port-facing ThreadName.
   | { readonly operator: 'topic'; readonly operand: string }
 
-const toIdentity = (u: ZulipUser): Effect.Effect<Identity, Schema.SchemaError> =>
-  Effect.all({
-    id: decodeIdentityId(String(u.user_id)),
-    name: decodeDisplayName(u.full_name),
-  }).pipe(
-    Effect.map(
-      ({ id, name }): Identity => ({
-        id,
-        name,
-        kind: u.is_bot ? 'agent' : 'human',
-      }),
-    ),
-  )
-
 const isActiveOfKind =
   (kind: 'agent' | 'human') =>
   (u: ZulipUser): boolean =>
@@ -775,7 +762,7 @@ export const zulipAdapter = (
         const byIdentityId = new Map<IdentityId, ZulipUserRef>()
         const active = new Set<IdentityId>()
         for (const u of members) {
-          const ident = yield* toIdentity(u)
+          const ident = yield* memberIdentity(u)
           byId.set(ZulipUserRef(u.user_id), ident)
           const name = u.full_name.toLowerCase()
           const held = byName.get(name)
@@ -1342,7 +1329,7 @@ export const zulipAdapter = (
           Effect.flatMap(
             Option.match({
               onNone: () => Effect.succeed(Option.none<Identity>()),
-              onSome: (match) => toIdentity(match).pipe(Effect.asSome),
+              onSome: (match) => memberIdentity(match).pipe(Effect.asSome),
             }),
           ),
           Effect.mapError((cause) => identityError('resolve', cause)),
@@ -1354,14 +1341,14 @@ export const zulipAdapter = (
       listAgents: () =>
         fetchMembers().pipe(
           Effect.flatMap((members) =>
-            Effect.forEach(members.filter(isActiveOfKind('agent')), toIdentity),
+            Effect.forEach(members.filter(isActiveOfKind('agent')), memberIdentity),
           ),
           Effect.mapError((cause) => new DirectoryError({ operation: 'listAgents', cause })),
         ),
       listHumans: () =>
         fetchMembers().pipe(
           Effect.flatMap((members) =>
-            Effect.forEach(members.filter(isActiveOfKind('human')), toIdentity),
+            Effect.forEach(members.filter(isActiveOfKind('human')), memberIdentity),
           ),
           Effect.mapError((cause) => new DirectoryError({ operation: 'listHumans', cause })),
         ),
@@ -2208,9 +2195,6 @@ export const zulipAdapter = (
               return reportAbsentResume.pipe(
                 Effect.as(
                   inboxEvents({
-                    // Reads only — rendered content and reaction targets. A
-                    // read leaves no realm-visible trace, so it stays on the
-                    // minter and costs the seat nothing.
                     http: minterHttp,
                     // The queue itself is the seat's, so polling and
                     // re-registering it go out under the seat's credential.

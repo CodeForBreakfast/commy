@@ -66,11 +66,17 @@ export interface InProcessRealm {
   readonly addChannel: (
     name: string,
   ) => Effect.Effect<{ readonly streamId: number; readonly name: string }>
+  /** Post to a channel as the minter, without going through {@link client}. */
+  readonly post: (channelName: string, content: string) => Effect.Effect<void>
   /** An active member of the realm, returning its user id. */
   readonly addUser: (fullName: string, kind: 'human' | 'bot') => Effect.Effect<number>
+  /** Change the full name of the member with this user id. */
+  readonly renameUser: (userId: number, fullName: string) => Effect.Effect<void>
   /** Deactivate the member with this user id, as an administrator would. */
   readonly deactivateUser: (userId: number) => Effect.Effect<void>
   readonly setPresence: (userId: number, status: PresenceStatus) => Effect.Effect<void>
+  /** Drop every queue that carries this form of message content, as Zulip drops an idle one. */
+  readonly expireQueues: (carrying: 'raw' | 'rendered') => Effect.Effect<void>
   /** Invalidates the user's API key, so the next call made with it is refused. */
   readonly revokeApiKey: (userId: number) => Effect.Effect<void>
 }
@@ -83,6 +89,10 @@ const REALM_HOST = 'zulip.example.com'
  * costs a test nothing.
  */
 const HEARTBEAT_AFTER = Duration.seconds(10)
+
+/** Zulip's `DEFAULT_EVENT_QUEUE_TIMEOUT_SECS` and `MAX_QUEUE_TIMEOUT_SECS`. */
+const DEFAULT_IDLE_TIMEOUT_SECS = 10 * 60
+const MAX_IDLE_TIMEOUT_SECS = 7 * 24 * 60 * 60
 
 const decodeUriComponent = Schema.decodeUnknownOption(Schema.StringFromUriComponent)
 
@@ -139,8 +149,16 @@ interface EventQueue {
   readonly ownerId: number
   /** None subscribes the queue to every event type. */
   readonly eventTypes: Option.Option<ReadonlySet<string>>
+  /** Whether its messages carry Zulip's rendering in place of the raw content. */
+  readonly markdown: boolean
   readonly lastIssued: number
+  readonly newestPruned: number
   readonly pending: ReadonlyArray<QueuedEvent>
+  readonly idleTimeoutMs: number
+  /** Polls waiting on the queue now. A poll answered at once never counts as one. */
+  readonly waiting: number
+  /** When a poll last began to wait on the queue, or when it was registered. */
+  readonly lastConnectedAt: number
 }
 
 interface Upload {
@@ -307,20 +325,34 @@ const enqueue = (
   return { ...queue, lastIssued: id, pending: [...queue.pending, { ...event, id }] }
 }
 
-/** Hand each queue whose owner is in `audience` the event built for that owner. */
+/** Hand each queue whose owner is in `audience` the event built for that queue. */
 const deliver = (
   state: RealmState,
   audience: HashSet.HashSet<number>,
   type: string,
-  eventFor: (ownerId: number) => Readonly<Record<string, unknown>>,
+  eventFor: (queue: EventQueue) => Readonly<Record<string, unknown>>,
 ): RealmState => ({
   ...state,
   queues: HashMap.map(state.queues, (q) =>
-    HashSet.has(audience, q.ownerId) && wants(q, type)
-      ? enqueue(q, { ...eventFor(q.ownerId), type })
-      : q,
+    HashSet.has(audience, q.ownerId) && wants(q, type) ? enqueue(q, { ...eventFor(q), type }) : q,
   ),
 })
+
+/** Tell every active user's queues about a change to a member. */
+const announceUser = (
+  state: RealmState,
+  op: 'add' | 'update',
+  person: Readonly<Record<string, unknown>>,
+): RealmState =>
+  deliver(
+    state,
+    activeIds(state, HashSet.fromIterable(HashMap.keys(state.users))),
+    'realm_user',
+    () => ({
+      op,
+      person,
+    }),
+  )
 
 const reactionPayload = (r: RealmReaction) => ({
   user_id: r.userId,
@@ -377,9 +409,9 @@ const storeMessage = (
     receivedBy: activeIds(state, HashSet.union(channel.subscribers, mentionedBots)),
   }
   const next = { ...state, messages: HashMap.set(state.messages, stored.id, stored) }
-  return deliver(next, stored.receivedBy, 'message', (ownerId) => ({
-    message: messagePayload(next, stored, false),
-    flags: flagsFor(stored, ownerId),
+  return deliver(next, stored.receivedBy, 'message', (queue) => ({
+    message: messagePayload(next, stored, queue.markdown),
+    flags: flagsFor(stored, queue.ownerId),
   }))
 }
 
@@ -651,11 +683,20 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
     users: HashMap.set(state.users, user.userId, user),
   })
 
-  const deactivate = (state: RealmState, user: RealmUser): RealmState => ({
-    ...putUser(state, { ...user, isActive: false }),
+  const addMember = (state: RealmState, user: RealmUser): RealmState =>
+    announceUser(putUser(state, user), 'add', userPayload(user))
+
+  const setActive = (state: RealmState, user: RealmUser, isActive: boolean): RealmState =>
+    announceUser(putUser(state, { ...user, isActive }), 'update', {
+      user_id: user.userId,
+      is_active: isActive,
+    })
+
+  const deactivate = (state: RealmState, user: RealmUser): RealmState => {
+    const next = setActive(state, user, false)
     // Deactivation drops the user's event queues.
-    queues: HashMap.filter(state.queues, (q) => q.ownerId !== user.userId),
-  })
+    return { ...next, queues: HashMap.filter(next.queues, (q) => q.ownerId !== user.userId) }
+  }
 
   const createUser = (
     fullName: string,
@@ -663,7 +704,7 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
     options: { readonly email: string; readonly isAdmin: boolean; readonly ownerId?: number },
   ): Effect.Effect<RealmUser> =>
     newUser(fullName, kind, options).pipe(
-      Effect.tap((user) => SubscriptionRef.update(stateRef, (s) => putUser(s, user))),
+      Effect.tap((user) => SubscriptionRef.update(stateRef, (s) => addMember(s, user))),
     )
 
   const minter = yield* createUser('Minter', 'human', {
@@ -737,6 +778,52 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
         onNone: () => refuse(`Bad event queue ID: ${queueId}`, 'BAD_EVENT_QUEUE_ID'),
         onSome: Effect.succeed,
       },
+    )
+
+  /** Zulip's `fetch_events` takes only the newest pruned position or one still queued. */
+  const prune = (queue: EventQueue, through: number): Effect.Effect<EventQueue, RealmRefusal> => {
+    if (through < queue.newestPruned) {
+      return refuse(`An event newer than ${through} has already been pruned!`)
+    }
+    if (through !== queue.newestPruned && !queue.pending.some((e) => e.id === through)) {
+      return refuse(`Event ${through} was not in this queue`)
+    }
+    return Effect.succeed({
+      ...queue,
+      newestPruned: through,
+      pending: queue.pending.filter((e) => e.id > through),
+    })
+  }
+
+  /** Zulip's `expired`: nothing waits on the queue, and nothing has for its whole timeout. */
+  const dropIdleQueues = Clock.currentTimeMillis.pipe(
+    Effect.flatMap((at) =>
+      SubscriptionRef.update(stateRef, (s) => ({
+        ...s,
+        queues: HashMap.filter(
+          s.queues,
+          (q) => q.waiting > 0 || at - q.lastConnectedAt < q.idleTimeoutMs,
+        ),
+      })),
+    ),
+  )
+
+  const updateQueue = (queueId: string, f: (queue: EventQueue) => EventQueue) =>
+    SubscriptionRef.update(stateRef, (s) => ({
+      ...s,
+      queues: HashMap.modify(s.queues, queueId, f),
+    }))
+
+  /** Zulip's `connect_handler`, which only a poll with nothing to answer reaches. */
+  const whileConnected = <A, E>(queueId: string, wait: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+    Effect.acquireUseRelease(
+      Clock.currentTimeMillis.pipe(
+        Effect.flatMap((at) =>
+          updateQueue(queueId, (q) => ({ ...q, waiting: q.waiting + 1, lastConnectedAt: at })),
+        ),
+      ),
+      () => wait,
+      () => updateQueue(queueId, (q) => ({ ...q, waiting: q.waiting - 1 })),
     )
 
   /** Zulip's notice in a topic whose resolution just changed. */
@@ -843,14 +930,17 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
     Effect.gen(function* () {
       const queueId = yield* requiredParam(call, 'queue_id')
       const lastEventId = yield* intParam(call, 'last_event_id')
+      const dontBlock = Option.contains(param(call, 'dont_block'), 'true')
       const caller = call.caller
+      yield* dropIdleQueues
       // Acknowledge what the client has seen, as Zulip prunes on each poll.
       yield* modify((s) =>
         ownQueue(s, caller, queueId).pipe(
-          Effect.map((q) => {
-            const pruned = { ...q, pending: q.pending.filter((e) => e.id > lastEventId) }
-            return [undefined, { ...s, queues: HashMap.set(s.queues, queueId, pruned) }] as const
-          }),
+          Effect.flatMap((q) => prune(q, lastEventId)),
+          Effect.map(
+            (pruned) =>
+              [undefined, { ...s, queues: HashMap.set(s.queues, queueId, pruned) }] as const,
+          ),
         ),
       )
       const ready = (
@@ -865,7 +955,7 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
               ),
             onSome: (q) => {
               const events = q.pending.filter((e) => e.id > lastEventId)
-              return Arr.isReadonlyArrayNonEmpty(events)
+              return dontBlock || Arr.isReadonlyArrayNonEmpty(events)
                 ? Option.some(Result.succeed(events))
                 : Option.none()
             },
@@ -882,13 +972,17 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
           }),
         ),
       )
-      const waited = yield* SubscriptionRef.changes(stateRef).pipe(
+      const nextReady = SubscriptionRef.changes(stateRef).pipe(
         Stream.filterMap(Filter.fromPredicateOption(ready)),
         Stream.runHead,
         Effect.timeoutOption(HEARTBEAT_AFTER),
         Effect.map(Option.flatten),
       )
-      const events = yield* Option.match(waited, {
+      const answer = yield* Option.match(ready(yield* SubscriptionRef.get(stateRef)), {
+        onNone: () => whileConnected(queueId, nextReady),
+        onSome: Effect.succeedSome,
+      })
+      const events = yield* Option.match(answer, {
         onNone: () => heartbeat,
         onSome: Effect.fromResult,
       })
@@ -933,7 +1027,7 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
               ? refuse('Username already in use')
               : Option.isSome(findUser(state, (u) => u.isActive && sameName(u.fullName, fullName)))
                 ? refuse('Name is already in use!')
-                : Effect.succeed([undefined, putUser(state, bot)] as const),
+                : Effect.succeed([undefined, addMember(state, bot)] as const),
           )
           return ok({ user_id: bot.userId, api_key: bot.apiKey })
         }),
@@ -987,7 +1081,7 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
                 `There is already an active bot named "${user.fullName}" in this organization.`,
               )
             }
-            return putUser(state, { ...user, isActive: true })
+            return setActive(state, user, true)
           }),
         ),
     },
@@ -1219,21 +1313,27 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
           if (Option.exists(narrow, Arr.isReadonlyArrayNonEmpty)) {
             return yield* refuse('in-process realm does not model queue narrows')
           }
-          if (Option.contains(param(call, 'apply_markdown'), 'true')) {
-            return yield* refuse('in-process realm delivers raw message content only')
-          }
           const eventTypes = yield* jsonParam(call, 'event_types', eventTypesSchema)
           const fetchTypes = Option.orElse(
             yield* jsonParam(call, 'fetch_event_types', eventTypesSchema),
             () => eventTypes,
+          )
+          const idleTimeoutSecs = Option.getOrElse(
+            yield* jsonParam(call, 'idle_queue_timeout', Schema.Int),
+            () => DEFAULT_IDLE_TIMEOUT_SECS,
           )
           const queueId = `queue${yield* nextId}`
           const queue: EventQueue = {
             queueId,
             ownerId: call.caller.userId,
             eventTypes: Option.map(eventTypes, (types) => new Set(types)),
+            markdown: Option.contains(param(call, 'apply_markdown'), 'true'),
             lastIssued: -1,
+            newestPruned: -1,
             pending: [],
+            idleTimeoutMs: Math.min(idleTimeoutSecs, MAX_IDLE_TIMEOUT_SECS) * 1000,
+            waiting: 0,
+            lastConnectedAt: yield* Clock.currentTimeMillis,
           }
           yield* SubscriptionRef.update(stateRef, (s) => ({
             ...s,
@@ -1395,6 +1495,25 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
           }),
         ),
       ),
+    post: (channelName, content) =>
+      Effect.all([nextId, now]).pipe(
+        Effect.flatMap(([id, timestamp]) =>
+          SubscriptionRef.update(stateRef, (s) =>
+            Option.match(channelNamed(s, channelName), {
+              onNone: () => s,
+              onSome: ({ streamId }) =>
+                storeMessage(s, {
+                  id,
+                  senderId: minter.userId,
+                  streamId,
+                  topic: 'general chat',
+                  content,
+                  timestamp,
+                }),
+            }),
+          ),
+        ),
+      ),
     addUser: (fullName, kind) =>
       createUser(
         fullName,
@@ -1407,12 +1526,30 @@ export const makeInProcessRealm: Effect.Effect<InProcessRealm> = Effect.gen(func
             }
           : { email: `${shortNameOf(fullName)}@${REALM_HOST}`, isAdmin: false },
       ).pipe(Effect.map((u) => u.userId)),
+    renameUser: (userId, fullName) =>
+      SubscriptionRef.update(stateRef, (s) =>
+        HashMap.get(s.users, userId).pipe(
+          Option.match({
+            onNone: () => s,
+            onSome: (user) =>
+              announceUser(putUser(s, { ...user, fullName }), 'update', {
+                user_id: userId,
+                full_name: fullName,
+              }),
+          }),
+        ),
+      ),
     deactivateUser: (userId) =>
       SubscriptionRef.update(stateRef, (s) =>
         HashMap.get(s.users, userId).pipe(
           Option.match({ onNone: () => s, onSome: (user) => deactivate(s, user) }),
         ),
       ),
+    expireQueues: (carrying) =>
+      SubscriptionRef.update(stateRef, (s) => ({
+        ...s,
+        queues: HashMap.filter(s.queues, (q) => q.markdown !== (carrying === 'rendered')),
+      })),
     setPresence: (userId, status) =>
       SubscriptionRef.update(stateRef, (s) => ({
         ...s,

@@ -9,17 +9,17 @@ import { commyStateDirConfig } from './state-home.ts'
  * Persistent per-session events-queue state — the write half of long-idle
  * queue resume for ephemeral seats.
  *
- * On resume the plugin reads the state for its session to recover the
- * `queue_id` it last held and how far it drained (`lastEventId`), so it can
- * `GET /events` from that cursor and replay everything missed rather than
- * re-registering blind. As batches drain, {@link QueueStateStore.advance}
- * walks `lastEventId` forward; registering a fresh queue replaces the whole
- * state via {@link QueueStateStore.write}.
+ * On resume the plugin reads the state for its session to recover the queues
+ * it last held and how far it drained them, so it can `GET /events` from that
+ * cursor and replay everything missed rather than re-registering blind. As
+ * batches drain, {@link QueueStateStore.advance} walks the cursor forward;
+ * registering a fresh queue replaces the whole state via
+ * {@link QueueStateStore.write}.
  *
  * Distinct from `cursor-store.ts` (a per-`IdentityId` mentions watermark):
  * different key shape, different directory (`<state>/commy/queue-state`), no
- * collision. One file per session holds a single `EventQueueCursor`, stored as JSON
- * so a human can inspect or wipe it.
+ * collision. One file per session holds a single `EventQueueCursor`, stored as
+ * JSON so a human can inspect or wipe it.
  *
  * `read` yields `Option.none` when no state file exists — the "fresh session,
  * nothing to resume" signal callers gate on. A present-but-unparseable file
@@ -37,7 +37,7 @@ export interface QueueStateStore {
     sessionId: SessionIdValue,
   ): Effect.Effect<Option.Option<EventQueueCursor>, PlatformError | Schema.SchemaError>
   write(sessionId: SessionIdValue, state: EventQueueCursor): Effect.Effect<void, PlatformError>
-  advance(sessionId: SessionIdValue, lastEventId: number): Effect.Effect<void, PlatformError>
+  advance(sessionId: SessionIdValue, cursor: EventQueueCursor): Effect.Effect<void, PlatformError>
 }
 
 /**
@@ -72,8 +72,9 @@ const FILENAME_SAFE = /[^a-zA-Z0-9._-]/g
 const stateFilename = (id: SessionIdValue): string =>
   `${(id as string).replace(FILENAME_SAFE, '_')}.json`
 
+const queuePositionFields = { queueId: Schema.String, lastEventId: Schema.Int }
 const QueueStateFileSchema = Schema.fromJsonString(
-  Schema.Struct({ queueId: Schema.String, lastEventId: Schema.Int }),
+  Schema.Struct({ ...queuePositionFields, renderings: Schema.Struct(queuePositionFields) }),
 )
 const decodeQueueStateFile = Schema.decodeUnknownEffect(QueueStateFileSchema)
 const encodeQueueStateFile = Schema.encodeEffect(QueueStateFileSchema)
@@ -113,7 +114,7 @@ export const createFileQueueStateStore = (deps: FileQueueStateStoreDeps): QueueS
 
   const write: QueueStateStore['write'] = (id, state) => persist(pathFor(id), state)
 
-  const advance: QueueStateStore['advance'] = (id, lastEventId) => {
+  const advance: QueueStateStore['advance'] = (id, cursor) => {
     const path = pathFor(id)
     return readState(fs, path).pipe(
       Effect.catchTag('SchemaError', () => Effect.succeed(Option.none<EventQueueCursor>())),
@@ -121,8 +122,8 @@ export const createFileQueueStateStore = (deps: FileQueueStateStoreDeps): QueueS
         Option.match({
           onNone: () => Effect.void,
           onSome: (prior) =>
-            lastEventId > prior.lastEventId
-              ? persist(path, { queueId: prior.queueId, lastEventId })
+            cursor.queueId === prior.queueId && cursor.lastEventId > prior.lastEventId
+              ? persist(path, cursor)
               : Effect.void,
         }),
       ),

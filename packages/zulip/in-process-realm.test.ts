@@ -1,7 +1,7 @@
 import { expect } from 'bun:test'
 import { effectTest } from '@commy/testing/effect-test'
 import { settleUnderTestClock } from '@commy/testing/test-clock'
-import { Duration, Effect, Schema } from 'effect'
+import { Duration, Effect, Exit, Schema } from 'effect'
 import { HttpClient } from 'effect/http'
 import { TestClock } from 'effect/testing'
 import { ApiKey, BotEmail, makeZulipHttp, ZulipApiError } from './http.ts'
@@ -78,6 +78,66 @@ effectTest(
       )
       expect(res.events).toEqual([{ id: queue.last_event_id + 1, type: 'heartbeat' }])
     }),
+  { layer: TestClock.layer() },
+)
+
+effectTest('a queue refuses a position it has pruned past, and one it never held', () =>
+  Effect.gen(function* () {
+    const { http } = yield* minterHttp
+    yield* http.post('/users/me/subscriptions', success, {
+      subscriptions: JSON.stringify([{ name: 'lobby' }]),
+    })
+    const queue = yield* http.post('/register', registered, {
+      event_types: JSON.stringify(['message']),
+    })
+    const pollFrom = (lastEventId: number) =>
+      http.get('/events', polled, {
+        queue_id: queue.queue_id,
+        last_event_id: lastEventId,
+        dont_block: true,
+      })
+    yield* http.post('/messages', sent, {
+      type: 'channel',
+      to: 'lobby',
+      topic: 'design',
+      content: 'first',
+    })
+    const [first] = (yield* pollFrom(queue.last_event_id)).events
+    expect(first).toMatchObject({ id: queue.last_event_id + 1 })
+    expect((yield* pollFrom(queue.last_event_id + 1)).events).toEqual([])
+
+    const pruned = yield* Effect.flip(pollFrom(queue.last_event_id))
+    expect(pruned).toMatchObject({ status: 400, code: 'BAD_REQUEST' })
+    const neverHeld = yield* Effect.flip(pollFrom(queue.last_event_id + 9))
+    expect(neverHeld).toMatchObject({ status: 400, code: 'BAD_REQUEST' })
+  }),
+)
+
+effectTest(
+  'only a poll that waits keeps a queue from idling out',
+  () =>
+    Effect.gen(function* () {
+      const { http } = yield* minterHttp
+      const survivesAfter = (firstPoll: 'waits' | 'returns at once') =>
+        Effect.gen(function* () {
+          const queue = yield* http.post('/register', registered, {
+            event_types: JSON.stringify(['message']),
+            idle_queue_timeout: 100,
+          })
+          const poll = (wait: boolean) =>
+            http.get('/events', polled, {
+              queue_id: queue.queue_id,
+              last_event_id: queue.last_event_id,
+              ...(wait ? {} : { dont_block: true }),
+            })
+          yield* TestClock.adjust(Duration.seconds(60))
+          yield* Effect.forkChild(poll(firstPoll === 'waits'))
+          yield* TestClock.adjust(Duration.seconds(60))
+          return Exit.isSuccess(yield* Effect.exit(poll(false)))
+        })
+      expect(yield* survivesAfter('waits')).toBe(true)
+      expect(yield* survivesAfter('returns at once')).toBe(false)
+    }).pipe(Effect.scoped),
   { layer: TestClock.layer() },
 )
 

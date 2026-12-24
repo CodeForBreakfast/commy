@@ -35,11 +35,9 @@ export const mayMention = (content: string): boolean =>
 const NEVER_RENDERED: RenderedContentLookup = () => Effect.succeedNone
 
 /**
- * A lookup that reads one message's rendering on demand. For the events path,
- * where messages arrive one at a time and there is no batch to amortise
- * across — one rate-limited request per mention-bearing message. The
- * long-poll's exemption from `api_by_user` does not extend to this call: it is
- * a plain Django request on the same budget as any other.
+ * A lookup that reads one message's rendering on demand, one rate-limited
+ * request each. The events path uses it only for a message whose rendering its
+ * own queue has lost.
  *
  * INVARIANT this call must not break: the pump's retry never gives up
  * (`defaultRetrySchedule`, wrapped around the whole poll step), so nothing

@@ -25,6 +25,7 @@ import {
 import { replayDelays } from '@commy/testing/schedule-replay'
 import { Array as Arr, Duration, Effect, Fiber, Layer, Option, Schema, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
+import { registerQueue } from './event-queue.ts'
 import type { DirectoryLookup, EventsConfig, ParsedZulipMessage } from './events.ts'
 import {
   createMessageRefCache,
@@ -34,7 +35,6 @@ import {
   messageToInboundEvents,
   RESUME_VERDICT_FALLBACK,
   reactionToInboundEvent,
-  registerQueue,
 } from './events.ts'
 import type { ZulipHttp } from './http.ts'
 import { ZulipApiError } from './http.ts'
@@ -57,7 +57,6 @@ const MAINTAINER: Identity = {
 const directoryFor = (...identities: ReadonlyArray<Identity>): DirectoryLookup => {
   const directory: DirectoryLookup = {
     byId: new Map(identities.map((i) => [Number(i.id), i])),
-    byName: new Map(identities.map((i) => [i.name.toLowerCase(), i])),
     cover: () => Effect.succeed(directory),
   }
   return directory
@@ -327,6 +326,15 @@ test('mapMessageEvent parses channel-shaped events through messageToInboundEvent
 type HttpHandlers = {
   readonly onPost?: (path: string, body?: Record<string, unknown>) => unknown
   readonly onGet?: (path: string, params?: Record<string, unknown>) => unknown
+  /** Answers a drain of the rendering queue. Omitted, that queue is empty. */
+  readonly onTakeRenderings?: (params: Record<string, unknown>) => unknown
+}
+
+const RENDERINGS = { queueId: 'q-renderings', lastEventId: 0 }
+const REGISTERED_RENDERINGS = {
+  result: 'success',
+  queue_id: RENDERINGS.queueId,
+  last_event_id: RENDERINGS.lastEventId,
 }
 
 const invokeHandler = <A>(
@@ -353,13 +361,21 @@ const fakeHttp = (handlers: HttpHandlers): ZulipHttp =>
         return Effect.die(new Error(`unexpected POST ${path}`))
       }
       const onPost = handlers.onPost
-      return invokeHandler(schema, () => onPost(path, body))
+      return invokeHandler(schema, () =>
+        body?.['apply_markdown'] === true ? REGISTERED_RENDERINGS : onPost(path, body),
+      )
     },
     get: <A>(
       path: string,
       schema: Schema.Decoder<A>,
       params?: Record<string, unknown>,
     ): Effect.Effect<A, ZulipApiError | Schema.SchemaError> => {
+      if (params?.['dont_block'] === true) {
+        return invokeHandler(
+          schema,
+          () => handlers.onTakeRenderings?.(params) ?? { result: 'success', events: [] },
+        )
+      }
       if (handlers.onGet === undefined) {
         return Effect.die(new Error(`unexpected GET ${path}`))
       }
@@ -369,6 +385,12 @@ const fakeHttp = (handlers: HttpHandlers): ZulipHttp =>
   }) as unknown as ZulipHttp
 
 const REGISTER_SUCCESS = { result: 'success', queue_id: 'q-1', last_event_id: 7 }
+
+const RAW_QUEUE_PARAMS = {
+  event_types: JSON.stringify(['message', 'reaction', 'realm', 'realm_user']),
+  fetch_event_types: '[]',
+  apply_markdown: false,
+}
 
 const captureRegisterBody = (): {
   readonly http: ZulipHttp
@@ -387,27 +409,23 @@ const captureRegisterBody = (): {
 test('registerQueue maps the response to an EventQueueCursor', async () => {
   const { http } = captureRegisterBody()
   const state = await runSilently(registerQueue(http))
-  expect(state).toEqual({ queueId: 'q-1', lastEventId: 7 })
+  expect(state).toEqual({ queueId: 'q-1', lastEventId: 7, renderings: RENDERINGS })
 })
 
 test('registerQueue omits idle_queue_timeout when no timeout is supplied', async () => {
   const { http, captured } = captureRegisterBody()
   await runSilently(registerQueue(http))
-  expect(captured()).toEqual({ event_types: JSON.stringify(['message', 'reaction', 'realm']) })
+  expect(captured()).toEqual(RAW_QUEUE_PARAMS)
 })
 
 test('registerQueue sends idle_queue_timeout when a timeout is supplied', async () => {
   const { http, captured } = captureRegisterBody()
   await runSilently(registerQueue(http, 3600))
-  expect(captured()).toEqual({
-    event_types: JSON.stringify(['message', 'reaction', 'realm']),
-    idle_queue_timeout: 3600,
-  })
+  expect(captured()).toEqual({ ...RAW_QUEUE_PARAMS, idle_queue_timeout: 3600 })
 })
 
-// Zulip evaluates a queue narrow against the queue's owner — the minter — so
-// an `is:mentioned` narrow here matched the minter's mentions and dropped the
-// bound bot's before the adapter could see them. The queue must go out wide.
+// Zulip fixes a queue's narrow when it is registered, and a seat's
+// subscriptions change afterwards. The queue must go out wide.
 test('registerQueue never narrows the queue', async () => {
   const { http, captured } = captureRegisterBody()
   await runSilently(registerQueue(http, 100))
@@ -503,10 +521,7 @@ test(
           queueIdleTimeoutSecs: 3600,
         }
         yield* drainOne(config)
-        expect(registerBody).toEqual({
-          event_types: JSON.stringify(['message', 'reaction', 'realm']),
-          idle_queue_timeout: 3600,
-        })
+        expect(registerBody).toEqual({ ...RAW_QUEUE_PARAMS, idle_queue_timeout: 3600 })
       }),
     ),
   ITERATOR_TEST_TIMEOUT_MS,
@@ -533,7 +548,7 @@ test(
           onQueueRegister: (q) => Effect.sync(() => void registered.push(q)),
         }
         yield* drainOne(config)
-        expect(registered).toEqual([{ queueId: 'q-fresh', lastEventId: 3 }])
+        expect(registered).toEqual([{ queueId: 'q-fresh', lastEventId: 3, renderings: RENDERINGS }])
       }),
     ),
   ITERATOR_TEST_TIMEOUT_MS,
@@ -686,7 +701,7 @@ test(
           resolveDirectory: () => Effect.succeed(directoryFor(HERMES, MAINTAINER)),
           boundIdentity: HERMES,
           messageRefCache: createMessageRefCache(),
-          onQueueAdvance: (id) => Effect.sync(() => void advanced.push(id)),
+          onQueueAdvance: (cursor) => Effect.sync(() => void advanced.push(cursor.lastEventId)),
         }
         yield* drainOne(config)
         expect(advanced).toContain(7)
@@ -721,7 +736,7 @@ test(
           resolveDirectory: () => Effect.succeed(directoryFor(HERMES, MAINTAINER)),
           boundIdentity: HERMES,
           messageRefCache: createMessageRefCache(),
-          onQueueAdvance: (id) => Effect.sync(() => void advanced.push(id)),
+          onQueueAdvance: (cursor) => Effect.sync(() => void advanced.push(cursor.lastEventId)),
         }
         yield* drainOne(config)
         // The empty first poll advanced nothing; only the id-12 event moved it.
@@ -753,7 +768,7 @@ test(
           resolveDirectory: () => Effect.succeed(directoryFor(HERMES, MAINTAINER)),
           boundIdentity: HERMES,
           messageRefCache: createMessageRefCache(),
-          initialQueue: { queueId: 'q-resumed', lastEventId: 4 },
+          initialQueue: { queueId: 'q-resumed', lastEventId: 4, renderings: RENDERINGS },
           onResumeOutcome: (replayed) => Effect.sync(() => void outcomes.push(replayed)),
         }
         yield* drainOne(config)
@@ -794,7 +809,7 @@ test(
           resolveDirectory: () => Effect.succeed(directoryFor(HERMES, MAINTAINER)),
           boundIdentity: HERMES,
           messageRefCache: createMessageRefCache(),
-          initialQueue: { queueId: 'q-dead', lastEventId: 4 },
+          initialQueue: { queueId: 'q-dead', lastEventId: 4, renderings: RENDERINGS },
           onResumeOutcome: (replayed) => Effect.sync(() => void outcomes.push(replayed)),
         }
         yield* drainOne(config)
@@ -838,7 +853,7 @@ test(
           resolveDirectory: () => Effect.succeed(directoryFor(HERMES, MAINTAINER)),
           boundIdentity: HERMES,
           messageRefCache: createMessageRefCache(),
-          initialQueue: { queueId: 'q-resumed', lastEventId: 0 },
+          initialQueue: { queueId: 'q-resumed', lastEventId: 0, renderings: RENDERINGS },
           onResumeOutcome: (replayed) => Effect.sync(() => void outcomes.push(replayed)),
         }
         yield* drainN(config, 2)
@@ -880,7 +895,7 @@ test(
         resolveDirectory: () => Effect.succeed(directoryFor(HERMES, MAINTAINER)),
         boundIdentity: HERMES,
         messageRefCache: createMessageRefCache(),
-        initialQueue: { queueId: 'q-wedged', lastEventId: 4 },
+        initialQueue: { queueId: 'q-wedged', lastEventId: 4, renderings: RENDERINGS },
         onResumeOutcome: (replayed) => Effect.sync(() => void outcomes.push(replayed)),
       }
       // The wedged poll retries forever, so the pump never completes: run it in
@@ -941,8 +956,8 @@ test(
         yield* drainOne(config)
         // Two registers (initial + post-dead-queue); both persisted.
         expect(registered).toEqual([
-          { queueId: 'q1', lastEventId: 0 },
-          { queueId: 'q2', lastEventId: 0 },
+          { queueId: 'q1', lastEventId: 0, renderings: RENDERINGS },
+          { queueId: 'q2', lastEventId: 0, renderings: RENDERINGS },
         ])
       }),
     ),
@@ -1091,6 +1106,74 @@ test(
         expect(events).toHaveLength(1)
         expect(events[0]?.kind).toBe('message-posted')
         expect(lines.some((l) => l.includes('id=31') && l.includes('reaction'))).toBe(true)
+      }),
+    ),
+  ITERATOR_TEST_TIMEOUT_MS,
+)
+
+// The rendering decides who was mentioned, so a message without one can neither
+// be reported as mentioning nobody nor hold up the messages behind it.
+test(
+  'a message whose rendering never reached the queue is read from history, and nothing waits for it',
+  () =>
+    runSilently(
+      Effect.gen(function* () {
+        const historyReads: unknown[] = []
+        const config: EventsConfig = {
+          permalinkBase: PERMALINK_BASE,
+          http: fakeHttp({
+            onPost: () => ({ result: 'success', queue_id: 'q1', last_event_id: 0 }),
+            onTakeRenderings: () => ({
+              result: 'success',
+              events: [
+                {
+                  id: 1,
+                  type: 'message',
+                  message: { id: 101, content: '<p>no mention in <code>code</code></p>' },
+                },
+              ],
+            }),
+            onGet: (path, params) => {
+              if (path === '/messages') {
+                historyReads.push(params?.['anchor'])
+                return {
+                  result: 'success',
+                  messages: [
+                    {
+                      id: 100,
+                      content:
+                        '<p><span class="user-mention" data-user-id="9">@hermes-agent</span></p>',
+                    },
+                  ],
+                }
+              }
+              return {
+                result: 'success',
+                events: [
+                  {
+                    id: 1,
+                    type: 'message',
+                    message: aChannelMessage({ id: 100, content: '@**hermes-agent**' }),
+                  },
+                  {
+                    id: 2,
+                    type: 'message',
+                    message: aChannelMessage({ id: 101, content: '@**nobody**' }),
+                  },
+                ],
+              }
+            },
+          }),
+          resolveDirectory: () => Effect.succeed(directoryFor(HERMES, MAINTAINER)),
+          boundIdentity: HERMES,
+        }
+        const events = yield* drainN(config, 3)
+        expect(events.map((e) => e.kind)).toEqual([
+          'message-posted',
+          'mention-received',
+          'message-posted',
+        ])
+        expect(historyReads).toEqual([100])
       }),
     ),
   ITERATOR_TEST_TIMEOUT_MS,
@@ -1968,7 +2051,11 @@ test(
             },
           }),
           resolveDirectory: () => Effect.succeed(directoryFor(HERMES, MAINTAINER)),
-          currentRegistration: Effect.succeedSome({ queueId: 'q-stale', lastEventId: 0 }),
+          currentRegistration: Effect.succeedSome({
+            queueId: 'q-stale',
+            lastEventId: 0,
+            renderings: RENDERINGS,
+          }),
           boundIdentity: HERMES,
           messageRefCache: createMessageRefCache(),
         }
@@ -1977,6 +2064,46 @@ test(
         const registered = lines.find((line) => line.includes('registered queue_id=q-wide'))
         expect(registered).toBeDefined()
         expect(registered).toContain('last_event_id=0')
+      }),
+    ),
+  ITERATOR_TEST_TIMEOUT_MS,
+)
+
+test(
+  'a producer whose first poll is refused keeps the queue it registered',
+  () =>
+    runSilently(
+      Effect.gen(function* () {
+        let registered = 0
+        let polls = 0
+        const config: EventsConfig = {
+          permalinkBase: PERMALINK_BASE,
+          http: fakeHttp({
+            onPost: () => {
+              registered += 1
+              return { result: 'success', queue_id: `q-${registered}`, last_event_id: 0 }
+            },
+            onGet: () => {
+              polls += 1
+              if (polls <= 3) {
+                throw new ZulipApiError({
+                  message: 'slow down',
+                  status: 429,
+                  code: 'RATE_LIMIT_HIT',
+                  retryAfter: 0,
+                })
+              }
+              return {
+                result: 'success',
+                events: [{ id: 1, type: 'message', message: aChannelMessage({ id: 100 }) }],
+              }
+            },
+          }),
+          resolveDirectory: () => Effect.succeed(directoryFor(HERMES, MAINTAINER)),
+        }
+        yield* drainOne(config)
+        expect(polls).toBe(4)
+        expect(registered).toBe(1)
       }),
     ),
   ITERATOR_TEST_TIMEOUT_MS,
@@ -1994,7 +2121,11 @@ test(
         // two adjacent observations — the producer knows it happened and should
         // say so.
         const lines: string[] = []
-        let registration: EventQueueCursor = { queueId: 'q-producer', lastEventId: 0 }
+        let registration: EventQueueCursor = {
+          queueId: 'q-producer',
+          lastEventId: 0,
+          renderings: RENDERINGS,
+        }
         let getCalls = 0
         const config: EventsConfig = {
           permalinkBase: PERMALINK_BASE,
@@ -2006,7 +2137,7 @@ test(
               // second step reads a registration that differs from the observed
               // one.
               if (getCalls === 1) {
-                registration = { queueId: 'q-inbox', lastEventId: 0 }
+                registration = { queueId: 'q-inbox', lastEventId: 0, renderings: RENDERINGS }
               }
               return {
                 result: 'success',
@@ -2021,7 +2152,7 @@ test(
             },
           }),
           resolveDirectory: () => Effect.succeed(directoryFor(HERMES, MAINTAINER)),
-          initialQueue: { queueId: 'q-producer', lastEventId: 0 },
+          initialQueue: { queueId: 'q-producer', lastEventId: 0, renderings: RENDERINGS },
           currentRegistration: Effect.sync(() => Option.some(registration)),
           boundIdentity: HERMES,
           messageRefCache: createMessageRefCache(),

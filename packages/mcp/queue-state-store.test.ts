@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { EventQueueCursor } from '@commy/core/ports'
 import { NodeFileSystem } from '@effect/platform-node'
 import { ConfigProvider, Effect, FileSystem, Option } from 'effect'
 import { envConfigProvider, parseSessionId, type SessionId } from './bootstrap.ts'
@@ -17,6 +18,12 @@ const buildTmpDir = (): { readonly path: string; readonly cleanup: () => void } 
   const path = mkdtempSync(join(tmpdir(), 'queue-state-store-'))
   return { path, cleanup: () => rmSync(path, { recursive: true, force: true }) }
 }
+
+const cursor = (queueId: string, lastEventId: number): EventQueueCursor => ({
+  queueId,
+  lastEventId,
+  renderings: { queueId: `${queueId}-renderings`, lastEventId: lastEventId * 2 },
+})
 
 describe('createFileQueueStateStore', () => {
   test('read yields none when no state file exists for the session', async () => {
@@ -35,9 +42,9 @@ describe('createFileQueueStateStore', () => {
     try {
       const store = createFileQueueStateStore({ dir: tmp.path, fs })
       const id = sid(SID_A)
-      await Effect.runPromise(store.write(id, { queueId: 'q-1', lastEventId: 7 }))
+      await Effect.runPromise(store.write(id, cursor('q-1', 7)))
       const result = await Effect.runPromise(store.read(id))
-      expect(result).toEqual(Option.some({ queueId: 'q-1', lastEventId: 7 }))
+      expect(result).toEqual(Option.some(cursor('q-1', 7)))
     } finally {
       tmp.cleanup()
     }
@@ -48,9 +55,9 @@ describe('createFileQueueStateStore', () => {
     try {
       const nested = join(tmp.path, 'nested', 'queue-state')
       const store = createFileQueueStateStore({ dir: nested, fs })
-      await Effect.runPromise(store.write(sid(SID_A), { queueId: 'q-9', lastEventId: 42 }))
+      await Effect.runPromise(store.write(sid(SID_A), cursor('q-9', 42)))
       const written = JSON.parse(readFileSync(join(nested, `${SID_A}.json`), 'utf8'))
-      expect(written).toEqual({ queueId: 'q-9', lastEventId: 42 })
+      expect(written).toEqual(cursor('q-9', 42))
     } finally {
       tmp.cleanup()
     }
@@ -61,24 +68,24 @@ describe('createFileQueueStateStore', () => {
     try {
       const store = createFileQueueStateStore({ dir: tmp.path, fs })
       const id = sid(SID_A)
-      await Effect.runPromise(store.write(id, { queueId: 'q-old', lastEventId: 500 }))
-      await Effect.runPromise(store.write(id, { queueId: 'q-new', lastEventId: 1 }))
+      await Effect.runPromise(store.write(id, cursor('q-old', 500)))
+      await Effect.runPromise(store.write(id, cursor('q-new', 1)))
       const result = await Effect.runPromise(store.read(id))
-      expect(result).toEqual(Option.some({ queueId: 'q-new', lastEventId: 1 }))
+      expect(result).toEqual(Option.some(cursor('q-new', 1)))
     } finally {
       tmp.cleanup()
     }
   })
 
-  test('advance moves lastEventId forward while preserving the queueId', async () => {
+  test('advance moves the position in both queues forward', async () => {
     const tmp = buildTmpDir()
     try {
       const store = createFileQueueStateStore({ dir: tmp.path, fs })
       const id = sid(SID_A)
-      await Effect.runPromise(store.write(id, { queueId: 'q-1', lastEventId: 7 }))
-      await Effect.runPromise(store.advance(id, 12))
+      await Effect.runPromise(store.write(id, cursor('q-1', 7)))
+      await Effect.runPromise(store.advance(id, cursor('q-1', 12)))
       const result = await Effect.runPromise(store.read(id))
-      expect(result).toEqual(Option.some({ queueId: 'q-1', lastEventId: 12 }))
+      expect(result).toEqual(Option.some(cursor('q-1', 12)))
     } finally {
       tmp.cleanup()
     }
@@ -89,10 +96,10 @@ describe('createFileQueueStateStore', () => {
     try {
       const store = createFileQueueStateStore({ dir: tmp.path, fs })
       const id = sid(SID_A)
-      await Effect.runPromise(store.write(id, { queueId: 'q-1', lastEventId: 100 }))
-      await Effect.runPromise(store.advance(id, 50))
+      await Effect.runPromise(store.write(id, cursor('q-1', 100)))
+      await Effect.runPromise(store.advance(id, cursor('q-1', 50)))
       const result = await Effect.runPromise(store.read(id))
-      expect(result).toEqual(Option.some({ queueId: 'q-1', lastEventId: 100 }))
+      expect(result).toEqual(Option.some(cursor('q-1', 100)))
     } finally {
       tmp.cleanup()
     }
@@ -103,10 +110,24 @@ describe('createFileQueueStateStore', () => {
     try {
       const store = createFileQueueStateStore({ dir: tmp.path, fs })
       const id = sid(SID_A)
-      await Effect.runPromise(store.write(id, { queueId: 'q-1', lastEventId: 7 }))
-      await Effect.runPromise(store.advance(id, 7))
+      await Effect.runPromise(store.write(id, cursor('q-1', 7)))
+      await Effect.runPromise(store.advance(id, cursor('q-1', 7)))
       const result = await Effect.runPromise(store.read(id))
-      expect(result).toEqual(Option.some({ queueId: 'q-1', lastEventId: 7 }))
+      expect(result).toEqual(Option.some(cursor('q-1', 7)))
+    } finally {
+      tmp.cleanup()
+    }
+  })
+
+  test('advance leaves the stored cursor alone when it names another queue', async () => {
+    const tmp = buildTmpDir()
+    try {
+      const store = createFileQueueStateStore({ dir: tmp.path, fs })
+      const id = sid(SID_A)
+      await Effect.runPromise(store.write(id, cursor('q-surviving', 41)))
+      await Effect.runPromise(store.advance(id, cursor('q-other', 90)))
+      const result = await Effect.runPromise(store.read(id))
+      expect(result).toEqual(Option.some(cursor('q-surviving', 41)))
     } finally {
       tmp.cleanup()
     }
@@ -117,7 +138,7 @@ describe('createFileQueueStateStore', () => {
     try {
       const store = createFileQueueStateStore({ dir: tmp.path, fs })
       const id = sid(SID_A)
-      await Effect.runPromise(store.advance(id, 5))
+      await Effect.runPromise(store.advance(id, cursor('q-1', 5)))
       const result = await Effect.runPromise(store.read(id))
       expect(Option.isNone(result)).toBe(true)
     } finally {
@@ -129,14 +150,10 @@ describe('createFileQueueStateStore', () => {
     const tmp = buildTmpDir()
     try {
       const store = createFileQueueStateStore({ dir: tmp.path, fs })
-      await Effect.runPromise(store.write(sid(SID_A), { queueId: 'q-a', lastEventId: 1 }))
-      await Effect.runPromise(store.write(sid(SID_B), { queueId: 'q-b', lastEventId: 2 }))
-      expect(await Effect.runPromise(store.read(sid(SID_A)))).toEqual(
-        Option.some({ queueId: 'q-a', lastEventId: 1 }),
-      )
-      expect(await Effect.runPromise(store.read(sid(SID_B)))).toEqual(
-        Option.some({ queueId: 'q-b', lastEventId: 2 }),
-      )
+      await Effect.runPromise(store.write(sid(SID_A), cursor('q-a', 1)))
+      await Effect.runPromise(store.write(sid(SID_B), cursor('q-b', 2)))
+      expect(await Effect.runPromise(store.read(sid(SID_A)))).toEqual(Option.some(cursor('q-a', 1)))
+      expect(await Effect.runPromise(store.read(sid(SID_B)))).toEqual(Option.some(cursor('q-b', 2)))
     } finally {
       tmp.cleanup()
     }
@@ -171,9 +188,9 @@ describe('createFileQueueStateStore', () => {
     try {
       const store = createFileQueueStateStore({ dir: tmp.path, fs })
       writeFileSync(join(tmp.path, `${SID_A}.json`), 'not json at all')
-      await Effect.runPromise(store.write(sid(SID_A), { queueId: 'q-1', lastEventId: 3 }))
+      await Effect.runPromise(store.write(sid(SID_A), cursor('q-1', 3)))
       const result = await Effect.runPromise(store.read(sid(SID_A)))
-      expect(result).toEqual(Option.some({ queueId: 'q-1', lastEventId: 3 }))
+      expect(result).toEqual(Option.some(cursor('q-1', 3)))
     } finally {
       tmp.cleanup()
     }
@@ -184,7 +201,7 @@ describe('createFileQueueStateStore', () => {
     try {
       const store = createFileQueueStateStore({ dir: tmp.path, fs })
       writeFileSync(join(tmp.path, `${SID_A}.json`), 'not json at all')
-      await Effect.runPromise(store.advance(sid(SID_A), 5))
+      await Effect.runPromise(store.advance(sid(SID_A), cursor('q-1', 5)))
       const entries = readdirSync(tmp.path)
       // The corrupt file is left untouched; advance had nothing valid to move.
       expect(readFileSync(join(tmp.path, entries[0] ?? ''), 'utf8')).toBe('not json at all')

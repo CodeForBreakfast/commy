@@ -37,17 +37,35 @@ import {
   mentionsIdentity,
   NonNegativeFiniteSchema,
 } from '@commy/core/ports'
-import { Duration, Effect, Equal, Option, Ref, Result, Schedule, Schema, Stream } from 'effect'
-import type { ZulipApiError, ZulipHttp } from './http.ts'
-import type { MentionDirectory } from './mentions.ts'
+import {
+  Array as Arr,
+  Duration,
+  Effect,
+  Equal,
+  Filter,
+  Option,
+  Ref,
+  Result,
+  Schedule,
+  Schema,
+  Stream,
+} from 'effect'
+import {
+  awaitEvents,
+  type QueuedRenderings,
+  registerQueue,
+  registerRenderingQueue,
+  takeRenderings,
+} from './event-queue.ts'
+import { isQueueGone, type ZulipApiError, type ZulipHttp } from './http.ts'
+import { afterUserChange, type UsersById } from './live-directory.ts'
 import { buildMessageRef } from './permalink.ts'
 import { type RenderedContentLookup, renderedContentPerMessage } from './rendered-content.ts'
 import { mentionsOfMessage } from './rendered-mentions.ts'
 import { splitTopic } from './resolved-topic.ts'
 
 export interface DirectoryLookup {
-  readonly byId: ReadonlyMap<number, Identity>
-  readonly byName: ReadonlyMap<string, Identity>
+  readonly byId: UsersById
   /**
    * This directory extended with whichever of `userIds` it lacks and the realm
    * holds. The full user list it was built from can lag the realm.
@@ -57,10 +75,15 @@ export interface DirectoryLookup {
   ) => Effect.Effect<DirectoryLookup, ZulipApiError | Schema.SchemaError>
 }
 
-const mentionDirectoryOf = (directory: DirectoryLookup): MentionDirectory => ({
-  byName: directory.byName,
-  byUserId: (userId) => directory.byId.get(userId),
-})
+/**
+ * The users a running seat knows of. It looks up nobody they lack, because
+ * every seat that heard the event would make the same lookup on the one
+ * credential they share. What the event says of such a user stands instead.
+ */
+const directoryOfUsers = (byId: UsersById): DirectoryLookup => {
+  const directory: DirectoryLookup = { byId, cover: () => Effect.succeed(directory) }
+  return directory
+}
 
 /**
  * LRU cache of MessageRefs keyed by Zulip message id. Reaction events
@@ -134,13 +157,15 @@ export const createWatermarkStore = (): Effect.Effect<WatermarkStore> =>
 
 export interface EventsConfig {
   /**
-   * Minter-credentialled client for the READS this producer performs while
-   * mapping a batch — rendered content and reaction targets. A read leaves no
-   * realm-visible trace, so it needs no principal of its own.
+   * Minter-credentialled client for the reads this producer cannot avoid: the
+   * target of a reaction, and a rendering its queue has lost. Every seat reads
+   * through this one rate-limited credential, so whatever a seat reads for each
+   * event is multiplied by the seats listening. Take it from the queue instead
+   * wherever the queue carries it.
    */
   readonly http: ZulipHttp
   /**
-   * Client for the two calls that touch THE QUEUE ITSELF — `GET /events` and
+   * Client for the calls that touch THE QUEUES THEMSELVES — `GET /events` and
    * the re-register after a dead queue. An event queue is a capability handle
    * bound to its owner: Zulip refuses a poll from anyone else
    * (`zerver/tornado/event_queue.py` `access_client_descriptor` raises
@@ -157,7 +182,10 @@ export interface EventsConfig {
    * Omit for a standalone producer with no seat behind it: {@link http} is used
    * for these calls too, which is the pre-seat-ownership behaviour.
    */
-  readonly queueHttp?: Effect.Effect<Pick<ZulipHttp, 'get' | 'post'>, UnboundEphemeralSession>
+  readonly queueHttp?: Effect.Effect<
+    Pick<ZulipHttp, 'get' | 'post' | 'delete'>,
+    UnboundEphemeralSession
+  >
   /**
    * Human-facing realm origin for narrow permalinks. The adapter
    * resolves it once from its config (public host when a Host-header override
@@ -165,9 +193,8 @@ export interface EventsConfig {
    */
   readonly permalinkBase: string
   /**
-   * Resolve the realm's user directory. Called once per long-poll
-   * batch so the mapping picks up users joining mid-session without
-   * round-tripping per event.
+   * Read the realm's user directory. Called once for each queue the producer
+   * takes up. From there the queue's own `realm_user` events keep it current.
    */
   readonly resolveDirectory: () => Effect.Effect<
     DirectoryLookup,
@@ -257,21 +284,20 @@ export interface EventsConfig {
   /**
    * Best-effort hook fired with the freshly registered queue whenever the
    * producer registers one itself (lazy first poll or re-register after a
-   * dead queue). The adapter persists the `{queueId, lastEventId}` to the
+   * dead queue). The adapter persists the cursor to the
    * per-session queue-state store so a long-idle resume can recover it.
    * Total by contract (`Effect<void>` — never fails); the persistence
    * discipline (session gate, swallow, non-blocking) lives in the closure.
    */
   readonly onQueueRegister?: (queue: EventQueueCursor) => Effect.Effect<void>
   /**
-   * Best-effort hook fired with the per-poll maximum event id whenever a
-   * poll pulls the cursor forward. The adapter advances the persisted
-   * `lastEventId` (monotonic) so a resume replays only what was missed.
-   * Fired from the producer because only the `step` sees the per-poll max —
-   * the pump never does. Total by contract (`Effect<void>`); monotonicity
-   * and swallowing live in the closure.
+   * Best-effort hook fired with the new cursor whenever a poll pulls it
+   * forward. The adapter advances the persisted cursor (monotonic) so a resume
+   * replays only what was missed. Fired from the producer because only the
+   * `step` sees how far a poll reached — the pump never does. Total by contract
+   * (`Effect<void>`); monotonicity and swallowing live in the closure.
    */
-  readonly onQueueAdvance?: (lastEventId: number) => Effect.Effect<void>
+  readonly onQueueAdvance?: (cursor: EventQueueCursor) => Effect.Effect<void>
   /**
    * One-shot hook reporting the outcome of the FIRST poll: `true` when it
    * succeeds, `false` when it hits `BAD_EVENT_QUEUE_ID`. The adapter wires this
@@ -294,22 +320,6 @@ export interface EventsConfig {
    */
   readonly onRealmSettings?: (settings: RealmSettings) => Effect.Effect<void>
 }
-
-const registerResponseSchema = Schema.Struct({
-  result: Schema.Literal('success'),
-  queue_id: Schema.String,
-  last_event_id: Schema.Int,
-})
-
-// The envelope validates the events array loosely so a
-// single shape-violating event cannot fail the whole-batch parse and
-// crash the pump. Per-event envelope validation
-// (`eventEnvelopeSchema` below) runs inside the for-loop where a bad
-// event can be logged and skipped individually.
-const eventsResponseSchema = Schema.Struct({
-  result: Schema.Literal('success'),
-  events: Schema.Array(Schema.Unknown),
-})
 
 // The rest of an event's keys ride along: each event type reads its own
 // payload (`message`, `op`, ...) off the envelope downstream.
@@ -423,7 +433,9 @@ export const messageToInboundEvents = (
       body,
       ts,
       mentions: yield* mentionsOfMessage(renderedFor, message, (userIds) =>
-        covered.cover(userIds).pipe(Effect.map(mentionDirectoryOf)),
+        covered
+          .cover(userIds)
+          .pipe(Effect.map(({ byId }) => ({ byUserId: (userId: number) => byId.get(userId) }))),
       ),
       // Reactions arrive as separate `reaction` events. A freshly-posted
       // message carries no reaction state — anything that exists already
@@ -431,11 +443,9 @@ export const messageToInboundEvents = (
       reactions: [],
     }
     const out: InboundEvent[] = [{ kind: 'message-posted', message: portMessage }]
-    // Not from Zulip's `flags.mentioned` — the queue is registered against the
-    // minter, permanently, so that flag answers "was the *minter* mentioned".
-    // The rendered spans are viewer-independent: a render is a property of the
-    // message, not of whoever reads it, so they answer "was the bound bot
-    // mentioned" from a queue the bound bot does not own.
+    // Not from Zulip's `flags.mentioned`, which answers for whoever asked. A
+    // replay is read as the minter, so its flags are the minter's. A rendering
+    // is a property of the message and reads the same for everyone.
     if (boundIdentity !== undefined && mentionsIdentity(portMessage.mentions, boundIdentity.id)) {
       out.push({
         kind: 'mention-received',
@@ -525,33 +535,9 @@ export const reactionToInboundEvent = (
 /**
  * Zulip's server-side ceiling on `idle_queue_timeout` (`MAX_QUEUE_TIMEOUT_SECS`
  * — 7 days). A requested timeout is clamped to this at the config edge, so the
- * value {@link registerQueue} sends is already in range.
+ * value `registerQueue` sends is already in range.
  */
 export const MAX_QUEUE_TIMEOUT_SECS = 604800
-
-export const registerQueue = (
-  http: Pick<ZulipHttp, 'post'>,
-  idleTimeoutSecs?: number,
-): Effect.Effect<EventQueueCursor, ZulipApiError | Schema.SchemaError> => {
-  // `realm` carries the realm-wide setting changes that move a consumer's
-  // capability surface (currently `allow_message_editing`). It rides this
-  // queue rather than one of its own so there is a single poll loop against
-  // a rate-limited realm.
-  //
-  // The queue carries no narrow. Zulip evaluates a queue narrow against the
-  // queue's OWNER — here the minter — so an `is:mentioned` narrow would have
-  // matched the minter's mentions and dropped the bound bot's before the
-  // adapter could ever see them. Server-side visibility is the minter's
-  // subscription list; per-session narrowing is the adapter's job.
-  const baseParams = { event_types: JSON.stringify(['message', 'reaction', 'realm']) }
-  const params =
-    idleTimeoutSecs === undefined
-      ? baseParams
-      : { ...baseParams, idle_queue_timeout: idleTimeoutSecs }
-  return http
-    .post('/register', registerResponseSchema, params)
-    .pipe(Effect.map((res) => ({ queueId: res.queue_id, lastEventId: res.last_event_id })))
-}
 
 const populateCacheFromInboundEvents = (
   cache: MessageRefCache,
@@ -643,12 +629,42 @@ export const UNBOUND_IDLE_INTERVAL: Duration.Duration = Duration.seconds(5)
 
 type EventEnvelope = typeof eventEnvelopeSchema.Type
 
+const queuedMessageSchema = Schema.Struct({
+  type: Schema.Literal('message'),
+  message: Schema.Struct({ id: Schema.Int }),
+})
+const decodeQueuedMessage = Schema.decodeUnknownOption(queuedMessageSchema)
+
+const messageIdsIn = (events: ReadonlyArray<unknown>): ReadonlySet<number> =>
+  new Set(
+    Arr.filterMap(events, Filter.fromPredicateOption(decodeQueuedMessage)).map((e) => e.message.id),
+  )
+
+/**
+ * A message's rendering, from the seat's own queue. A message whose rendering
+ * is not there was queued while the seat had no rendering queue, so it is read
+ * from history. Waiting for it would hold up everything the seat hears, and
+ * going without would report that the message mentions nobody.
+ */
+const renderedContentFrom = (queued: QueuedRenderings, http: ZulipHttp): RenderedContentLookup => {
+  const readFromHistory = renderedContentPerMessage(http)
+  return (messageId) =>
+    Option.match(Option.fromNullishOr(queued.byMessageId.get(messageId)), {
+      onSome: Effect.succeedSome,
+      onNone: () =>
+        Effect.logInfo(
+          `commy zulip events: no queued rendering for message_id=${messageId}, reading it from history`,
+        ).pipe(Effect.andThen(readFromHistory(messageId))),
+    })
+}
+
 const skipWithLog = (line: string): Effect.Effect<ReadonlyArray<InboundEvent>> =>
   Effect.logInfo(line).pipe(Effect.as([] as ReadonlyArray<InboundEvent>))
 
 const processSingleEvent = (
   evt: EventEnvelope,
   directory: DirectoryLookup,
+  renderedFor: RenderedContentLookup,
   config: EventsConfig,
 ): Effect.Effect<ReadonlyArray<InboundEvent>, ZulipApiError | Schema.SchemaError> => {
   if (evt.type === 'message') {
@@ -661,7 +677,7 @@ const processSingleEvent = (
       directory,
       config.boundIdentity,
       config.permalinkBase,
-      renderedContentPerMessage(config.http),
+      renderedFor,
     ).pipe(
       Effect.tap((events) =>
         Effect.sync(() => {
@@ -760,10 +776,11 @@ type StepResult = readonly [ReadonlyArray<InboundEvent>, ProducerState]
  * past any skipped events, and returns the new chunk + next queue
  * state. Recovery for the two adapter-handled errors is inline:
  *
- *   - `BAD_EVENT_QUEUE_ID` resets the queue to `undefined` so the next
- *     step re-registers. If a watermark and a `replay` callback are
- *     wired, the gap window (since the last live message) is
- *     backfilled with `replayed: true` events before the next register.
+ *   - `BAD_EVENT_QUEUE_ID` on the raw queue registers a fresh pair. If a
+ *     watermark and a `replay` callback are wired, the gap window (since the
+ *     last live message) is backfilled with `replayed: true` events. On the
+ *     rendering queue alone it costs no message, so only that queue is
+ *     replaced.
  *   - HTTP 429 sleeps for `retry_after` seconds via `Effect.sleep`
  *     (interruptible by fiber cancellation) and returns an empty chunk
  *     with the queue state unchanged. The next step retries the
@@ -866,7 +883,7 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
       // once: a seat that rebinds (a fresh conversation on the same MCP child)
       // must not go on polling through the previous bot's credential.
       const queueHttp: Effect.Effect<
-        Pick<ZulipHttp, 'get' | 'post'>,
+        Pick<ZulipHttp, 'get' | 'post' | 'delete'>,
         UnboundEphemeralSession
       > = config.queueHttp ?? Effect.succeed(config.http)
 
@@ -887,6 +904,69 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
           ),
         ),
       )
+
+      // Keyed on the queue whose events keep it current. A user who changes
+      // while no queue is listening is missed, so a new queue means a new read.
+      const usersRef = yield* Ref.make(
+        Option.none<{ readonly queueId: string; readonly users: UsersById }>(),
+      )
+      const usersAsOf = (
+        queueId: string,
+      ): Effect.Effect<UsersById, ZulipApiError | Schema.SchemaError> =>
+        Ref.get(usersRef).pipe(
+          Effect.map(Option.filter((held) => held.queueId === queueId)),
+          Effect.flatMap(
+            Option.match({
+              onSome: (held) => Effect.succeed(held.users),
+              onNone: () =>
+                config.resolveDirectory().pipe(
+                  Effect.map((directory) => directory.byId),
+                  Effect.tap((users) => Ref.set(usersRef, Option.some({ queueId, users }))),
+                ),
+            }),
+          ),
+        )
+      const recordUserChange = (queueId: string, evt: EventEnvelope) =>
+        usersAsOf(queueId).pipe(
+          Effect.flatMap((users) => afterUserChange(users, evt)),
+          Effect.flatMap((users) => Ref.set(usersRef, Option.some({ queueId, users }))),
+        )
+
+      /** None when the realm no longer holds the rendering queue. */
+      const renderingsBeside = (
+        queue: EventQueueCursor,
+        events: ReadonlyArray<unknown>,
+      ): Effect.Effect<
+        Option.Option<QueuedRenderings>,
+        ZulipApiError | Schema.SchemaError | UnboundEphemeralSession
+      > =>
+        queueHttp.pipe(
+          Effect.flatMap((http) =>
+            takeRenderings(http, queue.renderings, messageIdsIn(events)).pipe(
+              Effect.asSome,
+              Effect.catchIf(
+                (e) => e._tag === 'ZulipApiError' && isQueueGone(e),
+                () => Effect.succeedNone,
+              ),
+            ),
+          ),
+        )
+
+      const withNewRenderingQueue = (
+        queue: EventQueueCursor,
+      ): Effect.Effect<
+        EventQueueCursor,
+        ZulipApiError | Schema.SchemaError | UnboundEphemeralSession
+      > =>
+        queueHttp.pipe(
+          Effect.flatMap((http) => registerRenderingQueue(http, config.queueIdleTimeoutSecs)),
+          Effect.tap((renderings) =>
+            Effect.logInfo(
+              `commy zulip events: replaced rendering queue_id=${queue.renderings.queueId} with queue_id=${renderings.queueId}`,
+            ),
+          ),
+          Effect.map((renderings) => ({ ...queue, renderings })),
+        )
 
       const readRegistration: Effect.Effect<Option.Option<EventQueueCursor>> =
         config.currentRegistration ?? Effect.succeedNone
@@ -967,24 +1047,35 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
                 `commy zulip events: adopted queue_id=${r.queueId} last_event_id=${r.lastEventId} replaced=${Option.getOrElse(Option.fromNullishOr(state.queue?.queueId), () => 'none')}`,
               ),
           })
-          const currentQueue: EventQueueCursor = observed.queue ?? (yield* registerFreshQueue)
-          const res = yield* queueHttp.pipe(
-            Effect.flatMap((http) =>
-              http.get('/events', eventsResponseSchema, {
-                queue_id: currentQueue.queueId,
-                last_event_id: currentQueue.lastEventId,
-              }),
-            ),
+          // Ending the step here keeps the queue even if its first poll fails.
+          if (observed.queue === undefined) {
+            return [[], { ...observed, queue: yield* registerFreshQueue }] as const
+          }
+          const currentQueue = observed.queue
+          const received = yield* queueHttp.pipe(
+            Effect.flatMap((http) => awaitEvents(http, currentQueue)),
           )
           // The poll returned, so the queue this step polled is live. On the
           // first poll that is the resume verdict: the surviving queue is
           // replaying the backlog — report it so history catch-up stands down.
           yield* reportResume(true)
-          const directory = res.events.length > 0 ? yield* config.resolveDirectory() : undefined
+          if (Arr.isReadonlyArrayEmpty(received)) {
+            return [[], { ...observed, queue: currentQueue }] as const
+          }
+          const beside = yield* renderingsBeside(currentQueue, received)
+          if (Option.isNone(beside)) {
+            // The raw queue hands this batch over again on the next poll. To
+            // deliver it now would lose the new queue if a read then failed,
+            // and each retry would register another.
+            const queue = yield* withNewRenderingQueue(currentQueue)
+            return [[], { ...observed, queue }] as const
+          }
+          const renderings = beside.value
+          const renderedFor = renderedContentFrom(renderings, config.http)
           let maxId = currentQueue.lastEventId
           const mapped: InboundEvent[] = []
           const receivedIds: number[] = []
-          for (const rawEvt of res.events) {
+          for (const rawEvt of received) {
             const envelope = decodeEventEnvelope(rawEvt)
             if (Result.isFailure(envelope)) {
               // Per-event envelope decode. The events array
@@ -1002,17 +1093,31 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
             const evt = envelope.success
             receivedIds.push(evt.id)
             if (evt.id > maxId) maxId = evt.id
-            if (directory === undefined) continue
-            const events = yield* processSingleEvent(evt, directory, config)
-            mapped.push(...events)
+            if (evt.type === 'realm_user') {
+              yield* recordUserChange(currentQueue.queueId, evt).pipe(
+                Effect.catchTag('SchemaError', (err) =>
+                  skipWithLog(
+                    `commy zulip events: skipping event id=${evt.id} type=${evt.type}: ${err.message}`,
+                  ),
+                ),
+              )
+              continue
+            }
+            const directory = directoryOfUsers(yield* usersAsOf(currentQueue.queueId))
+            mapped.push(...(yield* processSingleEvent(evt, directory, renderedFor, config)))
           }
           for (const ev of mapped) {
             if (ev.kind === 'message-posted' || ev.kind === 'mention-received') {
               yield* watermark.advance(ev.message.ts)
             }
           }
+          const drained: EventQueueCursor = {
+            queueId: currentQueue.queueId,
+            lastEventId: maxId,
+            renderings: renderings.next,
+          }
           if (config.onQueueAdvance !== undefined && maxId > currentQueue.lastEventId) {
-            yield* config.onQueueAdvance(maxId)
+            yield* config.onQueueAdvance(drained)
           }
           // The arrival record. Without it, "the event never reached this seat"
           // and "the seat received it and discarded it" are indistinguishable
@@ -1024,10 +1129,7 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
               `commy zulip events: batch queue_id=${currentQueue.queueId} last_event_id=${currentQueue.lastEventId}->${maxId} received=${receivedIds.length} mapped=${mapped.length} ids=[${receivedIds.join(',')}]`,
             )
           }
-          return [
-            mapped,
-            { ...observed, queue: { queueId: currentQueue.queueId, lastEventId: maxId } },
-          ] as const
+          return [mapped, { ...observed, queue: drained }] as const
         }).pipe(
           // catchTag covers ALL ZulipApiError; the branches conditionally
           // re-fail with `Effect.fail(e)` so the surviving non-recoverable
@@ -1037,7 +1139,7 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
           // shape removes the whole class regardless of the runtime filter,
           // letting unhandled errors slip past the type system.
           Effect.catchTag('ZulipApiError', (e) => {
-            if (e.code === 'BAD_EVENT_QUEUE_ID') return handleBadQueue(state)
+            if (isQueueGone(e)) return handleBadQueue(state)
             if (e.status === 429) {
               const retryAfter = e.retryAfter ?? 1
               return Effect.logWarning(

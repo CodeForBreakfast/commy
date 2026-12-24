@@ -48,10 +48,12 @@ export const createInMemoryQueueStateStore = (): QueueStateStore => {
       Effect.sync(() => {
         states.set(sessionId as string, state)
       }),
-    advance: (sessionId: SessionIdValue, lastEventId: number) =>
+    advance: (sessionId: SessionIdValue, cursor: EventQueueCursor) =>
       Effect.sync(() => {
         const prior = states.get(sessionId as string)
-        if (prior !== undefined) states.set(sessionId as string, { ...prior, lastEventId })
+        if (prior?.queueId === cursor.queueId && cursor.lastEventId > prior.lastEventId) {
+          states.set(sessionId as string, cursor)
+        }
       }),
   }
 }

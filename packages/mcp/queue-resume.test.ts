@@ -12,7 +12,7 @@
  *   3. a poll advances the persisted `lastEventId` to the batch's max event id.
  */
 import { expect } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { decodeBotNameSync, decodeChannelNameSync, type InboundEvent } from '@commy/core/ports'
@@ -20,6 +20,7 @@ import { effectTest } from '@commy/testing/effect-test'
 import { makeStubHttpClient, type StubHttpClient } from '@commy/testing/stub-http-client'
 import { zulipAdapter } from '@commy/zulip/adapter'
 import { ApiKey, BotEmail, RealmUrl } from '@commy/zulip/http'
+import { STUB_RENDERINGS, withRenderingQueue } from '@commy/zulip/stub-rendering-queue'
 import { NodeFileSystem } from '@effect/platform-node'
 import { Deferred, Effect, FileSystem, Option, Queue, Redacted, type Scope, Stream } from 'effect'
 import { HttpClient } from 'effect/http'
@@ -140,7 +141,7 @@ effectTest(
         queueIdleTimeoutSecs: hooks.queueIdleTimeoutSecs,
         onQueueRegister: hooks.onQueueRegister,
         onQueueAdvance: hooks.onQueueAdvance,
-      }).pipe(Effect.provideService(HttpClient.HttpClient, stub.client))
+      }).pipe(Effect.provideService(HttpClient.HttpClient, withRenderingQueue(stub.client)))
       yield* adapter.identity.acquire(decodeBotNameSync('hermes-agent'))
       yield* seedRegister(stub)
       yield* seedSubscribeOk(stub)
@@ -155,7 +156,7 @@ effectTest(
       expect(new URLSearchParams(registers[0]?.body).get('idle_queue_timeout')).toBe('3600')
       // Written on register: the queueId a resume recovers, at the queue's start.
       expect(yield* store.read(sid(SID))).toEqual(
-        Option.some({ queueId: 'queue-1', lastEventId: 0 }),
+        Option.some({ queueId: 'queue-1', lastEventId: 0, renderings: STUB_RENDERINGS }),
       )
 
       // Poll returns events up to id 7; the drain runs the producer step, which
@@ -175,7 +176,7 @@ effectTest(
 
       // Advanced on poll: lastEventId walked forward to the batch max, queueId kept.
       expect(yield* store.read(sid(SID))).toEqual(
-        Option.some({ queueId: 'queue-1', lastEventId: 7 }),
+        Option.some({ queueId: 'queue-1', lastEventId: 7, renderings: STUB_RENDERINGS }),
       )
     }),
   { layer: TestClock.layer() },
@@ -198,7 +199,7 @@ effectTest(
       })
 
       const outcome = yield* hooks
-        .onQueueRegister({ queueId: 'queue-1', lastEventId: 0 })
+        .onQueueRegister({ queueId: 'queue-1', lastEventId: 0, renderings: STUB_RENDERINGS })
         .pipe(Effect.timeoutOption('2 seconds'))
 
       expect(Option.isSome(outcome)).toBe(true)
@@ -221,7 +222,11 @@ effectTest(
       const session = yield* Deferred.make<SessionId>()
       // A prior life left the queue-state on disk; the boot-env feeder has
       // filled the shared id, so the read-half resolver can key against it.
-      yield* store.write(sid(SID), { queueId: 'resumed-q', lastEventId: 41 })
+      yield* store.write(sid(SID), {
+        queueId: 'resumed-q',
+        lastEventId: 41,
+        renderings: STUB_RENDERINGS,
+      })
       yield* Deferred.succeed(session, sid(SID))
       const hooks = buildQueueStateHooks({
         store,
@@ -241,7 +246,7 @@ effectTest(
         onQueueRegister: hooks.onQueueRegister,
         onQueueAdvance: hooks.onQueueAdvance,
         resumeQueue: hooks.resumeQueue,
-      }).pipe(Effect.provideService(HttpClient.HttpClient, stub.client))
+      }).pipe(Effect.provideService(HttpClient.HttpClient, withRenderingQueue(stub.client)))
       yield* adapter.identity.acquire(decodeBotNameSync('hermes-agent'))
 
       // The backlog the surviving server-side queue buffered while dead: the
@@ -304,7 +309,11 @@ effectTest(
       const resumeOutcome = yield* Deferred.make<boolean>()
       // A prior life's surviving queue-state on disk; the boot-env feeder has
       // filled the shared id (the fleet's real state).
-      yield* store.write(sid(SID), { queueId: 'resumed-q', lastEventId: 41 })
+      yield* store.write(sid(SID), {
+        queueId: 'resumed-q',
+        lastEventId: 41,
+        renderings: STUB_RENDERINGS,
+      })
       yield* Deferred.succeed(session, sid(SID))
       const hooks = buildQueueStateHooks({ store, session, idleTimeoutSecs: 3600, resumeOutcome })
 
@@ -320,7 +329,7 @@ effectTest(
         onQueueAdvance: hooks.onQueueAdvance,
         resumeQueue: hooks.resumeQueue,
         onResumeOutcome: hooks.onResumeOutcome,
-      }).pipe(Effect.provideService(HttpClient.HttpClient, stub.client))
+      }).pipe(Effect.provideService(HttpClient.HttpClient, withRenderingQueue(stub.client)))
       yield* adapter.identity.acquire(decodeBotNameSync('hermes-agent'))
 
       // The eager COMMY_SUBSCRIBE register: a subscribe BEFORE the producer
@@ -332,7 +341,7 @@ effectTest(
 
       // Surviving state intact — the eager register's queue-1 did not clobber it.
       expect(yield* store.read(sid(SID))).toEqual(
-        Option.some({ queueId: 'resumed-q', lastEventId: 41 }),
+        Option.some({ queueId: 'resumed-q', lastEventId: 41, renderings: STUB_RENDERINGS }),
       )
 
       // The downtime backlog the surviving server-side queue buffered.
@@ -388,7 +397,11 @@ effectTest(
       const session = yield* Deferred.make<SessionId>()
       const resumeOutcome = yield* Deferred.make<boolean>()
       // A surviving queue on disk that is dead server-side (expired past TTL).
-      yield* store.write(sid(SID), { queueId: 'dead-q', lastEventId: 41 })
+      yield* store.write(sid(SID), {
+        queueId: 'dead-q',
+        lastEventId: 41,
+        renderings: STUB_RENDERINGS,
+      })
       yield* Deferred.succeed(session, sid(SID))
       const hooks = buildQueueStateHooks({ store, session, idleTimeoutSecs: 3600, resumeOutcome })
 
@@ -404,7 +417,7 @@ effectTest(
         onQueueAdvance: hooks.onQueueAdvance,
         resumeQueue: hooks.resumeQueue,
         onResumeOutcome: hooks.onResumeOutcome,
-      }).pipe(Effect.provideService(HttpClient.HttpClient, stub.client))
+      }).pipe(Effect.provideService(HttpClient.HttpClient, withRenderingQueue(stub.client)))
       yield* adapter.identity.acquire(decodeBotNameSync('hermes-agent'))
 
       yield* seedRegister(stub)
@@ -414,7 +427,7 @@ effectTest(
       // The eager register preserved the (dead) surviving candidate for the
       // producer to try — it did not overwrite it with a fresh live queue.
       expect(yield* store.read(sid(SID))).toEqual(
-        Option.some({ queueId: 'dead-q', lastEventId: 41 }),
+        Option.some({ queueId: 'dead-q', lastEventId: 41, renderings: STUB_RENDERINGS }),
       )
 
       // The surviving queue is gone server-side: the resume-poll hits BAD_EVENT_QUEUE_ID.
@@ -436,7 +449,11 @@ effectTest(
     Effect.gen(function* () {
       const store = yield* tmpQueueStore()
       const session = yield* Deferred.make<SessionId>()
-      yield* store.write(sid(SID), { queueId: 'resumed-q', lastEventId: 41 })
+      yield* store.write(sid(SID), {
+        queueId: 'resumed-q',
+        lastEventId: 41,
+        renderings: STUB_RENDERINGS,
+      })
       yield* Deferred.succeed(session, sid(SID))
       const hooks = buildQueueStateHooks({
         store,
@@ -446,8 +463,41 @@ effectTest(
       })
 
       expect(yield* hooks.resumeQueue()).toEqual(
-        Option.some({ queueId: 'resumed-q', lastEventId: 41 }),
+        Option.some({ queueId: 'resumed-q', lastEventId: 41, renderings: STUB_RENDERINGS }),
       )
+    }),
+  { layer: TestClock.layer() },
+)
+
+// A queue stored on its own belongs to a seat that ran before queues came in
+// pairs. It has no renderings and no user changes, so it is not taken up. The
+// seat registers a fresh pair and history catch-up covers its downtime.
+effectTest(
+  'a stored queue with no rendering queue beside it is replaced rather than resumed',
+  () =>
+    Effect.gen(function* () {
+      const dir = mkdtempSync(join(tmpdir(), 'queue-resume-'))
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => rmSync(dir, { recursive: true, force: true })),
+      )
+      writeFileSync(
+        join(dir, `${SID}.json`),
+        JSON.stringify({ queueId: 'lone-q', lastEventId: 41 }),
+      )
+      const store = createFileQueueStateStore({ dir, fs: nodeFs })
+      const session = yield* Deferred.make<SessionId>()
+      yield* Deferred.succeed(session, sid(SID))
+      const hooks = buildQueueStateHooks({
+        store,
+        session,
+        idleTimeoutSecs: 3600,
+        resumeOutcome: yield* Deferred.make<boolean>(),
+      })
+
+      expect(yield* hooks.resumeQueue()).toEqual(Option.none())
+      const fresh = { queueId: 'queue-1', lastEventId: 0, renderings: STUB_RENDERINGS }
+      yield* hooks.onQueueRegister(fresh)
+      expect(yield* store.read(sid(SID))).toEqual(Option.some(fresh))
     }),
   { layer: TestClock.layer() },
 )

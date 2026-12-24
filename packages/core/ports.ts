@@ -1206,8 +1206,8 @@ export interface AttachmentStore {
 }
 
 /**
- * Resume point in a substrate's server-side event queue: which queue, and how
- * far this seat drained it.
+ * A place in one of a substrate's server-side event queues: which queue, and
+ * how far this seat drained it.
  *
  * `queueId` is opaque — the substrate issued it, nobody above the adapter
  * parses it, and it exists because a seat cannot rediscover its own queue by
@@ -1216,7 +1216,17 @@ export interface AttachmentStore {
  * `lastEventId` only ever walks forward within a queue, and a guard cannot be
  * written against a value it may not read.
  */
-export interface EventQueueCursor {
+export interface EventQueuePosition {
   readonly queueId: string
   readonly lastEventId: number
+}
+
+/**
+ * Resume point for everything a seat hears. `renderings` is a second queue
+ * carrying the same messages as the substrate rendered them, for a substrate
+ * that never puts both forms on one queue. The two are only useful as a pair,
+ * so they are registered, drained and stored together.
+ */
+export interface EventQueueCursor extends EventQueuePosition {
+  readonly renderings: EventQueuePosition
 }

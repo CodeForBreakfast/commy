@@ -33,6 +33,7 @@ import {
 } from '@commy/core/ports'
 import { effectTest } from '@commy/testing/effect-test'
 import {
+  type CapturedHttpRequest,
   makeStubHttpClient,
   type StubBody,
   type StubHttpClient,
@@ -2410,6 +2411,10 @@ effectTest('a bound adapter never writes its own presence', () =>
   }),
 )
 
+/** A seat registers a pair of queues, one for renderings and one for raw content. */
+const isForRenderings = (register: CapturedHttpRequest): boolean =>
+  new URLSearchParams(register.body).get('apply_markdown') === 'true'
+
 const seedRegisterOk = (
   stub: StubHttpClient,
   queueId = 'q1',
@@ -2484,7 +2489,7 @@ effectTest('inbox.subscribe with thread subscribes to its underlying channel', (
   }),
 )
 
-effectTest('inbox.subscribe(channel) twice registers the events queue only once', () =>
+effectTest('inbox.subscribe(channel) twice registers the event queues only once', () =>
   Effect.gen(function* () {
     const stub = yield* makeStubHttpClient
     yield* seedRegisterOk(stub)
@@ -2495,7 +2500,7 @@ effectTest('inbox.subscribe(channel) twice registers the events queue only once'
     const registers = (yield* stub.captured).filter(
       (r) => r.method === 'POST' && r.url.pathname === '/api/v1/register',
     )
-    expect(registers).toHaveLength(1)
+    expect(registers.map(isForRenderings)).toEqual([true, false])
   }),
 )
 
@@ -2506,7 +2511,7 @@ effectTest('inbox.subscribe(channel) twice registers the events queue only once'
 // process-singleton adapter, no MCP-side serialization, parallel subscribe tool
 // calls in one agent turn. The SynchronizedRef.modifyEffect holds the lock
 // across registerQueue so the second call observes the first's write and skips.
-effectTest('concurrent inbox.subscribe calls register the events queue only once', () =>
+effectTest('concurrent inbox.subscribe calls register the event queues only once', () =>
   Effect.gen(function* () {
     const stub = yield* makeStubHttpClient
     yield* seedRegisterOk(stub)
@@ -2519,15 +2524,15 @@ effectTest('concurrent inbox.subscribe calls register the events queue only once
     const registers = (yield* stub.captured).filter(
       (r) => r.method === 'POST' && r.url.pathname === '/api/v1/register',
     )
-    expect(registers).toHaveLength(1)
+    expect(registers.map(isForRenderings)).toEqual([true, false])
   }),
 )
 
-// The queue carries no narrow, so one registration serves every subscription
+// The queues carry no narrow, so one registration serves every subscription
 // state and a later subscribe reuses it. Re-registering would abandon a live
 // queue (Zulip GCs it by TTL) and lose whatever arrived before the replacement
 // fixed its baseline — for no gain, since both queues would be identical.
-effectTest('inbox.subscribe of a second target reuses the events queue', () =>
+effectTest('inbox.subscribe of a second target reuses the event queues', () =>
   Effect.gen(function* () {
     const stub = yield* makeStubHttpClient
     yield* seedSubscribeOk(stub, 'general')
@@ -2537,7 +2542,7 @@ effectTest('inbox.subscribe of a second target reuses the events queue', () =>
     const registers = (yield* stub.captured).filter(
       (r) => r.method === 'POST' && r.url.pathname === '/api/v1/register',
     )
-    expect(registers).toHaveLength(1)
+    expect(registers.map(isForRenderings)).toEqual([true, false])
   }),
 )
 
