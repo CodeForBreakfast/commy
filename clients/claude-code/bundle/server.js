@@ -9362,6 +9362,7 @@ var makeEquivalence3 = (equivalence) => {
 var Array2 = globalThis.Array;
 var fromIterable = (collection) => Array2.isArray(collection) ? collection : Array2.from(collection);
 var ensure = (self) => Array2.isArray(self) ? self : [self];
+var append = /* @__PURE__ */ dual(2, (self, last) => [...self, last]);
 var isArray = Array2.isArray;
 var isArrayEmpty = (self) => self.length === 0;
 var isReadonlyArrayEmpty = isArrayEmpty;
@@ -11920,6 +11921,23 @@ var all2 = (arg, options) => {
     });
   });
 };
+var reduce2 = /* @__PURE__ */ dual(3, (elements, zero, f) => {
+  const arr = fromIterable(elements);
+  if (arr.length === 0)
+    return sync(zero);
+  return suspend(() => {
+    let index = 0;
+    let state = zero();
+    return map4(whileLoop({
+      while: () => index < arr.length,
+      body: () => f(state, arr[index], index),
+      step(next) {
+        state = next;
+        index++;
+      }
+    }), () => state);
+  });
+});
 var whileLoop = /* @__PURE__ */ makePrimitive({
   op: "While",
   [contA](value, fiber) {
@@ -13202,6 +13220,7 @@ var buildFromOptions = (options) => {
 // node_modules/.bun/effect@4.2.1/node_modules/effect/dist/Effect.js
 var isEffect2 = isEffect;
 var all3 = all2;
+var reduce3 = reduce2;
 var forEach2 = forEach;
 var whileLoop2 = whileLoop;
 var promise2 = promise;
@@ -13227,6 +13246,7 @@ var transposeOption2 = transposeOption;
 var flatMap4 = flatMap3;
 var andThen2 = andThen;
 var tap2 = tap;
+var result2 = result;
 var option2 = option;
 var exit2 = exit;
 var map6 = map4;
@@ -13358,7 +13378,7 @@ var emptyBucket = () => ({
   offset: 0,
   next: undefined
 });
-var append = (self, message) => {
+var append2 = (self, message) => {
   if (!self.tail) {
     self.head = self.tail = emptyBucket();
   } else if (!self.tail.mutable) {
@@ -13538,7 +13558,7 @@ var offerUnsafe = (self, message) => {
     return false;
   } else if (self.messages.length >= self.capacity) {
     if (self.capacity <= 0 && self.state.takers.size > (self.strategy === "sliding" ? 0 : self.messages.length)) {
-      append(self.messages, message);
+      append2(self.messages, message);
       if (self.strategy === "sliding") {
         takeNVoid(self.messages, self.messages.length - self.state.takers.size);
       }
@@ -13547,13 +13567,13 @@ var offerUnsafe = (self, message) => {
     } else if (self.strategy === "sliding") {
       if (self.capacity > 0) {
         take(self.messages);
-        append(self.messages, message);
+        append2(self.messages, message);
       }
       return true;
     }
     return false;
   }
-  append(self.messages, message);
+  append2(self.messages, message);
   scheduleReleaseTaker(self);
   return true;
 };
@@ -13742,14 +13762,14 @@ var releaseCapacity = (self) => {
     if (n <= 0)
       break;
     else if (entry._tag === "Single") {
-      append(self.messages, entry.message);
+      append2(self.messages, entry.message);
       self.state.offers.delete(entry);
       entry.resume(exitTrue);
     } else {
       for (;entry.offset < entry.remaining.length; entry.offset++) {
         if (n === 0)
           return false;
-        append(self.messages, entry.remaining[entry.offset]);
+        append2(self.messages, entry.remaining[entry.offset]);
         n--;
       }
       self.state.offers.delete(entry);
@@ -19213,7 +19233,7 @@ var pollForItem = (self) => callbackNoSignal((resume) => {
     self.subscribers.set(self.subscription, set);
   }
   set.add(self.pollers);
-  append(self.pollers, deferred);
+  append2(self.pollers, deferred);
   self.strategy.completePollersUnsafe(self.pubsub, self.subscribers, self.subscription, self.pollers);
   if (deferred.effect)
     return resume(deferred.effect);
@@ -22457,7 +22477,7 @@ var discriminatorsExhaustive = (field) => (fields) => {
 };
 var tag2 = /* @__PURE__ */ discriminator("_tag");
 var orElse2 = (f) => (self) => {
-  const toResult = result2(self);
+  const toResult = result3(self);
   if (isResult2(toResult)) {
     return toResult._tag === "Success" ? toResult.success : f(toResult.failure);
   }
@@ -22467,7 +22487,7 @@ var orElse2 = (f) => (self) => {
     return isSuccess2(a) ? a.success : forwardArgs ? f(a.failure, ...args) : f(a.failure);
   };
 };
-var result2 = (self) => {
+var result3 = (self) => {
   if (self._tag === "ValueMatcher") {
     return self.value;
   }
@@ -22496,7 +22516,7 @@ var result2 = (self) => {
 };
 var getExhaustiveAbsurdErrorMessage = "effect/match/Match/exhaustive: absurd";
 var exhaustive = (self) => {
-  const toResult = result2(self);
+  const toResult = result3(self);
   if (isResult2(toResult)) {
     if (isSuccess2(toResult)) {
       return toResult.success;
@@ -33502,6 +33522,7 @@ var processSingleEvent = (evt, directory, renderedFor, config, seatHttp) => {
   }
   return succeed7([]);
 };
+var UsersStanding = taggedEnum();
 var Arrival = taggedEnum();
 var messageIdOf = (event) => event.kind === "message-posted" || event.kind === "mention-received" ? some2(event.message.ref.id) : none2();
 var missedIn = (gap, read) => markReplayed(read.filter((event) => !exists(messageIdOf(event), (id) => has5(gap.heardLive, id))));
@@ -33540,23 +33561,58 @@ var inboxEvents = (config) => unwrap4(gen2(function* () {
   const queueHttp = config.queueHttp ?? succeed7(config.http);
   const registerFreshQueue = queueHttp.pipe(flatMap4((http) => registerQueue(http, config.queueIdleTimeoutSecs)), tap2((q) => config.onQueueRegister?.(q) ?? void_3), tap2((q) => logInfo(`commy zulip events: registered queue_id=${q.queueId} last_event_id=${q.lastEventId}`)));
   const usersRef = yield* make31(none2());
-  const readUsers = (queueId) => config.resolveDirectory().pipe(map6(({ byId }) => ({ queueId, users: byId, readAgainAt: 0 })), tap2((read) => set5(usersRef, some2(read))));
-  const keepUsers = (held) => currentTimeMillis2.pipe(map6((now) => ({
-    ...held,
-    readAgainAt: now + toMillis(USERS_READ_SPACING)
-  })), tap2((kept) => set5(usersRef, some2(kept))));
+  const holdUsers = (held) => set5(usersRef, some2(held)).pipe(as2(held));
+  const readUsers = config.resolveDirectory().pipe(map6(({ byId }) => byId));
+  const takeUpUsersRead = (held, { queueId, read, heardSince }) => gen2(function* () {
+    if (read.pollUnsafe() === undefined)
+      return held;
+    const answer = yield* join(read);
+    if (isFailure2(answer)) {
+      yield* logInfo(`commy zulip events: user list not read for queue_id=${queueId}, going by the one held: ${describeError(answer.failure)}`);
+      const now = yield* currentTimeMillis2;
+      return yield* holdUsers({
+        users: held.users,
+        standing: UsersStanding.Unread({
+          readAgainAt: now + toMillis(USERS_READ_SPACING)
+        })
+      });
+    }
+    const users = yield* reduce3(heardSince, () => answer.success, afterUserChange);
+    return yield* holdUsers({ users, standing: UsersStanding.CurrentFor({ queueId }) });
+  });
+  const readUsersAnew = (users, queueId) => gen2(function* () {
+    const read = yield* readUsers.pipe(result2, forkIn2(streamScope));
+    const standing = UsersStanding.BeingRead({ queueId, read, heardSince: [] });
+    const held = yield* holdUsers({ users, standing });
+    yield* await_(read).pipe(timeoutOption2(HOLD_LIVE_FOR));
+    return yield* takeUpUsersRead(held, standing);
+  });
   const usersAsOf = (queueId, catchUp) => gen2(function* () {
     const current = yield* get7(usersRef);
-    if (isNone2(current))
-      return yield* readUsers(queueId);
+    if (isNone2(current)) {
+      const users = yield* readUsers;
+      return yield* holdUsers({ users, standing: UsersStanding.CurrentFor({ queueId }) });
+    }
     const held = current.value;
-    if (held.queueId === queueId || isSome2(catchUp))
+    if (isSome2(catchUp))
       return held;
-    if ((yield* currentTimeMillis2) < held.readAgainAt)
-      return held;
-    return yield* readUsers(queueId).pipe(timeout2(HOLD_LIVE_FOR), catch_2((err) => logInfo(`commy zulip events: user list not read for queue_id=${queueId}, going by the one held: ${describeError(err)}`).pipe(andThen2(keepUsers(held)))));
+    const readAnew = readUsersAnew(held.users, queueId);
+    return yield* UsersStanding.$match(held.standing, {
+      CurrentFor: (standing) => standing.queueId === queueId ? succeed7(held) : readAnew,
+      BeingRead: (standing) => standing.queueId === queueId ? takeUpUsersRead(held, standing) : interrupt3(standing.read).pipe(andThen2(readAnew)),
+      Unread: ({ readAgainAt }) => currentTimeMillis2.pipe(flatMap4((now) => now < readAgainAt ? succeed7(held) : readAnew))
+    });
   });
-  const recordUserChange = (queueId, catchUp, evt) => usersAsOf(queueId, catchUp).pipe(flatMap4((held) => afterUserChange(held.users, evt).pipe(flatMap4((users) => set5(usersRef, some2({ ...held, users }))))));
+  const recordUserChange = (queueId, catchUp, evt) => gen2(function* () {
+    const { users, standing } = yield* usersAsOf(queueId, catchUp);
+    yield* holdUsers({
+      users: yield* afterUserChange(users, evt),
+      standing: standing._tag === "BeingRead" ? UsersStanding.BeingRead({
+        ...standing,
+        heardSince: append(standing.heardSince, evt)
+      }) : standing
+    });
+  });
   const renderingsBeside = (queue, events) => queueHttp.pipe(flatMap4((http) => takeRenderings(http, queue.renderings, messageIdsIn(events)).pipe(asSome2, catchIf2((e) => e._tag === "ZulipApiError" && isQueueGone(e), () => succeedNone2))));
   const withNewRenderingQueue = (queue) => queueHttp.pipe(flatMap4((http) => registerRenderingQueue(http, config.queueIdleTimeoutSecs)), tap2((renderings) => logInfo(`commy zulip events: replaced rendering queue_id=${queue.renderings.queueId} with queue_id=${renderings.queueId}`)), map6((renderings) => ({ ...queue, renderings })));
   const readRegistration = config.currentRegistration ?? succeedNone2;

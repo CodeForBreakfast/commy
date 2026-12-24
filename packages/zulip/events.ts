@@ -822,11 +822,24 @@ interface CatchUp {
 }
 
 interface HeldUsers {
-  readonly queueId: string
   readonly users: UsersById
-  /** Epoch milliseconds before which a failed read is not tried again. */
-  readonly readAgainAt: number
+  readonly standing: UsersStanding
 }
+
+/** How far the users a seat holds can be relied on. */
+type UsersStanding = Data.TaggedEnum<{
+  /** Every change is in them that came before this queue ended. */
+  CurrentFor: { readonly queueId: string }
+  BeingRead: {
+    readonly queueId: string
+    readonly read: Fiber.Fiber<Result.Result<UsersById, ZulipApiError | Schema.SchemaError>>
+    /** Changes heard since the read began, which its answer may predate. */
+    readonly heardSince: ReadonlyArray<EventEnvelope>
+  }
+  /** The last read failed, and is not tried again before this time in epoch milliseconds. */
+  Unread: { readonly readAgainAt: number }
+}>
+const UsersStanding = Data.taggedEnum<UsersStanding>()
 
 type Arrival = Data.TaggedEnum<{
   Live: { readonly events: ReadonlyArray<unknown> }
@@ -993,24 +1006,45 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
         ),
       )
 
-      // Keyed on the queue whose events keep it current. A user who changes
-      // while no queue is listening is missed, so a new queue means a new read.
+      // A user who changes while no queue is listening is missed, so a new
+      // queue means a new read.
       const usersRef = yield* Ref.make(Option.none<HeldUsers>())
-      const readUsers = (
-        queueId: string,
-      ): Effect.Effect<HeldUsers, ZulipApiError | Schema.SchemaError> =>
-        config.resolveDirectory().pipe(
-          Effect.map(({ byId }): HeldUsers => ({ queueId, users: byId, readAgainAt: 0 })),
-          Effect.tap((read) => Ref.set(usersRef, Option.some(read))),
-        )
-      const keepUsers = (held: HeldUsers): Effect.Effect<HeldUsers> =>
-        Clock.currentTimeMillis.pipe(
-          Effect.map((now) => ({
-            ...held,
-            readAgainAt: now + Duration.toMillis(USERS_READ_SPACING),
-          })),
-          Effect.tap((kept) => Ref.set(usersRef, Option.some(kept))),
-        )
+      const holdUsers = (held: HeldUsers): Effect.Effect<HeldUsers> =>
+        Ref.set(usersRef, Option.some(held)).pipe(Effect.as(held))
+      const readUsers = config.resolveDirectory().pipe(Effect.map(({ byId }) => byId))
+
+      const takeUpUsersRead = (
+        held: HeldUsers,
+        { queueId, read, heardSince }: Data.TaggedEnum.Value<UsersStanding, 'BeingRead'>,
+      ): Effect.Effect<HeldUsers, Schema.SchemaError> =>
+        Effect.gen(function* () {
+          if (read.pollUnsafe() === undefined) return held
+          const answer = yield* Fiber.join(read)
+          if (Result.isFailure(answer)) {
+            yield* Effect.logInfo(
+              `commy zulip events: user list not read for queue_id=${queueId}, going by the one held: ${describeError(answer.failure)}`,
+            )
+            const now = yield* Clock.currentTimeMillis
+            return yield* holdUsers({
+              users: held.users,
+              standing: UsersStanding.Unread({
+                readAgainAt: now + Duration.toMillis(USERS_READ_SPACING),
+              }),
+            })
+          }
+          const users = yield* Effect.reduce(heardSince, () => answer.success, afterUserChange)
+          return yield* holdUsers({ users, standing: UsersStanding.CurrentFor({ queueId }) })
+        })
+
+      const readUsersAnew = (users: UsersById, queueId: string) =>
+        Effect.gen(function* () {
+          const read = yield* readUsers.pipe(Effect.result, Effect.forkIn(streamScope))
+          const standing = UsersStanding.BeingRead({ queueId, read, heardSince: [] })
+          const held = yield* holdUsers({ users, standing })
+          yield* Fiber.await(read).pipe(Effect.timeoutOption(HOLD_LIVE_FOR))
+          return yield* takeUpUsersRead(held, standing)
+        })
+
       /**
        * A seat that already holds some users never waits long for newer ones,
        * because whatever keeps it from reading them would keep it from hearing
@@ -1023,31 +1057,45 @@ export const inboxEvents = (config: EventsConfig): Stream.Stream<InboundEvent> =
       ): Effect.Effect<HeldUsers, ZulipApiError | Schema.SchemaError> =>
         Effect.gen(function* () {
           const current = yield* Ref.get(usersRef)
-          if (Option.isNone(current)) return yield* readUsers(queueId)
+          if (Option.isNone(current)) {
+            const users = yield* readUsers
+            return yield* holdUsers({ users, standing: UsersStanding.CurrentFor({ queueId }) })
+          }
           const held = current.value
-          if (held.queueId === queueId || Option.isSome(catchUp)) return held
-          if ((yield* Clock.currentTimeMillis) < held.readAgainAt) return held
-          return yield* readUsers(queueId).pipe(
-            Effect.timeout(HOLD_LIVE_FOR),
-            Effect.catch((err) =>
-              Effect.logInfo(
-                `commy zulip events: user list not read for queue_id=${queueId}, going by the one held: ${describeError(err)}`,
-              ).pipe(Effect.andThen(keepUsers(held))),
-            ),
-          )
+          if (Option.isSome(catchUp)) return held
+          const readAnew = readUsersAnew(held.users, queueId)
+          return yield* UsersStanding.$match(held.standing, {
+            CurrentFor: (standing) =>
+              standing.queueId === queueId ? Effect.succeed(held) : readAnew,
+            BeingRead: (standing) =>
+              standing.queueId === queueId
+                ? takeUpUsersRead(held, standing)
+                : Fiber.interrupt(standing.read).pipe(Effect.andThen(readAnew)),
+            Unread: ({ readAgainAt }) =>
+              Clock.currentTimeMillis.pipe(
+                Effect.flatMap((now) => (now < readAgainAt ? Effect.succeed(held) : readAnew)),
+              ),
+          })
         })
+
       const recordUserChange = (
         queueId: string,
         catchUp: ProducerState['catchUp'],
         evt: EventEnvelope,
       ) =>
-        usersAsOf(queueId, catchUp).pipe(
-          Effect.flatMap((held) =>
-            afterUserChange(held.users, evt).pipe(
-              Effect.flatMap((users) => Ref.set(usersRef, Option.some({ ...held, users }))),
-            ),
-          ),
-        )
+        Effect.gen(function* () {
+          const { users, standing } = yield* usersAsOf(queueId, catchUp)
+          yield* holdUsers({
+            users: yield* afterUserChange(users, evt),
+            standing:
+              standing._tag === 'BeingRead'
+                ? UsersStanding.BeingRead({
+                    ...standing,
+                    heardSince: Arr.append(standing.heardSince, evt),
+                  })
+                : standing,
+          })
+        })
 
       /** None when the realm no longer holds the rendering queue. */
       const renderingsBeside = (

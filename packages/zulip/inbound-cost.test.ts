@@ -481,6 +481,7 @@ interface Refused {
 }
 
 interface RefusedSeat {
+  readonly realm: InProcessRealm
   readonly sayIn: (topic: string, body: string) => Effect.Effect<void>
   readonly speaker: Fleet['speaker']
   /** Expires the seat's raw queue and has `missed` happen before it has another. */
@@ -535,6 +536,7 @@ const seatRefusedOnMinter = (
     yield* Ref.set(historyServed, [])
     yield* Ref.set(refusing, true)
     return {
+      realm,
       sayIn: (topic, body) => sayInTopic(alice, topic, body),
       speaker,
       loseQueue: (missed) =>
@@ -730,6 +732,128 @@ effectTest(
       yield* sayInTopic(newcomer, 'builds', 'hello')
       yield* TestClock.adjust(Duration.seconds(1))
       expect(messagesOf(yield* seat.newlyHeard).map((m) => m.sender.kind)).toEqual(['agent'])
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
+const mentionedIn = (events: ReadonlyArray<InboundEvent>) =>
+  messagesOf(events).flatMap((m) => m.mentions.map(describeMention))
+
+effectTest(
+  'a seat that hears of one user on an old list still learns who else changed while it had no queue',
+  () =>
+    Effect.gen(function* () {
+      const seat = yield* seatRefusedOnMinter(rateLimited)
+      const bob = yield* seat.realm.addUser('Bob', 'human')
+      const carol = yield* seat.realm.addUser('Carol', 'human')
+      yield* seat.sayIn('builds', 'hello')
+      yield* TestClock.adjust(Duration.seconds(1))
+      yield* seat.loseQueue(seat.realm.renameUser(bob, 'Robert'))
+      yield* TestClock.adjust(SOON_AFTER_THE_LOSS)
+      yield* seat.realm.renameUser(carol, 'Caroline')
+      yield* TestClock.adjust(Duration.seconds(1))
+      yield* seat.serveMinter
+      yield* TestClock.adjust(LONG_ENOUGH_TO_CATCH_UP)
+      yield* seat.newlyHeard
+      yield* seat.sayIn('builds', '@**Robert** @**Caroline**')
+      yield* TestClock.adjust(Duration.seconds(1))
+      expect(mentionedIn(yield* seat.newlyHeard)).toEqual(['Robert (human)', 'Caroline (human)'])
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
+const SLOW_READ = Duration.minutes(1)
+
+/** One listening seat that knows Bob and Carol, in a realm that can be slow to send its user list. */
+const seatSlowToReadUsers = Effect.gen(function* () {
+  const slow = yield* Ref.make(false)
+  const pending = yield* Ref.make(Option.none<RealmAction>())
+  const fleet = yield* startFleet(1, {
+    afterRequest: (realm, request) =>
+      runAfterNextRegistration(pending)(realm, request).pipe(
+        Effect.andThen(Ref.get(slow)),
+        Effect.flatMap((isSlow) =>
+          isSlow && isRequest(request, 'GET', '/users') ? Effect.sleep(SLOW_READ) : Effect.void,
+        ),
+      ),
+  })
+  const { realm, heard, paidByMinter } = fleet
+  const mentionedAfter = (wait: Duration.Duration, body: string) =>
+    realm.post(CHANNEL, body).pipe(
+      Effect.andThen(TestClock.adjust(wait)),
+      Effect.andThen(Effect.forEach(heard, (seat) => Queue.clear(seat))),
+      Effect.map((events) => mentionedIn(events.flat())),
+    )
+  const bob = yield* realm.addUser('Bob', 'human')
+  const carol = yield* realm.addUser('Carol', 'human')
+  yield* mentionedAfter(Duration.seconds(1), 'hello')
+  return {
+    realm,
+    bob,
+    carol,
+    mentionedAfter,
+    slowDown: Ref.set(slow, true),
+    /** Expires the seat's raw queue and renames a user before it has another. */
+    loseQueueWhileRenaming: (userId: number, name: string) =>
+      Ref.set(
+        pending,
+        Option.some((inRealm: InProcessRealm) =>
+          inRealm.renameUser(userId, name).pipe(Effect.andThen(inRealm.post(CHANNEL, 'missed'))),
+        ),
+      ).pipe(Effect.andThen(realm.expireQueues('raw'))),
+    caughtUp: everySeatHears(fleet, 'missed', isPosted('missed')),
+    userReads: paidByMinter.pipe(
+      Effect.map((paid) => paid.filter((request) => request === 'GET /api/v1/users').length),
+    ),
+  }
+})
+
+effectTest(
+  'a seat whose user list is slow to arrive reads it once, and hears live messages meanwhile',
+  () =>
+    Effect.gen(function* () {
+      const seat = yield* seatSlowToReadUsers
+      yield* seat.loseQueueWhileRenaming(seat.bob, 'Robert')
+      yield* seat.caughtUp
+      yield* seat.slowDown
+      const readsToCatchUp = yield* seat.userReads
+
+      expect(yield* seat.mentionedAfter(SOON_AFTER_THE_LOSS, '@**Robert**')).toEqual([
+        'Bob (human)',
+      ])
+      yield* seat.realm.renameUser(seat.carol, 'Caroline')
+      expect(yield* seat.mentionedAfter(Duration.seconds(1), '@**Caroline**')).toEqual([
+        'Caroline (human)',
+      ])
+      yield* TestClock.adjust(SLOW_READ)
+      yield* Effect.forEach(Arr.range(1, 20), () =>
+        Effect.gen(function* () {
+          expect(
+            yield* seat.mentionedAfter(Duration.seconds(30), '@**Robert** @**Caroline**'),
+          ).toEqual(['Robert (human)', 'Caroline (human)'])
+        }),
+      )
+      expect((yield* seat.userReads) - readsToCatchUp).toBe(1)
+    }),
+  { layer: QUIET_TEST_CLOCK },
+)
+
+effectTest(
+  'a seat that loses a second queue while it reads the user list learns who changed in both gaps',
+  () =>
+    Effect.gen(function* () {
+      const seat = yield* seatSlowToReadUsers
+      yield* seat.loseQueueWhileRenaming(seat.bob, 'Robert')
+      yield* seat.caughtUp
+      yield* seat.slowDown
+      yield* seat.mentionedAfter(SOON_AFTER_THE_LOSS, 'starts the read')
+      yield* seat.loseQueueWhileRenaming(seat.carol, 'Caroline')
+      yield* TestClock.adjust(LONG_ENOUGH_TO_CATCH_UP)
+      yield* seat.mentionedAfter(Duration.times(SLOW_READ, 2), 'reads it again')
+      expect(yield* seat.mentionedAfter(Duration.seconds(1), '@**Robert** @**Caroline**')).toEqual([
+        'Robert (human)',
+        'Caroline (human)',
+      ])
     }),
   { layer: QUIET_TEST_CLOCK },
 )
