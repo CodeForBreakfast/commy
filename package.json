@@ -27,7 +27,7 @@
     "@commy/memory": "workspace:*",
     "@commy/zulip": "workspace:*",
     "@effect/platform-node": "4.2.1",
-    "@modelcontextprotocol/sdk": "1.32.2",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "effect": "4.2.1"
   },
   "overrides": {
