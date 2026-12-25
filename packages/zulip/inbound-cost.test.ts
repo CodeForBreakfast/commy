@@ -589,7 +589,12 @@ effectTest(
       expect(mentioningBodiesOf(live)).toEqual(['live @**seat-1**'])
 
       yield* TestClock.adjust(FIRST_TRY_FAILED)
-      expect(bodiesOf(yield* seat.newlyHeard)).toEqual([])
+      expect(yield* seat.newlyHeard).toEqual([])
+      const now = yield* Clock.currentTimeMillis
+      const quietFor = Arr.last(yield* seat.refused).pipe(
+        Option.map(({ at }) => Duration.millis(now - at)),
+      )
+      expect(Option.exists(quietFor, Duration.isGreaterThan(LONGEST_WAIT_WITHIN_A_TRY))).toBe(true)
 
       yield* seat.serveMinter
       yield* TestClock.adjust(LONG_ENOUGH_TO_CATCH_UP)
