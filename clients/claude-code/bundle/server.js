@@ -24847,7 +24847,7 @@ var layer11 = layer10;
 
 // node_modules/.bun/@effect+platform-node@4.2.1+29c22f3b6153acac/node_modules/@effect/platform-node/dist/NodeServices.js
 var layer12 = /* @__PURE__ */ provideMerge(layer3, /* @__PURE__ */ mergeAll2(layer5, layer7, layer9, layer11));
-// node_modules/.bun/@modelcontextprotocol+sdk@1.32.2/node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js
+// node_modules/.bun/@modelcontextprotocol+sdk@1.32.3/node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js
 import process2 from "node:process";
 
 // node_modules/.bun/zod@4.6.7/node_modules/zod/v4/core/util.js
@@ -30819,7 +30819,48 @@ function preprocess(fn, schema) {
 function datetime2(params) {
   return _isoDateTime(ZodISODateTime, params);
 }
-// node_modules/.bun/@modelcontextprotocol+sdk@1.32.2/node_modules/@modelcontextprotocol/sdk/dist/esm/types.js
+// node_modules/.bun/@modelcontextprotocol+sdk@1.32.3/node_modules/@modelcontextprotocol/sdk/dist/esm/types.js
+var MAX_ISSUES = 10;
+function limitIssues(schema) {
+  let count = 0;
+  let limited;
+  function build() {
+    const def = schema._zod.def;
+    const item = def.type === "array" ? def.element : def.valueType;
+    const counted = clone(item);
+    counted._zod.run = (payload, ctx) => {
+      if (count >= MAX_ISSUES)
+        return payload;
+      const result = item._zod.run(payload, ctx);
+      count += result.issues.length;
+      return result;
+    };
+    return clone(schema, { ...def, [def.type === "array" ? "element" : "valueType"]: counted });
+  }
+  schema._zod.run = (payload, ctx) => {
+    const outer = count;
+    count = 0;
+    try {
+      const result = (limited ?? (limited = build()))._zod.run(payload, ctx);
+      if (count >= MAX_ISSUES) {
+        if (result.issues.length === 0)
+          result.issues.push({ code: "custom", input: payload.value });
+        for (const issue of result.issues)
+          Object.assign(issue, { continue: false });
+      }
+      return result;
+    } finally {
+      count = outer;
+    }
+  };
+  return schema;
+}
+function arrayOf(item) {
+  return limitIssues(array2(item));
+}
+function recordOf(value) {
+  return limitIssues(record2(string4(), value));
+}
 var LATEST_PROTOCOL_VERSION = "2025-11-25";
 var SUPPORTED_PROTOCOL_VERSIONS = [LATEST_PROTOCOL_VERSION, "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
 var RELATED_TASK_META_KEY = "io.modelcontextprotocol/related-task";
@@ -30920,11 +30961,11 @@ var CancelledNotificationSchema = NotificationSchema.extend({
 var IconSchema = object({
   src: string4(),
   mimeType: string4().optional(),
-  sizes: array2(string4()).optional(),
+  sizes: arrayOf(string4()).optional(),
   theme: _enum(["light", "dark"]).optional()
 });
 var IconsSchema = object({
-  icons: array2(IconSchema).optional()
+  icons: arrayOf(IconSchema).optional()
 });
 var BaseMetadataSchema = object({
   name: string4(),
@@ -30950,7 +30991,7 @@ var ElicitationCapabilitySchema = preprocess((value) => {
 }, intersection2(object({
   form: FormElicitationCapabilitySchema.optional(),
   url: AssertObjectSchema.optional()
-}), record2(string4(), unknown2()).optional()));
+}), record2(string4(), unknown2()).overwrite(({ form: _form, ...rest }) => rest).optional()));
 var ClientTasksCapabilitySchema = looseObject({
   list: AssertObjectSchema.optional(),
   cancel: AssertObjectSchema.optional(),
@@ -30973,7 +31014,7 @@ var ServerTasksCapabilitySchema = looseObject({
   }).optional()
 });
 var ClientCapabilitiesSchema = object({
-  experimental: record2(string4(), AssertObjectSchema).optional(),
+  experimental: recordOf(AssertObjectSchema).optional(),
   sampling: object({
     context: AssertObjectSchema.optional(),
     tools: AssertObjectSchema.optional()
@@ -30983,7 +31024,7 @@ var ClientCapabilitiesSchema = object({
     listChanged: boolean3().optional()
   }).optional(),
   tasks: ClientTasksCapabilitySchema.optional(),
-  extensions: record2(string4(), AssertObjectSchema).optional()
+  extensions: recordOf(AssertObjectSchema).optional()
 });
 var InitializeRequestParamsSchema = BaseRequestParamsSchema.extend({
   protocolVersion: string4(),
@@ -30995,7 +31036,7 @@ var InitializeRequestSchema = RequestSchema.extend({
   params: InitializeRequestParamsSchema
 });
 var ServerCapabilitiesSchema = object({
-  experimental: record2(string4(), AssertObjectSchema).optional(),
+  experimental: recordOf(AssertObjectSchema).optional(),
   logging: AssertObjectSchema.optional(),
   completions: AssertObjectSchema.optional(),
   prompts: object({
@@ -31009,7 +31050,7 @@ var ServerCapabilitiesSchema = object({
     listChanged: boolean3().optional()
   }).optional(),
   tasks: ServerTasksCapabilitySchema.optional(),
-  extensions: record2(string4(), AssertObjectSchema).optional()
+  extensions: recordOf(AssertObjectSchema).optional()
 });
 var InitializeResultSchema = ResultSchema.extend({
   protocolVersion: string4(),
@@ -31084,7 +31125,7 @@ var ListTasksRequestSchema = PaginatedRequestSchema.extend({
   method: literal("tasks/list")
 });
 var ListTasksResultSchema = PaginatedResultSchema.extend({
-  tasks: array2(TaskSchema)
+  tasks: arrayOf(TaskSchema)
 });
 var CancelTaskRequestSchema = RequestSchema.extend({
   method: literal("tasks/cancel"),
@@ -31114,7 +31155,7 @@ var BlobResourceContentsSchema = ResourceContentsSchema.extend({
 });
 var RoleSchema = _enum(["user", "assistant"]);
 var AnnotationsSchema = object({
-  audience: array2(RoleSchema).optional(),
+  audience: arrayOf(RoleSchema).optional(),
   priority: number4().min(0).max(1).optional(),
   lastModified: datetime2({ offset: true }).optional()
 });
@@ -31141,13 +31182,13 @@ var ListResourcesRequestSchema = PaginatedRequestSchema.extend({
   method: literal("resources/list")
 });
 var ListResourcesResultSchema = PaginatedResultSchema.extend({
-  resources: array2(ResourceSchema)
+  resources: arrayOf(ResourceSchema)
 });
 var ListResourceTemplatesRequestSchema = PaginatedRequestSchema.extend({
   method: literal("resources/templates/list")
 });
 var ListResourceTemplatesResultSchema = PaginatedResultSchema.extend({
-  resourceTemplates: array2(ResourceTemplateSchema)
+  resourceTemplates: arrayOf(ResourceTemplateSchema)
 });
 var ResourceRequestParamsSchema = BaseRequestParamsSchema.extend({
   uri: string4()
@@ -31158,7 +31199,7 @@ var ReadResourceRequestSchema = RequestSchema.extend({
   params: ReadResourceRequestParamsSchema
 });
 var ReadResourceResultSchema = ResultSchema.extend({
-  contents: array2(union6([TextResourceContentsSchema, BlobResourceContentsSchema]))
+  contents: arrayOf(union6([TextResourceContentsSchema, BlobResourceContentsSchema]))
 });
 var ResourceListChangedNotificationSchema = NotificationSchema.extend({
   method: literal("notifications/resources/list_changed"),
@@ -31190,18 +31231,18 @@ var PromptSchema = object({
   ...BaseMetadataSchema.shape,
   ...IconsSchema.shape,
   description: optional3(string4()),
-  arguments: optional3(array2(PromptArgumentSchema)),
+  arguments: optional3(arrayOf(PromptArgumentSchema)),
   _meta: optional3(looseObject({}))
 });
 var ListPromptsRequestSchema = PaginatedRequestSchema.extend({
   method: literal("prompts/list")
 });
 var ListPromptsResultSchema = PaginatedResultSchema.extend({
-  prompts: array2(PromptSchema)
+  prompts: arrayOf(PromptSchema)
 });
 var GetPromptRequestParamsSchema = BaseRequestParamsSchema.extend({
   name: string4(),
-  arguments: record2(string4(), string4()).optional()
+  arguments: recordOf(string4()).optional()
 });
 var GetPromptRequestSchema = RequestSchema.extend({
   method: literal("prompts/get"),
@@ -31256,7 +31297,7 @@ var PromptMessageSchema = object({
 });
 var GetPromptResultSchema = ResultSchema.extend({
   description: string4().optional(),
-  messages: array2(PromptMessageSchema)
+  messages: arrayOf(PromptMessageSchema)
 });
 var PromptListChangedNotificationSchema = NotificationSchema.extend({
   method: literal("notifications/prompts/list_changed"),
@@ -31278,13 +31319,13 @@ var ToolSchema = object({
   description: string4().optional(),
   inputSchema: object({
     type: literal("object"),
-    properties: record2(string4(), AssertObjectSchema).optional(),
-    required: array2(string4()).optional()
+    properties: recordOf(AssertObjectSchema).optional(),
+    required: arrayOf(string4()).optional()
   }).catchall(unknown2()),
   outputSchema: object({
     type: literal("object"),
-    properties: record2(string4(), AssertObjectSchema).optional(),
-    required: array2(string4()).optional()
+    properties: recordOf(AssertObjectSchema).optional(),
+    required: arrayOf(string4()).optional()
   }).catchall(unknown2()).optional(),
   annotations: ToolAnnotationsSchema.optional(),
   execution: ToolExecutionSchema.optional(),
@@ -31294,10 +31335,10 @@ var ListToolsRequestSchema = PaginatedRequestSchema.extend({
   method: literal("tools/list")
 });
 var ListToolsResultSchema = PaginatedResultSchema.extend({
-  tools: array2(ToolSchema)
+  tools: arrayOf(ToolSchema)
 });
 var CallToolResultSchema = ResultSchema.extend({
-  content: array2(ContentBlockSchema).default([]),
+  content: arrayOf(ContentBlockSchema).default([]),
   structuredContent: record2(string4(), unknown2()).optional(),
   isError: boolean3().optional()
 });
@@ -31341,7 +31382,7 @@ var ModelHintSchema = object({
   name: string4().optional()
 });
 var ModelPreferencesSchema = object({
-  hints: array2(ModelHintSchema).optional(),
+  hints: arrayOf(ModelHintSchema).optional(),
   costPriority: number4().min(0).max(1).optional(),
   speedPriority: number4().min(0).max(1).optional(),
   intelligencePriority: number4().min(0).max(1).optional()
@@ -31352,7 +31393,7 @@ var ToolChoiceSchema = object({
 var ToolResultContentSchema = object({
   type: literal("tool_result"),
   toolUseId: string4().describe("The unique identifier for the corresponding tool call."),
-  content: array2(ContentBlockSchema).default([]),
+  content: arrayOf(ContentBlockSchema).default([]),
   structuredContent: object({}).loose().optional(),
   isError: boolean3().optional(),
   _meta: record2(string4(), unknown2()).optional()
@@ -31367,19 +31408,19 @@ var SamplingMessageContentBlockSchema = discriminatedUnion("type", [
 ]);
 var SamplingMessageSchema = object({
   role: RoleSchema,
-  content: union6([SamplingMessageContentBlockSchema, array2(SamplingMessageContentBlockSchema)]),
+  content: union6([SamplingMessageContentBlockSchema, arrayOf(SamplingMessageContentBlockSchema)]),
   _meta: record2(string4(), unknown2()).optional()
 });
 var CreateMessageRequestParamsSchema = TaskAugmentedRequestParamsSchema.extend({
-  messages: array2(SamplingMessageSchema),
+  messages: arrayOf(SamplingMessageSchema),
   modelPreferences: ModelPreferencesSchema.optional(),
   systemPrompt: string4().optional(),
   includeContext: _enum(["none", "thisServer", "allServers"]).optional(),
   temperature: number4().optional(),
   maxTokens: number4().int(),
-  stopSequences: array2(string4()).optional(),
+  stopSequences: arrayOf(string4()).optional(),
   metadata: AssertObjectSchema.optional(),
-  tools: array2(ToolSchema).optional(),
+  tools: arrayOf(ToolSchema).optional(),
   toolChoice: ToolChoiceSchema.optional()
 });
 var CreateMessageRequestSchema = RequestSchema.extend({
@@ -31396,7 +31437,7 @@ var CreateMessageResultWithToolsSchema = ResultSchema.extend({
   model: string4(),
   stopReason: optional3(_enum(["endTurn", "stopSequence", "maxTokens", "toolUse"]).or(string4())),
   role: RoleSchema,
-  content: union6([SamplingMessageContentBlockSchema, array2(SamplingMessageContentBlockSchema)])
+  content: union6([SamplingMessageContentBlockSchema, arrayOf(SamplingMessageContentBlockSchema)])
 });
 var BooleanSchemaSchema = object({
   type: literal("boolean"),
@@ -31425,14 +31466,14 @@ var UntitledSingleSelectEnumSchemaSchema = object({
   type: literal("string"),
   title: string4().optional(),
   description: string4().optional(),
-  enum: array2(string4()),
+  enum: arrayOf(string4()),
   default: string4().optional()
 });
 var TitledSingleSelectEnumSchemaSchema = object({
   type: literal("string"),
   title: string4().optional(),
   description: string4().optional(),
-  oneOf: array2(object({
+  oneOf: arrayOf(object({
     const: string4(),
     title: string4()
   })),
@@ -31442,8 +31483,8 @@ var LegacyTitledEnumSchemaSchema = object({
   type: literal("string"),
   title: string4().optional(),
   description: string4().optional(),
-  enum: array2(string4()),
-  enumNames: array2(string4()).optional(),
+  enum: arrayOf(string4()),
+  enumNames: arrayOf(string4()).optional(),
   default: string4().optional()
 });
 var SingleSelectEnumSchemaSchema = union6([UntitledSingleSelectEnumSchemaSchema, TitledSingleSelectEnumSchemaSchema]);
@@ -31455,9 +31496,9 @@ var UntitledMultiSelectEnumSchemaSchema = object({
   maxItems: number4().optional(),
   items: object({
     type: literal("string"),
-    enum: array2(string4())
+    enum: arrayOf(string4())
   }),
-  default: array2(string4()).optional()
+  default: arrayOf(string4()).optional()
 });
 var TitledMultiSelectEnumSchemaSchema = object({
   type: literal("array"),
@@ -31466,12 +31507,12 @@ var TitledMultiSelectEnumSchemaSchema = object({
   minItems: number4().optional(),
   maxItems: number4().optional(),
   items: object({
-    anyOf: array2(object({
+    anyOf: arrayOf(object({
       const: string4(),
       title: string4()
     }))
   }),
-  default: array2(string4()).optional()
+  default: arrayOf(string4()).optional()
 });
 var MultiSelectEnumSchemaSchema = union6([UntitledMultiSelectEnumSchemaSchema, TitledMultiSelectEnumSchemaSchema]);
 var EnumSchemaSchema = union6([LegacyTitledEnumSchemaSchema, SingleSelectEnumSchemaSchema, MultiSelectEnumSchemaSchema]);
@@ -31481,8 +31522,8 @@ var ElicitRequestFormParamsSchema = TaskAugmentedRequestParamsSchema.extend({
   message: string4(),
   requestedSchema: object({
     type: literal("object"),
-    properties: record2(string4(), PrimitiveSchemaDefinitionSchema),
-    required: array2(string4()).optional()
+    properties: recordOf(PrimitiveSchemaDefinitionSchema),
+    required: arrayOf(string4()).optional()
   })
 });
 var ElicitRequestURLParamsSchema = TaskAugmentedRequestParamsSchema.extend({
@@ -31505,7 +31546,7 @@ var ElicitationCompleteNotificationSchema = NotificationSchema.extend({
 });
 var ElicitResultSchema = ResultSchema.extend({
   action: _enum(["accept", "decline", "cancel"]),
-  content: preprocess((val) => val === null ? undefined : val, record2(string4(), union6([string4(), number4(), boolean3(), array2(string4())])).optional())
+  content: preprocess((val) => val === null ? undefined : val, recordOf(union6([string4(), number4(), boolean3(), arrayOf(string4())])).optional())
 });
 var ResourceTemplateReferenceSchema = object({
   type: literal("ref/resource"),
@@ -31522,7 +31563,7 @@ var CompleteRequestParamsSchema = BaseRequestParamsSchema.extend({
     value: string4()
   }),
   context: object({
-    arguments: record2(string4(), string4()).optional()
+    arguments: recordOf(string4()).optional()
   }).optional()
 });
 var CompleteRequestSchema = RequestSchema.extend({
@@ -31531,7 +31572,7 @@ var CompleteRequestSchema = RequestSchema.extend({
 });
 var CompleteResultSchema = ResultSchema.extend({
   completion: looseObject({
-    values: array2(string4()).max(100),
+    values: limitIssues(array2(string4()).max(100)),
     total: optional3(number4().int()),
     hasMore: optional3(boolean3())
   })
@@ -31546,7 +31587,7 @@ var ListRootsRequestSchema = RequestSchema.extend({
   params: BaseRequestParamsSchema.optional()
 });
 var ListRootsResultSchema = ResultSchema.extend({
-  roots: array2(RootSchema)
+  roots: arrayOf(RootSchema)
 });
 var RootsListChangedNotificationSchema = NotificationSchema.extend({
   method: literal("notifications/roots/list_changed"),
@@ -31654,7 +31695,7 @@ class UrlElicitationRequiredError extends McpError {
   }
 }
 
-// node_modules/.bun/@modelcontextprotocol+sdk@1.32.2/node_modules/@modelcontextprotocol/sdk/dist/esm/shared/stdio.js
+// node_modules/.bun/@modelcontextprotocol+sdk@1.32.3/node_modules/@modelcontextprotocol/sdk/dist/esm/shared/stdio.js
 var STDIO_DEFAULT_MAX_BUFFER_SIZE = 10 * 1024 * 1024;
 
 class ReadBuffer {
@@ -31694,7 +31735,7 @@ function serializeMessage(message) {
 `;
 }
 
-// node_modules/.bun/@modelcontextprotocol+sdk@1.32.2/node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js
+// node_modules/.bun/@modelcontextprotocol+sdk@1.32.3/node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js
 class StdioServerTransport {
   constructor(_stdin = process2.stdin, _stdout = process2.stdout, options) {
     this._stdin = _stdin;
@@ -35410,7 +35451,7 @@ var channelNotifier = (mcp) => (payload) => {
     return;
   });
 };
-// node_modules/.bun/@modelcontextprotocol+sdk@1.32.2/node_modules/@modelcontextprotocol/sdk/dist/esm/server/zod-compat.js
+// node_modules/.bun/@modelcontextprotocol+sdk@1.32.3/node_modules/@modelcontextprotocol/sdk/dist/esm/server/zod-compat.js
 function isZ4Schema(s) {
   const schema = s;
   return !!schema._zod;
@@ -35473,7 +35514,7 @@ function getLiteralValue(schema) {
   return;
 }
 
-// node_modules/.bun/@modelcontextprotocol+sdk@1.32.2/node_modules/@modelcontextprotocol/sdk/dist/esm/experimental/tasks/interfaces.js
+// node_modules/.bun/@modelcontextprotocol+sdk@1.32.3/node_modules/@modelcontextprotocol/sdk/dist/esm/experimental/tasks/interfaces.js
 function isTerminal(status) {
   return status === "completed" || status === "failed" || status === "cancelled";
 }
@@ -35482,7 +35523,7 @@ function isTerminal(status) {
 var ignoreOverride = Symbol("Let zodToJsonSchema decide on which parser to use");
 // node_modules/.bun/zod-to-json-schema@3.25.2+969a6d035afea0f4/node_modules/zod-to-json-schema/dist/esm/parsers/string.js
 var ALPHA_NUMERIC = new Set("ABCDEFGHIJKLMNOPQRSTUVXYZabcdefghijklmnopqrstuvxyz0123456789");
-// node_modules/.bun/@modelcontextprotocol+sdk@1.32.2/node_modules/@modelcontextprotocol/sdk/dist/esm/server/zod-json-schema-compat.js
+// node_modules/.bun/@modelcontextprotocol+sdk@1.32.3/node_modules/@modelcontextprotocol/sdk/dist/esm/server/zod-json-schema-compat.js
 function getMethodLiteral(schema) {
   const shape = getObjectShape(schema);
   const methodSchema = shape?.method;
@@ -35503,7 +35544,7 @@ function parseWithCompat(schema, data) {
   return result.data;
 }
 
-// node_modules/.bun/@modelcontextprotocol+sdk@1.32.2/node_modules/@modelcontextprotocol/sdk/dist/esm/shared/protocol.js
+// node_modules/.bun/@modelcontextprotocol+sdk@1.32.3/node_modules/@modelcontextprotocol/sdk/dist/esm/shared/protocol.js
 var DEFAULT_REQUEST_TIMEOUT_MSEC = 60000;
 
 class Protocol {
@@ -36366,7 +36407,7 @@ function mergeCapabilities(base, additional) {
   return result;
 }
 
-// node_modules/.bun/@modelcontextprotocol+sdk@1.32.2/node_modules/@modelcontextprotocol/sdk/dist/esm/validation/ajv-provider.js
+// node_modules/.bun/@modelcontextprotocol+sdk@1.32.3/node_modules/@modelcontextprotocol/sdk/dist/esm/validation/ajv-provider.js
 var import_ajv = __toESM(require_ajv(), 1);
 var import_ajv_formats = __toESM(require_dist(), 1);
 function createDefaultAjvInstance() {
@@ -36406,7 +36447,7 @@ class AjvJsonSchemaValidator {
   }
 }
 
-// node_modules/.bun/@modelcontextprotocol+sdk@1.32.2/node_modules/@modelcontextprotocol/sdk/dist/esm/experimental/tasks/server.js
+// node_modules/.bun/@modelcontextprotocol+sdk@1.32.3/node_modules/@modelcontextprotocol/sdk/dist/esm/experimental/tasks/server.js
 class ExperimentalServerTasks {
   constructor(_server) {
     this._server = _server;
@@ -36484,7 +36525,7 @@ class ExperimentalServerTasks {
   }
 }
 
-// node_modules/.bun/@modelcontextprotocol+sdk@1.32.2/node_modules/@modelcontextprotocol/sdk/dist/esm/experimental/tasks/helpers.js
+// node_modules/.bun/@modelcontextprotocol+sdk@1.32.3/node_modules/@modelcontextprotocol/sdk/dist/esm/experimental/tasks/helpers.js
 function assertToolsCallTaskCapability(requests, method, entityName) {
   if (!requests) {
     throw new Error(`${entityName} does not support task creation (required for ${method})`);
@@ -36519,7 +36560,7 @@ function assertClientRequestTaskCapability(requests, method, entityName) {
   }
 }
 
-// node_modules/.bun/@modelcontextprotocol+sdk@1.32.2/node_modules/@modelcontextprotocol/sdk/dist/esm/server/index.js
+// node_modules/.bun/@modelcontextprotocol+sdk@1.32.3/node_modules/@modelcontextprotocol/sdk/dist/esm/server/index.js
 class Server extends Protocol {
   constructor(_serverInfo, options) {
     super(options);
