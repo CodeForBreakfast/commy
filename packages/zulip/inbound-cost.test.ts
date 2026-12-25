@@ -566,7 +566,7 @@ const LONG_ENOUGH_TO_CATCH_UP = Duration.minutes(30)
 const LONGEST_WAIT_WITHIN_A_TRY = Duration.seconds(30)
 
 effectTest(
-  'a seat refused its catch-up hears live messages meanwhile, then each missed message once',
+  'a seat whose first catch-up fails, in a channel the shared account is not in, hears live messages meanwhile, then each missed message once',
   () =>
     Effect.gen(function* () {
       const seat = yield* seatRefusedOnMinter(rateLimited)
@@ -587,6 +587,14 @@ effectTest(
       const live = yield* seat.newlyHeard
       expect(bodiesOf(live)).toEqual(['live @**seat-1**'])
       expect(mentioningBodiesOf(live)).toEqual(['live @**seat-1**'])
+
+      yield* TestClock.adjust(FIRST_TRY_FAILED)
+      expect(yield* seat.newlyHeard).toEqual([])
+      const now = yield* Clock.currentTimeMillis
+      const quietFor = Arr.last(yield* seat.refused).pipe(
+        Option.map(({ at }) => Duration.millis(now - at)),
+      )
+      expect(Option.exists(quietFor, Duration.isGreaterThan(LONGEST_WAIT_WITHIN_A_TRY))).toBe(true)
 
       yield* seat.serveMinter
       yield* TestClock.adjust(LONG_ENOUGH_TO_CATCH_UP)
