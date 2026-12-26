@@ -15,7 +15,7 @@ const HOOK_ENTRY = join('clients', 'claude-code', 'hooks', 'hand-over-call.ts')
 interface BuildResult {
   readonly dir: string
   readonly outfile: string
-  readonly exitCode: number
+  readonly exitCode: number | null
   readonly stderr: string
 }
 
@@ -34,7 +34,7 @@ const buildToTmp = (entry: string): BuildResult => {
 interface NodeRun {
   readonly stdout: string
   readonly stderr: string
-  readonly exitCode: number
+  readonly exitCode: number | null
 }
 
 const runUnderNode = (file: string, stdin: string, stateHome: string): NodeRun => {
