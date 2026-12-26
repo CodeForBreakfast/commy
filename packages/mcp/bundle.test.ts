@@ -29,7 +29,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }))
 interface NodeRun {
   readonly stdout: string
   readonly stderr: string
-  readonly exitCode: number
+  readonly exitCode: number | null
 }
 
 // Run a file under node with a deliberately minimal environment (PATH only,
