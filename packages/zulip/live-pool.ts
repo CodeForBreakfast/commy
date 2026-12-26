@@ -15,8 +15,4 @@ export const isPastMoveLimit = (
   limitSeconds: Option.Option<number>,
   nowSeconds: number,
   sentSeconds: number,
-): boolean =>
-  Option.match(limitSeconds, {
-    onNone: () => false,
-    onSome: (limit) => nowSeconds - sentSeconds > limit,
-  })
+): boolean => Option.exists(limitSeconds, (limit) => nowSeconds - sentSeconds > limit)
