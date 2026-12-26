@@ -36943,16 +36943,13 @@ var createNarrowSet = () => {
   let seenTopics = empty4();
   const pending = [];
   let recording = false;
-  const newTopicsMatches = ({ ref, ts }) => match(threadKey(ref), {
-    onNone: () => false,
-    onSome: (tk) => {
-      if (!has5(intents, newTopicsKey(ref)))
-        return false;
-      if (exists(get3(seenTopics, tk), (earliest) => earliest <= ts))
-        return false;
-      seenTopics = set2(seenTopics, tk, ts);
-      return true;
-    }
+  const newTopicsMatches = ({ ref, ts }) => exists(threadKey(ref), (tk) => {
+    if (!has5(intents, newTopicsKey(ref)))
+      return false;
+    if (exists(get3(seenTopics, tk), (earliest) => earliest <= ts))
+      return false;
+    seenTopics = set2(seenTopics, tk, ts);
+    return true;
   });
   const messagePostedMatches = (message) => refMatches(message.ref, intents) || newTopicsMatches(message);
   return {

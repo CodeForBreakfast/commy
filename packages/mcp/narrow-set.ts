@@ -185,14 +185,11 @@ export const createNarrowSet = (): NarrowSet => {
    * any seen in its topic is a first message too.
    */
   const newTopicsMatches = ({ ref, ts }: Message): boolean =>
-    Option.match(threadKey(ref), {
-      onNone: () => false,
-      onSome: (tk) => {
-        if (!HashSet.has(intents, newTopicsKey(ref))) return false
-        if (Option.exists(HashMap.get(seenTopics, tk), (earliest) => earliest <= ts)) return false
-        seenTopics = HashMap.set(seenTopics, tk, ts)
-        return true
-      },
+    Option.exists(threadKey(ref), (tk) => {
+      if (!HashSet.has(intents, newTopicsKey(ref))) return false
+      if (Option.exists(HashMap.get(seenTopics, tk), (earliest) => earliest <= ts)) return false
+      seenTopics = HashMap.set(seenTopics, tk, ts)
+      return true
     })
 
   const messagePostedMatches = (message: Message): boolean =>
