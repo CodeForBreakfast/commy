@@ -9,9 +9,9 @@
         "@commy/mcp": "workspace:*",
         "@commy/memory": "workspace:*",
         "@commy/zulip": "workspace:*",
-        "@effect/platform-node": "4.2.1",
+        "@effect/platform-node": "4.2.2",
         "@modelcontextprotocol/sdk": "1.32.3",
-        "effect": "4.2.1",
+        "effect": "4.2.2",
       },
       "devDependencies": {
         "@biomejs/biome": "2.6.12",
@@ -116,9 +116,9 @@
 
     "@commy/zulip": ["@commy/zulip@workspace:packages/zulip"],
 
-    "@effect/platform-node": ["@effect/platform-node@4.2.1", "", { "dependencies": { "@effect/platform-node-shared": "4.2.1", "undici": "^8.14.0" }, "peerDependencies": { "effect": "^4.2.1", "redis": ">=5.1.0 <7.0.0" } }, "sha512-CnhbuIoM8oxEzgsRznv7cCyaQtN8XBMoDuUtd7z/V759GlJOBZccu6L84Su5LQb+i1ywoZQ+K2laF8ZX9v7rHQ=="],
+    "@effect/platform-node": ["@effect/platform-node@4.2.2", "", { "dependencies": { "@effect/platform-node-shared": "4.2.2", "undici": "^8.14.0" }, "peerDependencies": { "effect": "^4.2.2", "redis": ">=5.1.0 <7.0.0" } }, "sha512-oZq3tVjlIdZrpBq7ZJs1t/HJwCXRqEWb9p3RI1rfNMiWCmiaohq2hSmXmTo3YxmvfFPfBWteCaJccdRuFJ86mQ=="],
 
-    "@effect/platform-node-shared": ["@effect/platform-node-shared@4.2.1", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.23.1" }, "peerDependencies": { "effect": "^4.2.1" } }, "sha512-c2dtjIuXQZ9O5NfizsFnV5ecIDGx/AekcS8dMXT1WVAf+hreBypVyYnpWYjkKqCxaJUqBfFkByJWsm8yruzsMQ=="],
+    "@effect/platform-node-shared": ["@effect/platform-node-shared@4.2.2", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.23.1" }, "peerDependencies": { "effect": "^4.2.2" } }, "sha512-Q61yhwkWlxfDVQnkl32talb9ZXkeE+Y9TL3l/3iOrpeaSyAz+s2m3HBKlcj9dREdtcaXc4C2IXmWpWkXw3HC5A=="],
 
     "@effect/tsgo": ["@effect/tsgo@0.79.0", "", { "optionalDependencies": { "@effect/tsgo-darwin-arm64": "0.79.0", "@effect/tsgo-darwin-x64": "0.79.0", "@effect/tsgo-linux-arm": "0.79.0", "@effect/tsgo-linux-arm64": "0.79.0", "@effect/tsgo-linux-x64": "0.79.0", "@effect/tsgo-win32-arm64": "0.79.0", "@effect/tsgo-win32-x64": "0.79.0" }, "bin": { "effect-tsgo": "dist/effect-tsgo.cjs" } }, "sha512-+9FsYe09SKjfN1SGisNFQpmg8D2pR/n/hVpswrS0NSP8ehJMKMG215/JyBYFPGQsLyYjm48u4FPuY4m3IrnXcg=="],
 
@@ -246,7 +246,7 @@
 
     "ee-first": ["ee-first@1.1.1", "", {}, "sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow=="],
 
-    "effect": ["effect@4.2.1", "", {}, "sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw=="],
+    "effect": ["effect@4.2.2", "", {}, "sha512-iYBilUlMJY+NaRfUTB9XmljxG4Dm/q7NDTo6CP5qocYvB91+3XzcFtJnVxKHqU09HZ509TxPtQegXad6Uqnrpg=="],
 
     "encodeurl": ["encodeurl@2.0.3", "", {}, "sha512-mIteYONiEfc4xWf2F1WXovh1c8npzS00vNeiUPdwFF+QlVJni+gNvpQltLMQhob8rew/bWWc/bGTuUr0EUGt0w=="],
 
