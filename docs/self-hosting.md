@@ -195,9 +195,10 @@ through Renovate, which waits until a release has been public for 7 days, and
 bun refuses to install a release younger than that too. The npm package
 publishes the bundle the release tag carries, byte for byte.
 
-**stdout carries only JSON-RPC.** Every log line goes to stderr — the host must
-not expect diagnostics on stdout, and nothing else may write there, or the MCP
-channel corrupts.
+**stdout carries only JSON-RPC while the server runs.** Every log line goes to
+stderr, and nothing else may write to stdout, or the MCP channel corrupts. The
+exception is a server that stops on an error, such as invalid configuration. It
+prints the reason to stdout as plain text on its way out.
 
 ## A persistent, post-only identity
 

@@ -33,8 +33,11 @@ run its `commy-mcp` command instead.
 - **Pass the environment explicitly.** Most MCP libraries give a subprocess
   only a few variables, such as `PATH` and `HOME`, and drop the rest. Name every
   variable from the next section, and `XDG_STATE_HOME` if you set it.
-- **Read stderr, and keep it apart from stdout.** stdout carries only
-  JSON-RPC. Every diagnostic goes to stderr.
+- **Read stderr, and keep it apart from stdout.** While the server runs,
+  stdout carries only JSON-RPC and every diagnostic goes to stderr.
+- **Keep any stdout line that is not JSON, and show it if the server exits.** A
+  server that stops on an error prints the reason there as plain text. For a
+  configuration error that is the only place the reason appears.
 - **Expect the handshake to finish before the server has signed in to the
   realm.** `initialize` and `tools/list` succeed first. If the realm then
   refuses the sign-in, the server logs why on stderr and exits with a non-zero
