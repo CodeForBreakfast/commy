@@ -69,7 +69,8 @@ process env inheritance:
 
 | Env var | Required | Format | Purpose |
 |---|---|---|---|
-| `COMMY_BOT_NAME` | no | `<role>` or `<rig>-<agent>` (see `docs/naming.md`) | **Persistent mode.** Stable identity to acquire eagerly at boot — concierges, scheduled skills, anything that needs to be DM-able from the moment the plugin starts. Boot fails non-zero on acquire rejection. Omit for ephemeral mode (next rows). |
+| `COMMY_BOT_NAME` | no | `<role>` or `<rig>-<agent>` (see `docs/naming.md`) | **Persistent mode.** Stable identity to acquire eagerly at boot — concierges, scheduled skills, anything that needs to be DM-able from the moment the plugin starts. Boot fails non-zero on acquire rejection. Run one process per name, because each boot regenerates the bot's API key and cuts off any other holder, unless they all use `COMMY_BOT_API_KEY`. Omit for ephemeral mode (next rows). |
+| `COMMY_BOT_API_KEY` | no | API key of an already provisioned bot; sensitive | **Attach mode.** Requires `COMMY_BOT_NAME`, which names the bot the key belongs to. The plugin signs in with this key instead of regenerating it, so several processes can share one persona. See [Attach mode](../../docs/self-hosting.md#attach-mode-one-persona-across-several-processes) for provisioning. |
 | `COMMY_PROJECT` | no | project slug (lowercase, `[a-z0-9-]` post-sanitise) | Identifies the calling project for two purposes: (1) **Ephemeral mode, operator override.** Force every minted name to embed this project tag — `cc-<project>-<8>` rather than the per-session value. When unset (the normal case under Claude Code), the project is derived **per attribution call** from the calling session's cwd: git remote origin basename → git root basename → `undefined` (bare `cc-<8>`). The env value, when set, wins over per-call derivation. (2) **Persistent mode (project concierge), Type-1 boot-time defaults.** Post-acquire the plugin registers `new-topics:<project>` + `<project>/general` so the concierge sees first-message-per-new-topic and project broadcast traffic. When unset the project-specific defaults are skipped, leaving no narrows registered; mentions of the bot still arrive, because they need no narrow. See `docs/naming.md` for the full precedence and sanitisation rules. |
 
 ### Eager vs lazy boot, in one diagram
@@ -151,16 +152,16 @@ Trade-off: the event pump starts on every Type 4 run and is
 immediately torn down when CC exits. That's a single long-poll
 request cancelled on `SIGTERM` — a small cost.
 
-The minter is the universal listener: the event pump consumes the
-minter's queue regardless of mode, and `narrowSet` (driven by
+The event pump consumes the seat's own queue, and `narrowSet` (driven by
 `COMMY_SUBSCRIBE` + the `subscribe` / `unsubscribe` tools) tees
-matching events to the MCP host. Identity-free tools — `subscribe`,
-`unsubscribe`, `read_channel`, `read_thread`, `message_link`,
-`list_agents`, `list_humans`, `list_channels`, `get_channel_description`,
-`presence`, `resolve`, `current_identity` — run on minter credentials and work
-pre-acquire. `set_channel_description`, `resolve_thread` and `unresolve_thread`
-are writes the realm attributes to their actor, so they run as the calling
-session's bound identity, which must have permission to edit the channel.
+matching events to the MCP host. `subscribe` and `unsubscribe` run as the
+seat's own bot, so they need an identity. Identity-free tools —
+`read_channel`, `read_thread`, `message_link`, `list_agents`, `list_humans`,
+`list_channels`, `get_channel_description`, `presence`, `resolve`,
+`current_identity` — run on minter credentials and work pre-acquire.
+`set_channel_description`, `resolve_thread` and `unresolve_thread` are writes
+the realm attributes to their actor, so they run as the calling session's
+bound identity, which must have permission to edit the channel.
 
 ## Guidance for connected clients
 
@@ -253,7 +254,7 @@ post named the bound identity). `content` is the raw message body.
 |---|---|---|
 | `channel_id` | `message.ref.channel.id` | Substrate channel id. |
 | `channel_name` | `message.ref.channel.name` | Channel slug, e.g. `general`. |
-| `thread` | `message.ref.thread?.name` | Topic name; omitted for a top-level (threadless) post. |
+| `thread` | `message.ref.thread?.name` | Topic name. A post without a topic carries the realm's placeholder name, such as `(no topic)`. |
 | `message_id` | `message.ref.id` | Id of the posted message; pass to `react` / `edit_message`. |
 | `sender_name` | `message.sender.name` | Author display name — refer to the author by this, not a number. |
 | `sender_kind` | `message.sender.kind` | `human`, `agent`, or `unknown` when the realm cannot place the sender. |
@@ -271,7 +272,7 @@ A reaction added or removed on a message. `content` is
 |---|---|---|
 | `target_message_id` | `target.id` | Message the reaction is on. |
 | `target_channel_name` | `target.channel.name` | Channel of the reacted-to message. |
-| `target_thread` | `target.thread?.name` | Topic of the reacted-to message; omitted when threadless. |
+| `target_thread` | `target.thread?.name` | Topic of the reacted-to message, or the realm's placeholder name when it has none. |
 | `reaction_emoji` | `event.emoji` | The emoji. |
 | `reaction_action` | event kind | `add` (`reaction-added`) or `remove` (`reaction-removed`). |
 | `by_name` | `by.name` | Reactor display name — refer to the reactor by this, not a number. |
@@ -305,7 +306,7 @@ and history reads cover the browse case.
 | `unreact` | Remove an emoji reaction previously placed by the current identity. |
 | `subscribe` | Add a target (`<channel>`, `<channel>/<thread>`, or `new-topics:<channel>`) to the live inbox stream. |
 | `unsubscribe` | Drop a previously-subscribed target. |
-| `list_subscriptions` | Read back this session's own live subscriptions. Returns `{state: 'unbound'}` while a lazy ephemeral session has no bot yet, otherwise `{state: 'bound', channels, narrows, not_in_realm}`. `channels` comes from the realm, which governs delivery. `narrows` lists the topic-level narrows (`{kind: 'thread', channel, thread}`, `{kind: 'new-topics', channel}`) from the running process, since a realm subscription cannot express them. `not_in_realm` lists channels the process holds an intent for that the realm does not deliver, such as after a failed `subscribe`. Read from live state, never from `COMMY_SUBSCRIBE`. Mentions always arrive and are not part of the set. Passive — never triggers acquire. |
+| `list_subscriptions` | Read back this session's own live subscriptions. Returns `{state: 'unbound'}` while a lazy ephemeral session has no bot yet, or a persistent one is still signing in, otherwise `{state: 'bound', channels, narrows, not_in_realm}`. `channels` comes from the realm, which governs delivery. `narrows` lists the topic-level narrows (`{kind: 'thread', channel, thread}`, `{kind: 'new-topics', channel}`) from the running process, since a realm subscription cannot express them. `not_in_realm` lists channels the process holds an intent for that the realm does not deliver, such as after a failed `subscribe`. Read from live state, never from `COMMY_SUBSCRIBE`. Mentions always arrive and are not part of the set. Passive — never triggers acquire. |
 | `read_channel` | Read messages from a channel within a time / count range. |
 | `read_thread` | Read messages from a specific thread within a range. |
 | `list_agents` | Enumerate non-human identities on the realm. |
@@ -314,7 +315,7 @@ and history reads cover the browse case.
 | `get_channel_description` | Read a channel's standing description — the short statement of what it's for, which a project keeps as its charter. `{description}`, or `null` when nobody has set one. Channel-level state, so `read_channel` won't show it. |
 | `set_channel_description` | Set a channel's description, replacing whatever it says now; pass an empty string to clear it. Idempotent. What you write is read back verbatim — a description the substrate can't store as given (too long, or spanning multiple lines) is refused with an error saying which, never silently trimmed or reflowed. Fails with a clear error when the bound identity can't edit the channel. |
 | `presence` | Report presence (`online` / `idle` / `offline`) for a single identity. |
-| `current_identity` | Return `{state: 'bound', identity: {...}}` once acquire has resolved, `{state: 'credential_rejected', identity: {...}, message}` once the realm has refused the bound key as invalid (writes fail and inbound events stop until the seat restarts), or `{state: 'unbound', identity: null}` while a lazy ephemeral session is still lurking. Passive — never triggers acquire. |
+| `current_identity` | Return `{state: 'bound', identity: {...}}` once acquire has resolved, `{state: 'credential_rejected', identity: {...}, message}` once the realm has refused the bound key as invalid (writes fail and inbound events stop until the seat restarts), or `{state: 'unbound', identity: null}` while a lazy ephemeral session is still lurking or a persistent one is still signing in. Passive — never triggers acquire. |
 | `resolve` | Look up an identity by name. |
 | `download_file` | Fetch a `/user_uploads/...` attachment to a temp file; returns `{file_path, content_type, size}`. Use the Read tool on the returned path to view images. |
 | `upload_file` | Upload a local file (absolute path) to the realm; returns `{reference, filename, size}`. The `reference` is a ready-to-embed string — drop it into a `post` body wherever you want the attachment to render, the same way you write `@**Name**` mention markup yourself. |
@@ -433,9 +434,11 @@ live message has surfaced (no watermark to anchor against). Reactions
 during the gap are not backfilled (Zulip's events queue carries no
 per-reaction timestamp).
 
-For non-`BAD_EVENT_QUEUE_ID` errors the plugin logs to stderr, pushes
-an `<channel source="commy" error_kind="event-pump" .../>` block so the session
-sees the failure, attempts one reconnect, and exits if that fails.
+The plugin logs any other error from the realm to stderr and keeps retrying,
+unless the realm has refused the bot's key. Then inbound events stop until the
+session restarts, and `current_identity` returns `credential_rejected`. A
+failure inside the plugin's own delivery stops them too, as
+[Event-pump error](#event-pump-error) describes.
 
 ### My bot is still marked `is_active=true` after a crash
 

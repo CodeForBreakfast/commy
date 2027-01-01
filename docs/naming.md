@@ -17,6 +17,12 @@ Two design rules:
    process later. Disambiguation lives in the message body
    (issue ID, request ID), not the identity.
 
+A persistent name, set with `COMMY_BOT_NAME`, must be unique to each concurrent
+process, because a boot under a name cuts off whatever else holds it. The
+exception is a persona on
+[attach mode](self-hosting.md#attach-mode-one-persona-across-several-processes),
+which several processes can share.
+
 ## Categories
 
 | Category                                   | Format                                  | Example                | Lifecycle                                                                                                                                                                                                  |
@@ -34,6 +40,9 @@ Names that survive every substrate's identifier rules:
 - Start with a letter.
 - Length ≤ 24 characters (Zulip bot full_name displays cleanly; Discord
   app names cap at 32).
+
+`COMMY_BOT_NAME` is checked less strictly. commy accepts up to 40 characters,
+and `_` as well.
 
 `/` is the only mandatory transformation; other special characters are
 the caller's responsibility to avoid. If a name contains a slash,

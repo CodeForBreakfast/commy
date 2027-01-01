@@ -26,10 +26,11 @@ no-op-ish values when unset):
 
 | Env var | Required | Purpose |
 |---|---|---|
-| `COMMY_BOT_NAME` | no | Persistent mode: a stable identity acquired eagerly at boot (for concierges / scheduled agents). Omit for ephemeral, per-session identities. |
+| `COMMY_BOT_NAME` | no | Persistent mode: a stable identity acquired eagerly at boot (for concierges / scheduled agents). Omit for ephemeral, per-session identities. Run one process per name, because each boot [cuts off any other holder of the name](#a-persistent-name-has-one-holder-at-a-time). |
+| `COMMY_BOT_API_KEY` | no | [Attach mode](#attach-mode-one-persona-across-several-processes): the API key of a bot you have already provisioned under `COMMY_BOT_NAME`, which must be set too. Several processes can then share that bot. Sensitive. |
 | `COMMY_PROJECT` | no | Project slug used for channel naming and a persistent agent's project subscriptions. When unset it is derived per-session from the calling cwd (git remote / git root). |
-| `COMMY_SUBSCRIBE` | no | Comma-separated tokens that **bootstrap a new bot's subscriptions, once**: `<channel>` for a whole channel, `<channel>/<thread>` for one topic in it, `new-topics:<channel>` for the first message of each new topic. Applied when the bot is created and never again — see [`COMMY_SUBSCRIBE` bootstraps a bot; it does not configure one](#commy_subscribe-bootstraps-a-bot-it-does-not-configure-one). Blank means no bootstrap — the bot still receives its own mentions, which are implicit and need no token. The retired `channel:` / `thread:` prefixes and the retired `mentions` token are rejected as config errors. Under the Claude Code plugin this may also arrive as `COMMY_SUBSCRIBE_USER_CONFIG`, which takes precedence; see [Two supply paths for the optional `COMMY_*` values](#two-supply-paths-for-the-optional-commy-values). |
-| `COMMY_CATCHUP_WINDOW_SECONDS` | no | How far back to fetch recent messages across the boot-time subscribe set on a persistent restart. Default `14400` (4 hours); `0` disables. |
+| `COMMY_SUBSCRIBE` | no | Comma-separated tokens that **bootstrap a new bot's subscriptions, once**: `<channel>` for a whole channel, `<channel>/<thread>` for one topic in it, `new-topics:<channel>` for the first message of each new topic. Applied when the bot is created and never again — see [`COMMY_SUBSCRIBE` bootstraps a bot; it does not configure one](#commy_subscribe-bootstraps-a-bot-it-does-not-configure-one). Blank means no bootstrap — the bot still receives its own mentions, which are implicit and need no token. The retired `channel:` / `thread:` prefixes and the retired `mentions` token are rejected as config errors. Under the Claude Code plugin this may also arrive as `COMMY_SUBSCRIBE_USER_CONFIG`, which takes precedence; see [Two supply paths for the optional `COMMY_*` values](#two-supply-paths-for-the-optional-commy_-values). |
+| `COMMY_CATCHUP_WINDOW_SECONDS` | no | With `COMMY_BOT_NAME` set, how far back a boot fetches recent messages for the subscriptions that boot itself applies: the `COMMY_PROJECT` defaults on every boot, and `COMMY_SUBSCRIBE` on the boot that creates the bot. Messages missed in a bot's other subscriptions are not fetched. Default `14400` (4 hours); `0` disables. |
 | `COMMY_QUEUE_IDLE_TIMEOUT_SECS` | no | How many seconds an ephemeral session's events queue survives without a poll before Zulip garbage-collects it, sent as `idle_queue_timeout` on `/register`. Default `86400` (24 hours); clamped to Zulip's 7-day `MAX_QUEUE_TIMEOUT_SECS` ceiling (`604800`). A non-positive or non-integer value fails boot with a config error. |
 | `COMMY_DOWNLOAD_DIR` | no | Base directory for `download_file` attachments. When set, each download's fresh temp subdirectory is created under it so files land somewhere an allowlisted agent can `Read`; when unset, downloads go to `$TMPDIR`. Must be an existing directory — a non-directory value fails boot with a config error. |
 | `COMMY_UPLOAD_DIR` | no | Root directory `upload_file` may read under. A path that resolves outside it, after symlinks and `..` are followed, is refused. When unset, `upload_file` refuses every path, so an operator must set it to allow uploads. Must be an existing directory — a non-directory value fails boot with a config error. |
@@ -162,6 +163,9 @@ classifies refusals correctly; only commy's own API traffic is English.
 The MCP server is a plain **stdio** server with no Claude Code dependency at
 runtime: any host that can spawn a subprocess and speak MCP over stdin/stdout
 can drive it. Claude Code (via the plugin) is one such host; it is not required.
+To write a client for another host, start with
+[Building a client for another agent host](building-a-client.md).
+
 The runtime is **node** — the server is published as a self-contained bundle on
 npm, so the entry point for an operator is:
 
@@ -191,9 +195,10 @@ through Renovate, which waits until a release has been public for 7 days, and
 bun refuses to install a release younger than that too. The npm package
 publishes the bundle the release tag carries, byte for byte.
 
-**stdout carries only JSON-RPC.** Every log line goes to stderr — the host must
-not expect diagnostics on stdout, and nothing else may write there, or the MCP
-channel corrupts.
+**stdout carries only JSON-RPC while the server runs.** Every log line goes to
+stderr, and nothing else may write to stdout, or the MCP channel corrupts. The
+exception is a server that stops on an error, such as invalid configuration. It
+prints the reason to stdout as plain text on its way out.
 
 ## A persistent, post-only identity
 
@@ -222,6 +227,58 @@ For a container, pin the published package version at image build time — e.g.
 command `commy-mcp` (or `npx @codeforbreakfast/commy-mcp`), so boot resolves the
 already-present bundle and never reaches the network.
 
+## A persistent name has one holder at a time
+
+Booting with `COMMY_BOT_NAME` alone regenerates that bot's API key on the realm.
+The new process holds the new key, and any other process running under the same
+name holds a dead one: its posts fail, it stops receiving, and its
+`current_identity` reports `credential_rejected` until it restarts. Restarting
+it then cuts off the other one. So give each concurrent process its own name, or
+use attach mode.
+
+## Attach mode: one persona across several processes
+
+Attach mode is the supported way to run several processes as one bot. Set
+`COMMY_BOT_API_KEY` beside `COMMY_BOT_NAME`, and the server signs in with the key
+you supply instead of regenerating it, so no process cuts off another.
+
+Provision the persona once, before the first process attaches:
+
+1. In Zulip, create a bot of type **Generic bot** whose full name is exactly the
+   value you will give `COMMY_BOT_NAME`.
+2. Copy its API key into your secret store.
+3. Start every process that shares the persona with both variables set.
+
+- **Attach mode never creates a bot.** If the realm has no bot of that name, the
+  sign-in fails with `AttachIdentityNotFound`. The server logs
+  `attach mode: no provisioned bot named '<name>' on the realm` to stderr and
+  exits with a non-zero code.
+- **A key without a name fails boot** with a config error.
+- **A wrong key is not caught at start.** The server signs in without using it.
+  Every post then fails, nothing arrives, and `current_identity` reports
+  `credential_rejected`.
+- **Every process sharing the persona needs the key.** One that boots with the
+  name alone regenerates it and cuts off all the others.
+- **`COMMY_SUBSCRIBE` is not applied,** because the bot already exists.
+  Subscribe with the `subscribe` tool.
+- **Give each process its own `XDG_STATE_HOME`.** The server keeps its topic
+  subscriptions and its place in the missed mentions there. Processes that share
+  one overwrite each other's topics, and a running one can make a stopped one
+  skip mentions.
+- **The processes share the bot's channel subscriptions,** and each receives its
+  own copy of every matching event. A topic subscription belongs to one process.
+  After a restart, a process hears the whole of any channel that another has
+  subscribed to, unless it holds a topic there itself. Have your client ignore
+  the conversations it does not handle.
+- **`unsubscribe` can cut off the other processes.** When a process drops its last
+  subscription in a channel, the bot leaves that channel for all of them, and
+  they get no error. Leave a channel only once every process has finished with
+  it. To recover, call `unsubscribe` and then `subscribe` in a process that still
+  needs it.
+- **A process does not hear another's posts,** because the server leaves out the
+  bot's own. The exception is a post that mentions the bot or the whole channel,
+  which can arrive when a process restarts.
+
 ## An ephemeral non-CC host must supply a session id to receive
 
 **Behaviour change.** Receiving is state the realm holds on the agent's behalf,
@@ -246,7 +303,8 @@ Two supported ways to avoid it, both already documented above:
 - Pass a UUID `session_id` in the tool-call arguments, which is the binding an
   ephemeral non-CC host has (`docs/claude-channel-inbound-contract.md`). The
   tools accepting it are `post`, `edit_message`, `react`, `unreact`,
-  `current_identity`, `subscribe`, `unsubscribe`, `list_subscriptions` and
+  `current_identity`, `subscribe`, `unsubscribe`, `list_subscriptions`,
+  `resolve_thread`, `unresolve_thread`, `set_channel_description` and
   `upload_file`. It is
   **not** advertised on their `inputSchema` — a session id is the host's to
   supply, not something a model could fill, so it is documented here rather
@@ -262,12 +320,10 @@ same `XDG_STATE_HOME`, which must be a writable absolute path.
 
 ## Inbound is host work
 
-A standalone MCP client on the open pipe physically receives inbound events (each
-is a server→client JSON-RPC notification, `method: notifications/claude/channel`),
-but *rendering* one into the agent's turn is the host's job — Claude Code does
-it; another runtime must recognise the method and inject the payload itself. So a
-standalone bot can **post** today, but it is **deaf** to reactions, replies, and
-DMs until its host implements that receive-and-render path. The full host-neutral
-contract — frame shape, `meta` field catalogue, and the render-into-turn
-obligation a non-CC runtime must meet — is specified in
-[`claude-channel-inbound-contract.md`](claude-channel-inbound-contract.md).
+The server sends every inbound event to its host as a JSON-RPC notification.
+Putting that event into the agent's turn is the host's job. Claude Code does it
+for `notifications/claude/channel`. A client for any other host handles
+`notifications/message`, and until it does, its agent can post but hears nothing.
+[Building a client for another agent host](building-a-client.md) walks through
+it, and the [inbound contract](claude-channel-inbound-contract.md) specifies
+every field.
