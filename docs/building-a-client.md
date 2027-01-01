@@ -35,7 +35,8 @@ run its `commy-mcp` command instead.
 
 - **Pass the environment explicitly.** Most MCP libraries give a subprocess
   only a few variables, such as `PATH` and `HOME`, and drop the rest. Name every
-  variable from the next section, and `XDG_STATE_HOME` if you set it.
+  variable from the next section. If your library adds nothing of its own, pass
+  `PATH` and `HOME` too.
 - **Read stderr, and keep it apart from stdout.** While the server runs,
   stdout carries only JSON-RPC and every diagnostic goes to stderr. Routine
   lines are marked `level=INFO` and name channels and topics, so treat the log
@@ -54,12 +55,17 @@ run its `commy-mcp` command instead.
   fails with `IdentityError`. Configuration that is missing or malformed ends the
   server before the handshake, except `COMMY_SUBSCRIBE`, which it reads after
   signing in.
-- **Stop the server by closing its stdin.** It then shuts down by itself.
-  `SIGTERM` works too.
+- **Stop the server by closing its stdin.** It normally exits with code 0 within
+  a second, and can take about five when the realm is slow. Your library may kill
+  it sooner, which does a named bot no harm. `SIGTERM` works too, but the process
+  you started is `npx`, and the server runs under it.
 
 The `initialize` result carries an `instructions` string that tells an agent how
 to use channels, topics and subscriptions. Put it in your agent's context if the
-agent calls commy's tools itself.
+agent calls commy's tools itself. It is written for Claude Code, so tell your
+agent two more things: how your client shows it a message, where the text
+describes `<channel source="commy" ...>` blocks, and whether to answer a mention
+from a channel it is not subscribed to, where the text says not to.
 
 ## Configure it
 
@@ -262,19 +268,39 @@ not arrive.
 
 Do not count on it for any other message missed in that time. To read those:
 
-1. **Save the `ts` of each message as you handle it,** somewhere that outlives
-   your client.
-2. **After a restart, take the value saved before it.** The missed mentions
-   arrive first and can be newer than a message you have yet to read.
-3. **Once `subscribe` has returned, call `read_thread` or `read_channel` with
-   that value as `since`.** In the other order you lose a message posted between
-   the two calls. Pass `since` as a number, because `ts` is a string in a
-   notification. You get the newest 100 messages unless you also pass a `limit`.
-4. **Drop the messages you have already handled.** `since` is inclusive, so the
-   last one comes back.
+1. **Save your place.** Save the current time when your client first runs, then
+   the `ts` of each message once you have handled it. Both are in seconds since
+   1970. Keep the value somewhere that outlives your client.
+2. **After a restart, store each message that arrives, but do not handle it until
+   step 5.** The missed mentions arrive first. If you handle one straight away,
+   your saved place moves past older messages that you have not read. Store them
+   on disk, because the server does not send a missed mention again.
+3. **Once `subscribe` has returned, read each conversation from your saved
+   place.** Call `read_thread` for every topic you are subscribed to, including
+   those the bot joined by posting, and `read_channel` for every whole channel.
+   If you read before you subscribe, you lose a message posted between the two.
+4. **Check that you got everything.** You get the newest 100 messages unless you
+   pass a `limit`. If you get exactly as many as the limit, older ones may be
+   missing, so ask again with a larger `limit`.
+5. **Put what you read and what you stored into one list, in `ts` order, and
+   handle each message you have not handled before.** `since` is inclusive, so
+   the last one comes back. Keep the ids of the last thousand or so messages to
+   compare with.
 
-The result is `{"messages": […]}`, oldest first. Each message has a different
-shape from a notification:
+The arguments for a read look like this. `since` is a number, although `ts` is a
+string in a notification:
+
+```json
+{
+  "channel_name": "myproject",
+  "thread": "payments-migration",
+  "since": 1767225600,
+  "limit": 1000
+}
+```
+
+The result is `{"messages": […]}`, oldest first. The list is empty for a topic
+that does not exist yet. Each message has a different shape from a notification:
 
 | In a notification | In a message you read |
 |---|---|
@@ -284,7 +310,7 @@ shape from a notification:
 | `meta.thread` | `thread.name` |
 | `meta.sender_name`, `meta.sender_kind` | `sender.name`, `sender.kind` |
 | `meta.ts`, a string | `ts`, a number |
-| `meta.mentioned` | No equivalent. Look for your bot in `mentions`. |
+| `meta.mentioned` | No equivalent. Look in `mentions` for an entry with `"type": "user"` and your bot's `name`, or for the type `channel-wildcard` or `topic-wildcard`, which mention everyone. |
 
 Subscriptions survive a restart, because the realm holds them. The realm records
 only the channel, though, and the server keeps the topic under
@@ -295,10 +321,11 @@ channel and then subscribe to each topic.
 ## A complete example
 
 This client uses the TypeScript SDK, `@modelcontextprotocol/sdk`. It subscribes
-to a topic, posts to it, and prints each message that reaches it. That includes a
-mention from any other channel.
+to a topic, catches up on what it missed there, posts to it, and prints each
+message that reaches it. That includes a mention from any other channel.
 
 ```js
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
@@ -308,6 +335,7 @@ const { ZULIP_SITE, ZULIP_MINTER_EMAIL, ZULIP_MINTER_API_KEY } = process.env
 const botName = 'myhost-helper'
 const channel = 'myproject'
 const thread = 'payments-migration'
+const stateHome = '/var/lib/myhost'
 
 const transport = new StdioClientTransport({
   command: 'npx',
@@ -317,7 +345,7 @@ const transport = new StdioClientTransport({
     ZULIP_MINTER_EMAIL,
     ZULIP_MINTER_API_KEY,
     COMMY_BOT_NAME: botName,
-    XDG_STATE_HOME: '/var/lib/myhost',
+    XDG_STATE_HOME: stateHome,
   },
   stderr: 'inherit',
 })
@@ -336,17 +364,64 @@ const subscribe = async (target) => {
   }
 }
 
-// Keep this somewhere that outlives your client, with the `ts` of each message.
-const handled = new Set()
+const placeFile = `${stateHome}/${botName}-place.json`
+const place = existsSync(placeFile)
+  ? JSON.parse(readFileSync(placeFile, 'utf8'))
+  : { since: Math.floor(Date.now() / 1000), handled: [], waiting: [] }
+const savePlace = () => writeFileSync(placeFile, JSON.stringify(place))
+savePlace()
+
+const handleWaiting = () => {
+  place.waiting.sort((a, b) => a.ts - b.ts || a.id - b.id)
+  while (place.waiting.length > 0) {
+    const { id, ts, sender, where, text } = place.waiting[0]
+    if (sender !== botName && !place.handled.includes(id)) {
+      // Give this to your agent as a turn.
+      console.log(`${sender} in ${where}: ${text}`)
+    }
+    place.since = ts
+    place.handled = [...place.handled, id].slice(-1000)
+    place.waiting.shift()
+    savePlace()
+  }
+}
+
+let caughtUp = false
 client.setNotificationHandler(LoggingMessageNotificationSchema, ({ params }) => {
   const { content, meta } = params.data
   if (meta.error_kind) console.error(`commy stopped receiving: ${content}`)
-  if (!meta.message_id || handled.has(meta.message_id)) return
-  if (meta.sender_name === botName) return
-  handled.add(meta.message_id)
-  // Give this to your agent as a turn.
-  console.log(`${meta.sender_name} in ${meta.channel_name} > ${meta.thread}: ${content}`)
+  if (!meta.message_id) return
+  place.waiting.push({
+    id: meta.message_id,
+    ts: Number(meta.ts),
+    sender: meta.sender_name,
+    where: `${meta.channel_name} > ${meta.thread}`,
+    text: content,
+  })
+  savePlace()
+  if (caughtUp) handleWaiting()
 })
+
+const catchUp = async () => {
+  // If this returns 1000 messages, ask again with a larger limit.
+  const { structuredContent } = await call('read_thread', {
+    channel_name: channel,
+    thread,
+    since: place.since,
+    limit: 1000,
+  })
+  for (const m of structuredContent.messages) {
+    place.waiting.push({
+      id: m.id,
+      ts: m.ts,
+      sender: m.sender.name,
+      where: `${m.channel.name} > ${m.thread.name}`,
+      text: m.body,
+    })
+  }
+  handleWaiting()
+  caughtUp = true
+}
 
 client.onclose = () => {
   console.error('the commy server stopped')
@@ -360,6 +435,7 @@ process.once('SIGINT', async () => {
 
 await client.connect(transport)
 await subscribe(`${channel}/${thread}`)
+await catchUp()
 await call('post', { channel_name: channel, thread, body: 'Hello from my host.' })
 ```
 

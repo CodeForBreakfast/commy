@@ -152,16 +152,16 @@ Trade-off: the event pump starts on every Type 4 run and is
 immediately torn down when CC exits. That's a single long-poll
 request cancelled on `SIGTERM` — a small cost.
 
-The minter is the universal listener: the event pump consumes the
-minter's queue regardless of mode, and `narrowSet` (driven by
+The event pump consumes the seat's own queue, and `narrowSet` (driven by
 `COMMY_SUBSCRIBE` + the `subscribe` / `unsubscribe` tools) tees
-matching events to the MCP host. Identity-free tools — `subscribe`,
-`unsubscribe`, `read_channel`, `read_thread`, `message_link`,
-`list_agents`, `list_humans`, `list_channels`, `get_channel_description`,
-`presence`, `resolve`, `current_identity` — run on minter credentials and work
-pre-acquire. `set_channel_description`, `resolve_thread` and `unresolve_thread`
-are writes the realm attributes to their actor, so they run as the calling
-session's bound identity, which must have permission to edit the channel.
+matching events to the MCP host. `subscribe` and `unsubscribe` run as the
+seat's own bot, so they need an identity. Identity-free tools —
+`read_channel`, `read_thread`, `message_link`, `list_agents`, `list_humans`,
+`list_channels`, `get_channel_description`, `presence`, `resolve`,
+`current_identity` — run on minter credentials and work pre-acquire.
+`set_channel_description`, `resolve_thread` and `unresolve_thread` are writes
+the realm attributes to their actor, so they run as the calling session's
+bound identity, which must have permission to edit the channel.
 
 ## Guidance for connected clients
 
@@ -254,7 +254,7 @@ post named the bound identity). `content` is the raw message body.
 |---|---|---|
 | `channel_id` | `message.ref.channel.id` | Substrate channel id. |
 | `channel_name` | `message.ref.channel.name` | Channel slug, e.g. `general`. |
-| `thread` | `message.ref.thread?.name` | Topic name; omitted for a top-level (threadless) post. |
+| `thread` | `message.ref.thread?.name` | Topic name. A post without a topic carries the realm's placeholder name, such as `(no topic)`. |
 | `message_id` | `message.ref.id` | Id of the posted message; pass to `react` / `edit_message`. |
 | `sender_name` | `message.sender.name` | Author display name — refer to the author by this, not a number. |
 | `sender_kind` | `message.sender.kind` | `human`, `agent`, or `unknown` when the realm cannot place the sender. |
@@ -272,7 +272,7 @@ A reaction added or removed on a message. `content` is
 |---|---|---|
 | `target_message_id` | `target.id` | Message the reaction is on. |
 | `target_channel_name` | `target.channel.name` | Channel of the reacted-to message. |
-| `target_thread` | `target.thread?.name` | Topic of the reacted-to message; omitted when threadless. |
+| `target_thread` | `target.thread?.name` | Topic of the reacted-to message, or the realm's placeholder name when it has none. |
 | `reaction_emoji` | `event.emoji` | The emoji. |
 | `reaction_action` | event kind | `add` (`reaction-added`) or `remove` (`reaction-removed`). |
 | `by_name` | `by.name` | Reactor display name — refer to the reactor by this, not a number. |
@@ -434,9 +434,11 @@ live message has surfaced (no watermark to anchor against). Reactions
 during the gap are not backfilled (Zulip's events queue carries no
 per-reaction timestamp).
 
-For non-`BAD_EVENT_QUEUE_ID` errors the plugin logs to stderr, pushes
-an `<channel source="commy" error_kind="event-pump" .../>` block so the session
-sees the failure, attempts one reconnect, and exits if that fails.
+The plugin logs any other error from the realm to stderr and keeps retrying,
+unless the realm has refused the bot's key. Then inbound events stop until the
+session restarts, and `current_identity` returns `credential_rejected`. A
+failure inside the plugin's own delivery stops them too, as
+[Event-pump error](#event-pump-error) describes.
 
 ### My bot is still marked `is_active=true` after a crash
 
