@@ -8,8 +8,7 @@ import { join } from 'node:path'
 export const RELEASE_TAG_PREFIX = 'commy-v'
 
 // A release is MAJOR.MINOR.PATCH, or MAJOR.MINOR.PATCH-rc.N for a release
-// candidate. rc.N is the only prerelease shape because the hermes uv.lock
-// records the PEP 440 spelling, and rc.N is the one that maps to it cleanly.
+// candidate.
 export const RELEASE_VERSION_SHAPE = /^\d+\.\d+\.\d+(-rc\.\d+)?$/
 
 export function releaseTagName(version: string): string {
@@ -17,7 +16,7 @@ export function releaseTagName(version: string): string {
 }
 
 // The canonical version source — `clients/claude-code/.claude-plugin/plugin.json`,
-// the head of the eight-site lockstep (clients/claude-code/manifests.test.ts).
+// the head of the five-site lockstep (clients/claude-code/manifests.test.ts).
 // Reading the version from it here means the tag, the npm artifact, and the
 // GitHub Release all derive from the one truth the lockstep test guards.
 export function extractVersion(pluginManifestText: string): string {

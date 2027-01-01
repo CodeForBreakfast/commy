@@ -23,7 +23,6 @@ jobs:
       # (.github/renovate.json5) bumps the SHAs so the pins don't rot.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
-      # All gate tooling (bun + uv) comes from the flake's lean .#ci shell, so
-      # the Python gate (//#test:hermes) resolves uv the same way locally and
-      # in CI. No setup-bun: bun is in the shell too.
+      # bun comes from the flake's lean .#ci shell, so the gate runs the same
+      # bun locally and in CI. No setup-bun.
       - run: nix develop .#ci --command bash -euo pipefail -c 'bun install --frozen-lockfile && bun run check'

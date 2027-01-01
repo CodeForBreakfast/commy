@@ -6,14 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": [
-      "**",
-      "!.beads",
-      "!**/*.workflow.js",
-      "!**/.venv",
-      "!site",
-      "!clients/claude-code/bundle"
-    ]
+    "includes": ["**", "!.beads", "!**/*.workflow.js", "!site", "!clients/claude-code/bundle"]
   },
   "formatter": {
     "enabled": true,

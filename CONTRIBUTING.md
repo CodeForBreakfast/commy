@@ -8,8 +8,8 @@ it) before writing code.
 ## Getting set up
 
 Requires [Bun](https://bun.sh) (version pinned in `package.json`) and
-[Nix](https://nixos.org) for the dev shell (the quality gate includes a Python
-sub-project that needs `uv`, which the flake provides).
+[Nix](https://nixos.org) for the dev shell, which gives you the same Bun that CI
+runs the quality gate with.
 
 ```bash
 bun install

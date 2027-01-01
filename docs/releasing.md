@@ -15,10 +15,10 @@ so there is no maintainer-local "release-plugin" skill to depend on.
 WORKER (this runbook)                         MAINTAINER    CI (release.yml)
 ─────────────────────                         ──────        ────────────────
 1. decide the bump (semver)
-2. edit the 8 lockstep version sites
+2. edit the 5 lockstep version sites
 3. write RELEASE-NOTES/<version>.md
 4. open PR, drive `bun run check` green  ──►  merge PR  ──► detect release
-                                                            verify 8-site parity
+                                                            verify 5-site parity
                                                             push commy-v<version> tag
                                                             publish npm (OIDC)
                                                             cut GitHub Release
@@ -52,42 +52,25 @@ It goes through every step below unchanged. CI publishes it to npm under
 `next`, not `latest`, and marks its GitHub Release as a prerelease. Pin a
 marketplace to its `commy-v<version>` tag to run it.
 
-`rc.N` is the only prerelease shape the release path accepts. `pyproject.toml`
-and `uv.lock` both record it in PEP 440 form, as `0.24.0rc1`, and the lockstep
-test compares them that way.
+`rc.N` is the only prerelease shape the release path accepts.
 
-### 2. Bump the 8 lockstep version sites
+### 2. Bump the 5 lockstep version sites
 
-All eight must read the new version. Five are hand-edited. Two
-(`clients/hermes/pyproject.toml` and `clients/hermes/uv.lock`) are set together
-by `uv version`, and the server bundle is rebuilt by `bun run build`. None of
-those three is hand-edited.
+All five must read the new version. Four are hand-edited. The server bundle is
+rebuilt by `bun run build`, never hand-edited.
 
 1. `clients/claude-code/.claude-plugin/plugin.json` — **canonical**; the tag,
    the npm artifact, and the detection logic all derive from this one.
 2. `clients/claude-code/package.json`
 3. `packages/mcp/package.json`
 4. `packages/mcp/mcp-server.ts` — the `PLUGIN_VERSION` export
-5. `clients/hermes/commy/plugin.yaml`
-6. `clients/claude-code/bundle/server.js` — the server the plugin starts and
+5. `clients/claude-code/bundle/server.js` — the server the plugin starts and
    npm publishes, which reports `PLUGIN_VERSION`. Rebuild it last, as below.
-7. `clients/hermes/pyproject.toml`
-8. `clients/hermes/uv.lock` — set together with `pyproject.toml` by running
 
-   ```bash
-   cd clients/hermes && uv version <version>
-   ```
-
-   passing the PEP 440 form for a release candidate, e.g. `uv version
-   0.24.0rc1`. This writes `pyproject.toml` and re-locks `uv.lock` in one
-   step. Never hand-edit either — the hermes gate runs `uv sync` and a stale
-   lock fails CI. `uv` lives in the flake dev shell (`nix develop`).
-
-All eight are asserted in lockstep by
-[`clients/claude-code/manifests.test.ts`](../clients/claude-code/manifests.test.ts).
-It checks the `pyproject.toml` version and the `uv.lock` self-entry against the
-PEP 440 form of the canonical version, so a forgotten or hand-edited bump fails
-at the unit-test bar. A partial bump cannot land green.
+All five are asserted in lockstep by
+[`clients/claude-code/manifests.test.ts`](../clients/claude-code/manifests.test.ts),
+so a forgotten bump fails at the unit-test bar. A partial bump cannot land
+green.
 
 Then run `bun install` to carry the two workspace versions into `bun.lock`, and
 commit the lockfile with the bump. Nothing fails if you forget, so nothing will
@@ -119,7 +102,7 @@ git add -A
 git commit -m "commy plugin: release <version>"
 ```
 
-Drive the gate green **inside the dev shell** (the hermes gate needs `uv`):
+Drive the gate green **inside the dev shell**, which holds the bun that CI uses:
 
 ```bash
 nix develop --command bun run check
@@ -139,7 +122,7 @@ When the bump commit lands on `main`, `release.yml`:
    [`scripts/release-detection.ts`](../scripts/release-detection.ts), unit-tested
    in `scripts/release-detection.test.ts`. An ordinary main push (no notes file,
    or already tagged) is a no-op.
-2. **verify parity** — re-runs the eight-site lockstep test on the merged commit.
+2. **verify parity** — re-runs the five-site lockstep test on the merged commit.
 3. **tag** — creates and pushes `commy-v<version>` as the record.
 4. **publish** — builds and publishes `@codeforbreakfast/commy-mcp` to npm via
    OIDC trusted publishing (no token).
