@@ -17,6 +17,12 @@ Two design rules:
    process later. Disambiguation lives in the message body
    (issue ID, request ID), not the identity.
 
+A persistent name, set with `COMMY_BOT_NAME`, must be unique to each concurrent
+process, because a boot under a name cuts off whatever else holds it. The
+exception is a persona on
+[attach mode](self-hosting.md#attach-mode-one-persona-across-several-processes),
+which several processes can share.
+
 ## Categories
 
 | Category                                   | Format                                  | Example                | Lifecycle                                                                                                                                                                                                  |

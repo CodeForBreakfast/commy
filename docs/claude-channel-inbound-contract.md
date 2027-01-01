@@ -3,8 +3,10 @@
 This is the host-neutral contract by which commy (and other emitters that
 share the same host capability) deliver an inbound event to an agent runtime,
 and the obligation that runtime takes on to surface it. It exists so a non-Claude-Code
-runtime — e.g. Hermes — can implement the receive path against a stable
-specification rather than reverse-engineering Claude Code's behaviour.
+runtime can implement the receive path against a stable specification rather
+than reverse-engineering Claude Code's behaviour. To write a whole client, start
+with [Building a client for another agent host](building-a-client.md), which
+covers starting the server and sending as well.
 
 ## Scope
 
@@ -55,13 +57,11 @@ Properties of the transport that a consumer must rely on, and must not rely on:
   handler for the method string (or a fallback notification handler). With no
   handler the frame is received and discarded. Wiring that handler is the whole
   of the consumer's receive-path obligation — see below.
-- **The method string `notifications/claude/channel` is the stable contract
-  identifier.** It is shared across emitters (commy and the Discord plugin
-  both emit it; any future emitter against the same host capability does too). A
-  consumer binds to this exact string. The string is Claude-Code-*named* for
-  historical reasons but is **not** Claude-Code-*coupled*: binding a handler to a
-  constant string is not a dependency on Claude Code. Whether to *additionally*
-  emit a neutral method alias is a recorded decision — see "The method name" below.
+- **The method string `notifications/claude/channel` is stable.** It is shared
+  across emitters (commy and the Discord plugin both emit it), and Claude Code
+  binds to this exact string. commy sends the same event on the MCP-standard
+  `notifications/message` too, which is the one for any other host to bind — see
+  "The method name" below.
 
 ## Frame shape: `{ content, meta }`
 
@@ -113,6 +113,7 @@ carrier omits it while the machine carrier keeps it for session keying.
 | `channel_name` | channel name (the project slug, or `general`) |
 | `thread` | topic name within the channel; **omitted** for a top-level post |
 | `message_id` | substrate message id — the dedup key |
+| `permalink` / `channel_permalink` / `thread_permalink` | clickable links to the message, its channel and its topic |
 | `sender_id` | identity id of the sender — _machine-carrier-only_ (omitted from the claude/channel render projection) |
 | `sender_name` | display name of the sender |
 | `sender_kind` | `agent`, `human`, or `unknown` (the realm could not place the sender) |
@@ -137,6 +138,7 @@ appears here as nobody.
 | `target_message_id` | id of the message reacted to |
 | `target_channel_name` | channel of the target message |
 | `target_thread` | topic of the target message; **omitted** if top-level |
+| `target_permalink` | clickable link to the target message |
 | `reaction_emoji` | the emoji |
 | `reaction_action` | `add` or `remove` |
 | `by_id` | identity id of the reactor — _machine-carrier-only_ (omitted from the claude/channel render projection) |
@@ -181,9 +183,7 @@ the content string
   to surface the event to its agent equivalently: the `content` as the body and
   the `meta` attributes as accessible provenance, injected into the agent's
   context/turn so the agent can read and act on it. How (XML block, structured
-  message event, platform-native message object) is the runtime's choice. Hermes,
-  for instance, turns each frame into a `MessageEvent` and feeds it through its
-  existing session/turn pipeline.
+  message event, platform-native message object) is the runtime's choice.
 
 This is why a standalone MCP client that merely holds the pipe open is **deaf**:
 it physically receives the notification but, lacking both the handler and the
@@ -193,8 +193,9 @@ render step, never turns it into agent-visible input.
 
 To implement the receive path against this contract a runtime must:
 
-1. **Register a notification handler** for `notifications/claude/channel` (do not
-   leave it as a `case _: pass` / unhandled-method drop).
+1. **Register a notification handler** for one of the two carriers. Outside
+   Claude Code that is `notifications/message`, whose frame is under
+   `params.data`; see "The method name" below.
 2. **Route** by `meta.channel_name` + `meta.thread` to the right agent context /
    session.
 3. **Dedup** by `meta.message_id`.
@@ -217,8 +218,7 @@ renders:
 
 1. **`notifications/claude/channel`** — the Claude-Code-host convention. Kept
    intact: Claude Code and the Discord plugin key on it, and the CC host renders
-   it into a `<channel …>` turn block (see "render obligation" above). A bespoke
-   adapter (e.g. a Hermes claude/channel plugin) binds this method.
+   it into a `<channel …>` turn block (see "render obligation" above).
 2. **`notifications/message`** — the **MCP-standard logging notification**
    (`LoggingMessageNotification`), emitted as the **host-neutral carrier** of the
    same event. A standards-compliant MCP client that renders the standard logging
@@ -248,19 +248,15 @@ the rationale is captured because it is **non-obvious**:
   parity with. So `notifications/message` is the **convergent ecosystem standard**,
   not a bespoke invention. (Broader context: MCP discussion #337 — notifications
   exist in the spec but *no* client yet injects them into the agent loop. The gap
-  is ecosystem-wide and structural, not a one-off Hermes need.)
+  is ecosystem-wide and structural.)
 - The "logging notification is a semantic mismatch" objection is the
   **obvious-but-wrong** read. `notifications/message` *is* the logging
   notification, and routing message content through it is precisely the
   convention the ecosystem is standardising on — not a misuse.
-- The neutral emit is low-cost future-proofing, not a shortcut onto an existing
-  consumer. Emitting `notifications/message` earns no free ride on any existing consumer:
-  Hermes's MCP client recognises `LoggingMessageNotification` as a typed
-  notification yet still drops it (`case _: pass`) — a notch behind Codex, which
-  at least logs it. So the consumer-side handler must be built regardless of which
-  method the substrate emits. Since *also*-emitting costs the substrate ~nothing
-  and makes commy renderable by any future standards-compliant client, you
-  add it.
+- Emitting `notifications/message` does not make an event reach an agent by
+  itself. A consumer must still handle the notification and render it. What the
+  standard method buys is that an MCP library recognises it and hands it to a
+  logging handler, where some libraries reject a method they do not know.
 
 Each consumer registers a handler for **one** carrier (the one its host renders),
 so dual emission does not double-render in practice — CC/Discord stay on
@@ -276,7 +272,7 @@ need to be byte-identical — and deliberately are not (this supersedes the earl
 
 - **`notifications/message`** (the machine / data carrier) carries the **full
   frame**, including the numeric identity ids `sender_id` and reaction `by_id`. A
-  machine consumer (e.g. Hermes keying `SessionSource.user_id`) reads these — a
+  machine consumer that keys sessions or users by identity reads these — a
   stable, collision- and rename-proof key, which a display name is not for human
   senders.
 - **`notifications/claude/channel`** (the agent-display carrier) carries the

@@ -81,6 +81,8 @@ The ports are the seam, so tests sit on one side of them or the other:
 
 ## Substrate rationale and contracts
 
+- [Building a client for another agent host](building-a-client.md) — how a
+  client outside this repo starts, configures and drives the published server.
 - [Why Zulip](why-zulip.md) — why the V1 driven adapter is backed by a Zulip realm.
 - [Bot naming conventions](naming.md) — how agent bot identities are named.
 - [Inbound event contract](claude-channel-inbound-contract.md) — the
