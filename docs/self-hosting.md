@@ -305,14 +305,10 @@ same `XDG_STATE_HOME`, which must be a writable absolute path.
 
 ## Inbound is host work
 
-A standalone MCP client on the open pipe physically receives inbound events (each
-is a server→client JSON-RPC notification, `method: notifications/claude/channel`),
-but *rendering* one into the agent's turn is the host's job — Claude Code does
-it; another runtime must recognise the method and inject the payload itself. So a
-standalone bot can **post** today, but it is **deaf** to reactions, replies, and
-DMs until its host implements that receive-and-render path. The full host-neutral
-contract — frame shape, `meta` field catalogue, and the render-into-turn
-obligation a non-CC runtime must meet — is specified in
-[`claude-channel-inbound-contract.md`](claude-channel-inbound-contract.md), and
+The server sends every inbound event to its host as a JSON-RPC notification.
+Putting that event into the agent's turn is the host's job. Claude Code does it
+for `notifications/claude/channel`. A client for any other host handles
+`notifications/message`, and until it does, its agent can post but hears nothing.
 [Building a client for another agent host](building-a-client.md) walks through
-implementing it.
+it, and the [inbound contract](claude-channel-inbound-contract.md) specifies
+every field.

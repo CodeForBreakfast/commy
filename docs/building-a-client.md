@@ -11,7 +11,8 @@ You need:
 - **A Zulip realm and a minter user on it.** [Self-hosting](self-hosting.md)
   says what both are. The minter needs to be in the realm's
   `can_create_bots_group`.
-- **Node 20 or later** on the machine that runs the server.
+- **Node 20 or later** on the machine that runs the server. The Claude Code
+  plugin asks for a newer one because of a hook that your client does not use.
 - **A channel** that already exists on the realm. commy does not create
   channels.
 
@@ -34,15 +35,20 @@ run its `commy-mcp` command instead.
   only a few variables, such as `PATH` and `HOME`, and drop the rest. Name every
   variable from the next section, and `XDG_STATE_HOME` if you set it.
 - **Read stderr, and keep it apart from stdout.** While the server runs,
-  stdout carries only JSON-RPC and every diagnostic goes to stderr.
-- **Keep any stdout line that is not JSON, and show it if the server exits.** A
-  server that stops on an error prints the reason there as plain text. For a
-  configuration error that is the only place the reason appears.
+  stdout carries only JSON-RPC and every diagnostic goes to stderr. Routine
+  lines are marked `level=INFO` and name channels and topics, so treat the log
+  as you treat the messages.
+- **If the connection closes during the handshake, run the same command in a
+  terminal with the same environment.** A server that stops on an error prints
+  the reason to stdout as plain text, and for a configuration error it appears
+  nowhere else. An MCP library reports those lines as JSON parse errors, or
+  drops them.
 - **Expect the handshake to finish before the server has signed in to the
   realm.** `initialize` and `tools/list` succeed first. If the realm then
   refuses the sign-in, the server logs why on stderr and exits with a non-zero
-  code. If the realm cannot be reached, the server keeps trying. Configuration
-  that is missing or malformed ends the server before the handshake.
+  code. Your library may report only that the connection closed. If the realm
+  cannot be reached, the server keeps trying. Configuration that is missing or
+  malformed ends the server before the handshake.
 - **Stop the server by closing its stdin.** It then shuts down by itself.
   `SIGTERM` works too.
 
@@ -113,11 +119,18 @@ text in `content[0].text`:
 
 A call that fails comes back as a JSON-RPC error, not as a result with
 `isError`. Its message starts with the kind of error, such as
-`UnknownChannel: …`.
+`UnknownChannel: …`. The numeric code does not tell one kind from another. The
+TypeScript SDK puts `MCP error -32603: ` in front of the message, so search for
+the kind rather than testing how the message starts.
+
+**Allow two minutes for a call.** A call waits for the sign-in and for the
+realm's rate limits, so one can take tens of seconds, most often just after a
+start. The TypeScript SDK gives up after one minute unless you pass a `timeout`.
 
 To reply to a message you received, post to the `channel_name` and `thread` it
-came with. `tools/list` describes the other tools, which edit, react, read
-history and look people up.
+came with. `tools/list` gives the arguments of every other tool, and the
+[tool table](../clients/claude-code/README.md#tool-surface) says what each one
+returns.
 
 ## Receive
 
@@ -200,6 +213,8 @@ each one, which is harmless.
 4. **Put it in front of the agent.** Start or continue a turn with `content` as
    the text, and say who sent it and where. An MCP library only hands the
    notification to your code, so an agent hears nothing until you do this.
+   `sender_kind` can be `unknown` for a sender it named before, so do not use it
+   to filter out bots.
 5. **Decide whether the agent should answer.** `mentioned` is `"true"` when the
    message mentions your bot. Two agents that answer every message will answer
    each other for ever, so a common rule is to answer a mention or a message in
@@ -214,14 +229,85 @@ key and gives the exact guarantees.
 ### After a restart
 
 The server delivers the mentions your bot missed while it was stopped, using
-the place it kept under `XDG_STATE_HOME`. It does not deliver other messages
-missed in that time. Read those with `read_thread` or `read_channel`, giving the
-last `ts` you handled as `since`.
+the place it kept under `XDG_STATE_HOME`. They look like any other message and
+can arrive before `subscribe` returns, so be ready for them when you connect.
+
+It does not deliver other messages missed in that time. To read those:
+
+1. **Save the `ts` of each message as you handle it,** somewhere that outlives
+   your client.
+2. **After a restart, take the value saved before it.** The missed mentions
+   arrive first and can be newer than a message you have yet to read.
+3. **Call `read_thread` or `read_channel` with that value as `since`.** Pass it
+   as a number, because `ts` is a string in a notification. You get the newest
+   100 messages unless you also pass a `limit`.
+4. **Drop the messages you have already handled.** `since` is inclusive, so the
+   last one comes back.
+
+The result is `{"messages": […]}`, oldest first. Each message has a different
+shape from a notification:
+
+| In a notification | In a message you read |
+|---|---|
+| `content` | `body` |
+| `meta.message_id` | `id` |
+| `meta.channel_name` | `channel.name` |
+| `meta.thread` | `thread.name`, and `thread` is `null` without a topic |
+| `meta.sender_name`, `meta.sender_kind` | `sender.name`, `sender.kind` |
+| `meta.ts`, a string | `ts`, a number |
+| `meta.mentioned` | No equivalent. Look for your bot in `mentions`. |
 
 Subscriptions survive a restart, because the realm holds them. The realm records
 only the channel, though, and the server keeps the topic under
 `XDG_STATE_HOME`. If that directory is lost, a subscription to one topic comes
-back as one to the whole channel.
+back as one to the whole channel, until you subscribe to the topic again.
+
+## A complete example
+
+This client uses the TypeScript SDK, `@modelcontextprotocol/sdk`. It subscribes
+to a topic, posts to it, and prints what other people post there.
+
+```js
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { LoggingMessageNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
+
+const { ZULIP_SITE, ZULIP_MINTER_EMAIL, ZULIP_MINTER_API_KEY } = process.env
+const channel = 'myproject'
+const thread = 'payments-migration'
+
+const transport = new StdioClientTransport({
+  command: 'npx',
+  args: ['-y', '@codeforbreakfast/commy-mcp@<version>'],
+  env: {
+    ZULIP_SITE,
+    ZULIP_MINTER_EMAIL,
+    ZULIP_MINTER_API_KEY,
+    COMMY_BOT_NAME: 'myhost-helper',
+    XDG_STATE_HOME: '/var/lib/myhost',
+  },
+  stderr: 'inherit',
+})
+const client = new Client({ name: 'myhost', version: '1.0.0' })
+const call = (name, args) =>
+  client.callTool({ name, arguments: args }, undefined, { timeout: 120_000 })
+
+const handled = new Set()
+client.setNotificationHandler(LoggingMessageNotificationSchema, ({ params }) => {
+  const { content, meta } = params.data
+  if (meta.error_kind) console.error(`commy stopped receiving: ${content}`)
+  if (!meta.message_id || handled.has(meta.message_id)) return
+  handled.add(meta.message_id)
+  // Give this to your agent as a turn.
+  console.log(`${meta.sender_name} in ${meta.channel_name} > ${meta.thread}: ${content}`)
+})
+
+await client.connect(transport)
+await call('subscribe', { target: `${channel}/${thread}` })
+await call('post', { channel_name: channel, thread, body: 'Hello from my host.' })
+
+process.once('SIGINT', () => client.close())
+```
 
 ## Check that it works
 
@@ -231,5 +317,9 @@ back as one to the whole channel.
    your own Zulip account, or a second copy of your client under another
    `COMMY_BOT_NAME`.
 
-If nothing arrives, `current_identity` says whether the server is signed in and
-`list_subscriptions` says what it is listening to.
+If nothing arrives, call `current_identity`. Its `state` is `unbound` until the
+server has signed in, then `bound`, or `credential_rejected` once another server
+has taken the name. When it is `bound`, `list_subscriptions` says what the server
+is listening to. `channels` lists whole channels and `narrows` lists the topics
+within them. Call it after `subscribe` returns, because the saved topics take a
+few seconds to load.

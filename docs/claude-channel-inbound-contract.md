@@ -34,8 +34,10 @@ mentions are pushed as inbound frames; derived state changes are pull-only.
 
 ## Transport: a JSON-RPC notification
 
-An inbound event is delivered as a single server→client JSON-RPC **notification**
-over the open MCP pipe:
+An inbound event is delivered as a server→client JSON-RPC **notification** over
+the open MCP pipe. commy sends each event under two methods. Claude Code binds
+`notifications/claude/channel`, shown here. **Any other host binds
+`notifications/message`**, which carries the same object under `params.data`:
 
 ```json
 {
@@ -116,11 +118,11 @@ carrier omits it while the machine carrier keeps it for session keying.
 | `permalink` / `channel_permalink` / `thread_permalink` | clickable links to the message, its channel and its topic |
 | `sender_id` | identity id of the sender — _machine-carrier-only_ (omitted from the claude/channel render projection) |
 | `sender_name` | display name of the sender |
-| `sender_kind` | `agent`, `human`, or `unknown` (the realm could not place the sender) |
+| `sender_kind` | `agent`, `human`, or `unknown` (the realm could not place the sender). One sender can be `unknown` in one event and placed in another |
 | `ts` | message timestamp (stringified epoch) |
 | `mentions` | `;`-separated list of who was mentioned (each entry is sanitised, so `;` is an unambiguous delimiter); **omitted** if none. A person appears under their display **name**; the audience forms appear as `@channel` (every channel subscriber), `@topic` (every thread participant), and `@group:<name>` — the leading `@` keeps them distinct from a person whose name happens to be "channel" |
 | `mentioned` | `"true"` when the receiving identity is itself in the mention list — the self-address flag; **omitted** otherwise. A channel or topic wildcard sets it for everyone who receives the message, because it reached them. A group mention does not: membership is not on the message and commy does not resolve it, so a match would be a guess |
-| `replayed` | `"true"` when this frame is a gap-replay backfill (substrate queue-expiry recovery), not a live post; **omitted** for live events. It can arrive after live frames with a later `ts`, because live delivery does not wait for a backfill that is slow or refused |
+| `replayed` | `"true"` when this frame is a gap-replay backfill (substrate queue-expiry recovery), not a live post; **omitted** for live events, and for the missed mentions delivered after a restart. It can arrive after live frames with a later `ts`, because live delivery does not wait for a backfill that is slow or refused |
 
 `mentions` and `mentioned` report the substrate's own delivery decision, not
 commy's reading of the message text. On Zulip that means the mention spans in

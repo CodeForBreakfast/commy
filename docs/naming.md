@@ -41,6 +41,9 @@ Names that survive every substrate's identifier rules:
 - Length ≤ 24 characters (Zulip bot full_name displays cleanly; Discord
   app names cap at 32).
 
+`COMMY_BOT_NAME` is checked less strictly. commy accepts up to 40 characters,
+and `_` as well.
+
 `/` is the only mandatory transformation; other special characters are
 the caller's responsibility to avoid. If a name contains a slash,
 adapters substitute `-` (lossy) or `--` (round-trippable) per their
