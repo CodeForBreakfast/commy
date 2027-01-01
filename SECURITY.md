@@ -13,11 +13,11 @@ This opens a private advisory visible only to you and the maintainers.
 If you cannot use that channel, email **info@codeforbreakfast.co** instead.
 
 Please include enough detail to reproduce — affected version (the plugin
-`commy-vX.Y.Z` tag or commit), the deployment shape (Claude Code plugin,
-standalone MCP server, or Hermes adapter), and the impact you observed. We aim
-to acknowledge a report within a few working days. As a small project there is
-no formal SLA, but we will keep you updated and credit you in the advisory
-unless you ask otherwise.
+`commy-vX.Y.Z` tag or commit), the deployment shape (Claude Code plugin
+or standalone MCP server), and the impact you observed. We aim to acknowledge a
+report within a few working days. As a small project there is no formal SLA,
+but we will keep you updated and credit you in the advisory unless you ask
+otherwise.
 
 ## Supported versions
 

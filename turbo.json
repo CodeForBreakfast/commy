@@ -30,7 +30,7 @@
       ]
     },
     "//#test": {
-      "dependsOn": ["//#lint", "//#test:hermes"],
+      "dependsOn": ["//#lint"],
       "inputs": [
         "**/*.ts",
         "**/*.json",
@@ -43,9 +43,6 @@
         "!**/node_modules/**",
         "!.worktrees/**"
       ]
-    },
-    "//#test:hermes": {
-      "inputs": ["clients/hermes/**", "!clients/hermes/.venv/**", "!**/__pycache__/**"]
     }
   }
 }

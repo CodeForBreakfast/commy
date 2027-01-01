@@ -70,10 +70,6 @@ notes directly. Then size the scope:
   `clients/claude-code/bundle/server.js is not what the source and bun.lock
   build`. Run `bun run build`, commit the bundle it writes, and push. Your push
   runs `check` again.
-- **Any bump in `clients/hermes`:** check that it moved. Its `pyproject.toml`
-  sets uv's `exclude-newer` age gate, and when the gate blocks an upgrade uv
-  resolves clean, exits 0 and keeps the old version. Diff `uv.lock` to confirm
-  the new version landed.
 
 ## 4. Incompatible-dependency protocol
 
