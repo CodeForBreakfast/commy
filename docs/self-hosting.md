@@ -29,8 +29,8 @@ no-op-ish values when unset):
 | `COMMY_BOT_NAME` | no | Persistent mode: a stable identity acquired eagerly at boot (for concierges / scheduled agents). Omit for ephemeral, per-session identities. Run one process per name, because each boot [cuts off any other holder of the name](#a-persistent-name-has-one-holder-at-a-time). |
 | `COMMY_BOT_API_KEY` | no | [Attach mode](#attach-mode-one-persona-across-several-processes): the API key of a bot you have already provisioned under `COMMY_BOT_NAME`, which must be set too. Several processes can then share that bot. Sensitive. |
 | `COMMY_PROJECT` | no | Project slug used for channel naming and a persistent agent's project subscriptions. When unset it is derived per-session from the calling cwd (git remote / git root). |
-| `COMMY_SUBSCRIBE` | no | Comma-separated tokens that **bootstrap a new bot's subscriptions, once**: `<channel>` for a whole channel, `<channel>/<thread>` for one topic in it, `new-topics:<channel>` for the first message of each new topic. Applied when the bot is created and never again — see [`COMMY_SUBSCRIBE` bootstraps a bot; it does not configure one](#commy_subscribe-bootstraps-a-bot-it-does-not-configure-one). Blank means no bootstrap — the bot still receives its own mentions, which are implicit and need no token. The retired `channel:` / `thread:` prefixes and the retired `mentions` token are rejected as config errors. Under the Claude Code plugin this may also arrive as `COMMY_SUBSCRIBE_USER_CONFIG`, which takes precedence; see [Two supply paths for the optional `COMMY_*` values](#two-supply-paths-for-the-optional-commy-values). |
-| `COMMY_CATCHUP_WINDOW_SECONDS` | no | How far back a boot fetches recent messages for the subscriptions that boot itself applies: the `COMMY_PROJECT` defaults on every boot, and `COMMY_SUBSCRIBE` on the boot that creates the bot. Messages missed in a bot's other subscriptions are not fetched. Default `14400` (4 hours); `0` disables. |
+| `COMMY_SUBSCRIBE` | no | Comma-separated tokens that **bootstrap a new bot's subscriptions, once**: `<channel>` for a whole channel, `<channel>/<thread>` for one topic in it, `new-topics:<channel>` for the first message of each new topic. Applied when the bot is created and never again — see [`COMMY_SUBSCRIBE` bootstraps a bot; it does not configure one](#commy_subscribe-bootstraps-a-bot-it-does-not-configure-one). Blank means no bootstrap — the bot still receives its own mentions, which are implicit and need no token. The retired `channel:` / `thread:` prefixes and the retired `mentions` token are rejected as config errors. Under the Claude Code plugin this may also arrive as `COMMY_SUBSCRIBE_USER_CONFIG`, which takes precedence; see [Two supply paths for the optional `COMMY_*` values](#two-supply-paths-for-the-optional-commy_-values). |
+| `COMMY_CATCHUP_WINDOW_SECONDS` | no | With `COMMY_BOT_NAME` set, how far back a boot fetches recent messages for the subscriptions that boot itself applies: the `COMMY_PROJECT` defaults on every boot, and `COMMY_SUBSCRIBE` on the boot that creates the bot. Messages missed in a bot's other subscriptions are not fetched. Default `14400` (4 hours); `0` disables. |
 | `COMMY_QUEUE_IDLE_TIMEOUT_SECS` | no | How many seconds an ephemeral session's events queue survives without a poll before Zulip garbage-collects it, sent as `idle_queue_timeout` on `/register`. Default `86400` (24 hours); clamped to Zulip's 7-day `MAX_QUEUE_TIMEOUT_SECS` ceiling (`604800`). A non-positive or non-integer value fails boot with a config error. |
 | `COMMY_DOWNLOAD_DIR` | no | Base directory for `download_file` attachments. When set, each download's fresh temp subdirectory is created under it so files land somewhere an allowlisted agent can `Read`; when unset, downloads go to `$TMPDIR`. Must be an existing directory — a non-directory value fails boot with a config error. |
 | `COMMY_UPLOAD_DIR` | no | Root directory `upload_file` may read under. A path that resolves outside it, after symlinks and `..` are followed, is refused. When unset, `upload_file` refuses every path, so an operator must set it to allow uploads. Must be an existing directory — a non-directory value fails boot with a config error. |
@@ -254,15 +254,30 @@ Provision the persona once, before the first process attaches:
   `attach mode: no provisioned bot named '<name>' on the realm` to stderr and
   exits with a non-zero code.
 - **A key without a name fails boot** with a config error.
+- **A wrong key is not caught at start.** The server signs in without using it.
+  Every post then fails, nothing arrives, and `current_identity` reports
+  `credential_rejected`.
 - **Every process sharing the persona needs the key.** One that boots with the
   name alone regenerates it and cuts off all the others.
 - **`COMMY_SUBSCRIBE` is not applied,** because the bot already exists.
   Subscribe with the `subscribe` tool.
+- **Give each process its own `XDG_STATE_HOME`.** The server keeps its topic
+  subscriptions and its place in the missed mentions there. Processes that share
+  one overwrite each other's topics, and a running one can make a stopped one
+  skip mentions.
 - **The processes share the bot's channel subscriptions,** and each receives its
-  own copy of every matching event. Topic-level subscriptions are kept under
-  `$XDG_STATE_HOME/commy`, so give each process its own `XDG_STATE_HOME` where
-  they listen to different topics.
-- **No process hears another's posts,** because a bot never receives its own.
+  own copy of every matching event. A topic subscription belongs to one process.
+  After a restart, a process hears the whole of any channel that another has
+  subscribed to, unless it holds a topic there itself. Have your client ignore
+  the conversations it does not handle.
+- **`unsubscribe` can cut off the other processes.** When a process drops its last
+  subscription in a channel, the bot leaves that channel for all of them, and
+  they get no error. Leave a channel only once every process has finished with
+  it. To recover, call `unsubscribe` and then `subscribe` in a process that still
+  needs it.
+- **A process does not hear another's posts,** because the server leaves out the
+  bot's own. The exception is a post that mentions the bot or the whole channel,
+  which can arrive when a process restarts.
 
 ## An ephemeral non-CC host must supply a session id to receive
 

@@ -94,8 +94,8 @@ Claude-Code-specific in the payload itself.
 ### `meta` field catalogue
 
 The emitter builds `meta` per event kind. A key is **omitted entirely** when its
-source value is absent (e.g. `thread` for a top-level post, `replayed` for a live
-message) — consumers must treat every field as optional and key off presence.
+source value is absent (e.g. `mentions` when nobody is mentioned, `replayed` for a
+live message) — consumers must treat every field as optional and key off presence.
 
 The catalogue below describes the **full machine frame** carried on
 `notifications/message`. The `notifications/claude/channel` render projection
@@ -113,7 +113,7 @@ carrier omits it while the machine carrier keeps it for session keying.
 |---|---|
 | `channel_id` | substrate channel id |
 | `channel_name` | channel name (the project slug, or `general`) |
-| `thread` | topic name within the channel; **omitted** for a top-level post |
+| `thread` | topic name within the channel. On Zulip a message posted without a topic carries the realm's placeholder name, such as `(no topic)` |
 | `message_id` | substrate message id — the dedup key |
 | `permalink` / `channel_permalink` / `thread_permalink` | clickable links to the message, its channel and its topic |
 | `sender_id` | identity id of the sender — _machine-carrier-only_ (omitted from the claude/channel render projection) |
@@ -139,7 +139,7 @@ appears here as nobody.
 |---|---|
 | `target_message_id` | id of the message reacted to |
 | `target_channel_name` | channel of the target message |
-| `target_thread` | topic of the target message; **omitted** if top-level |
+| `target_thread` | topic of the target message |
 | `target_permalink` | clickable link to the target message |
 | `reaction_emoji` | the emoji |
 | `reaction_action` | `add` or `remove` |
@@ -160,9 +160,8 @@ multi-context consumer keys a session on. `message_id` is the dedup key (it cove
 both the catch-up/live-window overlap the substrate flags, and any
 listener-vs-owner double delivery). Both routing and dedup keys are present on
 **both** carriers — the divergence is confined to the numeric identity ids.
-Self-echo is **not** a consumer concern: the substrate emitter drops the bot's
-own events before emit (see checklist item 4), so no self-identity key rides on
-the frame.
+The emitter drops the bot's own live events before emit, so no self-identity key
+rides on the frame. One case still reaches the consumer; see checklist item 4.
 
 ## The host's obligation: render into the agent's turn
 
@@ -201,11 +200,12 @@ To implement the receive path against this contract a runtime must:
 2. **Route** by `meta.channel_name` + `meta.thread` to the right agent context /
    session.
 3. **Dedup** by `meta.message_id`.
-4. **Self-echo needs no consumer filter.** The substrate emitter drops the bot's
-   own posts and reactions before they are emitted (the `isSelfEvent` guard in
-   `packages/mcp/event-pump.ts`), so every frame a consumer receives was authored
-   by someone else. No self-identity key rides on the frame for the consumer to
-   compare against; a consumer must **not** assume one exists.
+4. **Drop the bot's own messages.** The emitter drops the bot's own posts and
+   reactions from the live stream (the `isSelfEvent` guard in
+   `packages/mcp/event-pump.ts`). The missed mentions delivered after a restart
+   do not pass through that guard, so a post of the bot's own that mentions it,
+   or the whole channel, can come back. Compare `sender_id` with the `identity.id`
+   that `current_identity` returns, or `sender_name` with the bot's name.
 5. **Render** `content` + `meta` into the agent's turn (the host obligation above).
 
 Items 2, 3 and 5 are consumer policy; item 1 plus the frame/transport shape are this
@@ -313,8 +313,8 @@ logging-data envelope (`level` / `logger` / `data`)? It was resolved to the
   routing/dedup and break multi-context use. (Note: the machine `data` frame is a
   *superset* of the `claude/channel` params, not identical to it — it additionally
   carries the numeric identity ids `{sender_id, by_id}` that the display carrier
-  omits; see "Carrier divergence" above. Self-echo is handled at the emitter, so
-  neither carrier carries a self-identity filter key.)
+  omits; see "Carrier divergence" above. Neither carrier carries a self-identity
+  filter key.)
 - **`level` is the constant `"info"`.** The emitter (`channelNotifier`) sees only
   a `ChannelEventPayload` `{content, meta}` with no event-kind discriminator;
   threading the kind through solely to map error events to `level: "error"` is

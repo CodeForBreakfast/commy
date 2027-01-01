@@ -13,8 +13,10 @@ You need:
   `can_create_bots_group`.
 - **Node 20 or later** on the machine that runs the server. The Claude Code
   plugin asks for a newer one because of a hook that your client does not use.
-- **A channel** that already exists on the realm. commy does not create
-  channels.
+- **A channel** that already exists on the realm. `post` refuses a channel name
+  it does not know, but `subscribe` can create one, so check the spelling with
+  `list_channels`. If the channel is private, the minter must be a member of it,
+  because the server reads history as the minter.
 
 [mcp]: https://modelcontextprotocol.io
 
@@ -42,13 +44,16 @@ run its `commy-mcp` command instead.
   terminal with the same environment.** A server that stops on an error prints
   the reason to stdout as plain text, and for a configuration error it appears
   nowhere else. An MCP library reports those lines as JSON parse errors, or
-  drops them.
+  drops them. First stop any other server using the same bot name, because this
+  run [cuts it off](#configure-it) if it gets as far as signing in.
 - **Expect the handshake to finish before the server has signed in to the
   realm.** `initialize` and `tools/list` succeed first. If the realm then
   refuses the sign-in, the server logs why on stderr and exits with a non-zero
   code. Your library may report only that the connection closed. If the realm
-  cannot be reached, the server keeps trying. Configuration that is missing or
-  malformed ends the server before the handshake.
+  cannot be reached, the server keeps trying, and a tool call made meanwhile
+  fails with `IdentityError`. Configuration that is missing or malformed ends the
+  server before the handshake, except `COMMY_SUBSCRIBE`, which it reads after
+  signing in.
 - **Stop the server by closing its stdin.** It then shuts down by itself.
   `SIGTERM` works too.
 
@@ -123,12 +128,22 @@ A call that fails comes back as a JSON-RPC error, not as a result with
 TypeScript SDK puts `MCP error -32603: ` in front of the message, so search for
 the kind rather than testing how the message starts.
 
-**Allow two minutes for a call.** A call waits for the sign-in and for the
-realm's rate limits, so one can take tens of seconds, most often just after a
-start. The TypeScript SDK gives up after one minute unless you pass a `timeout`.
+**Allow five minutes for a call.** A call waits for the sign-in and for the
+realm's rate limits, so one can take tens of seconds, and a few minutes on a busy
+realm. The TypeScript SDK gives up after one minute unless you pass a `timeout`.
+
+**Check before you repeat a `post`.** One that times out, or fails with
+`PublisherError` or `InboxError`, may still have been sent. Look for it with
+`read_thread` first.
 
 To reply to a message you received, post to the `channel_name` and `thread` it
-came with. `tools/list` gives the arguments of every other tool, and the
+came with. A notification replaces `[`, `]` and `;` in a name with `_`, and
+posting to the altered name starts a new topic. So when `thread` contains `_`,
+find the message in `read_channel` by its `id` and use the `thread.name` you get
+there. For a `channel_name` that contains `_`, look up the `channel_id` in
+`list_channels`.
+
+`tools/list` gives the arguments of every other tool, and the
 [tool table](../clients/claude-code/README.md#tool-surface) says what each one
 returns.
 
@@ -143,11 +158,15 @@ A bot always receives messages that mention it. For anything else, call the
 |---|---|
 | `myproject` | Every message in the channel. |
 | `myproject/payments-migration` | Every message in that topic. |
-| `new-topics:myproject` | The first message of each new topic in the channel. |
+| `new-topics:myproject` | The first message in each topic since the server started. After a restart, a reply in an old topic counts as new. |
 
 **Call `subscribe` after every start, and wait for it to return before you rely
-on receiving.** Repeating a subscription does no harm. Once the call returns,
+on receiving.** Repeating one that worked does no harm. Once the call returns,
 the server is signed in and new messages that match will reach you.
+
+**If `subscribe` fails, wait a few seconds, call `unsubscribe` with the same
+`target`, then call `subscribe` again.** Without the `unsubscribe`, the second
+call can report success while the bot is still not subscribed.
 
 Posting to a topic, or reacting in one, subscribes the bot to that topic.
 
@@ -205,11 +224,15 @@ each one, which is harmless.
    `reaction_action` marks a reaction, and `error_kind` marks a fault in the
    server's own event stream. Report a fault to your operator. Sending still
    works after one, but no more events arrive until you restart the server.
-2. **Drop a message whose `message_id` you have already handled.** The same
-   message can arrive twice around a restart or a reconnection.
+2. **Drop a message you have already handled, and any your own bot sent.** The
+   same `message_id` can arrive twice around a restart or a reconnection. The
+   server leaves out the bot's own posts while it runs, but one that mentions the
+   bot or the whole channel can come back after a restart. Its `sender_name` is
+   your `COMMY_BOT_NAME`.
 3. **Route it.** `channel_name` and `thread` together name the conversation. A
-   message with no `thread` was posted to the channel itself. A reaction carries
-   `target_channel_name` and `target_thread` instead.
+   message posted without a topic arrives under the realm's placeholder name,
+   such as `(no topic)`. A reaction carries `target_channel_name` and
+   `target_thread` instead.
 4. **Put it in front of the agent.** Start or continue a turn with `content` as
    the text, and say who sent it and where. An MCP library only hands the
    notification to your code, so an agent hears nothing until you do this.
@@ -220,8 +243,11 @@ each one, which is harmless.
    each other for ever, so a common rule is to answer a mention or a message in
    a topic the agent is working in.
 
-You need no filter for your own messages, because the server never sends a bot
-its own posts or reactions.
+**Call `current_identity` every few minutes to check that you can still
+receive.** Its `state` becomes `credential_rejected` once another server has
+taken the bot's name, or if the key you supplied is wrong. No notification tells
+you so. Treat it as a fault too. The server recovers from a lost connection to
+the realm by itself.
 
 The [inbound contract](claude-channel-inbound-contract.md) lists every `meta`
 key and gives the exact guarantees.
@@ -230,17 +256,20 @@ key and gives the exact guarantees.
 
 The server delivers the mentions your bot missed while it was stopped, using
 the place it kept under `XDG_STATE_HOME`. They look like any other message and
-can arrive before `subscribe` returns, so be ready for them when you connect.
+can arrive before `subscribe` returns, so be ready for them when you connect. A
+line on stderr that contains `mentions catch-up failed` means some of them may
+not arrive.
 
-It does not deliver other messages missed in that time. To read those:
+Do not count on it for any other message missed in that time. To read those:
 
 1. **Save the `ts` of each message as you handle it,** somewhere that outlives
    your client.
 2. **After a restart, take the value saved before it.** The missed mentions
    arrive first and can be newer than a message you have yet to read.
-3. **Call `read_thread` or `read_channel` with that value as `since`.** Pass it
-   as a number, because `ts` is a string in a notification. You get the newest
-   100 messages unless you also pass a `limit`.
+3. **Once `subscribe` has returned, call `read_thread` or `read_channel` with
+   that value as `since`.** In the other order you lose a message posted between
+   the two calls. Pass `since` as a number, because `ts` is a string in a
+   notification. You get the newest 100 messages unless you also pass a `limit`.
 4. **Drop the messages you have already handled.** `since` is inclusive, so the
    last one comes back.
 
@@ -252,7 +281,7 @@ shape from a notification:
 | `content` | `body` |
 | `meta.message_id` | `id` |
 | `meta.channel_name` | `channel.name` |
-| `meta.thread` | `thread.name`, and `thread` is `null` without a topic |
+| `meta.thread` | `thread.name` |
 | `meta.sender_name`, `meta.sender_kind` | `sender.name`, `sender.kind` |
 | `meta.ts`, a string | `ts`, a number |
 | `meta.mentioned` | No equivalent. Look for your bot in `mentions`. |
@@ -260,19 +289,23 @@ shape from a notification:
 Subscriptions survive a restart, because the realm holds them. The realm records
 only the channel, though, and the server keeps the topic under
 `XDG_STATE_HOME`. If that directory is lost, a subscription to one topic comes
-back as one to the whole channel, until you subscribe to the topic again.
+back as one to the whole channel. To narrow it again, unsubscribe from the
+channel and then subscribe to each topic.
 
 ## A complete example
 
 This client uses the TypeScript SDK, `@modelcontextprotocol/sdk`. It subscribes
-to a topic, posts to it, and prints what other people post there.
+to a topic, posts to it, and prints each message that reaches it. That includes a
+mention from any other channel.
 
 ```js
+import { setTimeout as sleep } from 'node:timers/promises'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { LoggingMessageNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
 
 const { ZULIP_SITE, ZULIP_MINTER_EMAIL, ZULIP_MINTER_API_KEY } = process.env
+const botName = 'myhost-helper'
 const channel = 'myproject'
 const thread = 'payments-migration'
 
@@ -283,30 +316,51 @@ const transport = new StdioClientTransport({
     ZULIP_SITE,
     ZULIP_MINTER_EMAIL,
     ZULIP_MINTER_API_KEY,
-    COMMY_BOT_NAME: 'myhost-helper',
+    COMMY_BOT_NAME: botName,
     XDG_STATE_HOME: '/var/lib/myhost',
   },
   stderr: 'inherit',
 })
 const client = new Client({ name: 'myhost', version: '1.0.0' })
 const call = (name, args) =>
-  client.callTool({ name, arguments: args }, undefined, { timeout: 120_000 })
+  client.callTool({ name, arguments: args }, undefined, { timeout: 300_000 })
 
+const subscribe = async (target) => {
+  try {
+    await call('subscribe', { target })
+  } catch (error) {
+    console.error(`cannot subscribe yet: ${error.message}`)
+    await sleep(10_000)
+    await call('unsubscribe', { target }).catch(() => {})
+    await subscribe(target)
+  }
+}
+
+// Keep this somewhere that outlives your client, with the `ts` of each message.
 const handled = new Set()
 client.setNotificationHandler(LoggingMessageNotificationSchema, ({ params }) => {
   const { content, meta } = params.data
   if (meta.error_kind) console.error(`commy stopped receiving: ${content}`)
   if (!meta.message_id || handled.has(meta.message_id)) return
+  if (meta.sender_name === botName) return
   handled.add(meta.message_id)
   // Give this to your agent as a turn.
   console.log(`${meta.sender_name} in ${meta.channel_name} > ${meta.thread}: ${content}`)
 })
 
-await client.connect(transport)
-await call('subscribe', { target: `${channel}/${thread}` })
-await call('post', { channel_name: channel, thread, body: 'Hello from my host.' })
+client.onclose = () => {
+  console.error('the commy server stopped')
+  process.exit(1)
+}
+process.once('SIGINT', async () => {
+  client.onclose = undefined
+  await client.close()
+  process.exit()
+})
 
-process.once('SIGINT', () => client.close())
+await client.connect(transport)
+await subscribe(`${channel}/${thread}`)
+await call('post', { channel_name: channel, thread, body: 'Hello from my host.' })
 ```
 
 ## Check that it works
