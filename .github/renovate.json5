@@ -9,7 +9,7 @@
   extends: ["config:best-practices"],
 
   // Internal dependencies pin to an exact version. The packageRules below carve
-  // out the bun ecosystem (owned by bunfig.toml) and the compatibility floors.
+  // out the bun ecosystem (owned by bunfig.toml).
   rangeStrategy: "pin",
 
   // CI (the `check` gate) is the arbiter of whether an update is good.

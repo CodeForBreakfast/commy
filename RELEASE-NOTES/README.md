@@ -47,5 +47,5 @@ the behaviour, not the implementation.
 
 ---
 
-Eight-way version parity bumped in lockstep (enforced by `manifests.test.ts`).
+Five-way version parity bumped in lockstep (enforced by `manifests.test.ts`).
 ```

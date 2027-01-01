@@ -107,17 +107,18 @@ Leave a few minutes between batches.
 - **The subscribe-token grammar is spoken outside this repo.** Clients that
   other people write for other agent hosts build `COMMY_SUBSCRIBE` values and
   `subscribe` targets in their own code, so a grammar change breaks them, and no
-  search here finds them. The server instructions in
-  `packages/mcp/mcp-server.ts` and the `subscribe` and `unsubscribe`
-  descriptions recite the grammar too.
+  search here finds them. They build from `docs/building-a-client.md`, so update
+  it with the grammar. The server instructions in `packages/mcp/mcp-server.ts`
+  and the `subscribe` and `unsubscribe` descriptions recite the grammar too.
 
 ## Lock-only security bumps
 
 **When a security fix needs only a lock pin to move, the update command's exit
 code does not prove that the pin moved.** bun enforces a 7-day release-age gate,
 set by `minimumReleaseAge` in `bunfig.toml`. When the gate holds the fixed
-release back, `bun update` picks the newest release old enough, exits 0, and
-says `(no changes)`.
+release back, `bun update` picks the newest release old enough and exits 0. It
+says `(no changes)` if that release is already pinned, and otherwise reports an
+update to a version that still lacks the fix.
 
 Move the pin, then read the resolved version back:
 
